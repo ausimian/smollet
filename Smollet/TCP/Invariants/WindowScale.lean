@@ -40,7 +40,8 @@ theorem process_windowScalesInRange {s : Socket} {cx : Context} {src dst : IPv4A
     (s.process cx src dst repr).1.windowScalesInRange := by
   simp only [windowScalesInRange, Bool.and_eq_true, decide_eq_true_eq] at h
   obtain ⟨h₁, h₂⟩ := h
-  simp only [TcpRepr.received] at hr
+  simp only [TcpRepr.received, Bool.and_eq_true] at hr
+  replace hr := hr.1
   apply process_of_wp (fun o => o.1.windowScalesInRange)
   vcgen [processPhases, checkAck, trimToWindow, transition]
   all_goals simp +zetaDelta only [windowScalesInRange, remoteWinShift_ite, remoteWinScale_ite,
