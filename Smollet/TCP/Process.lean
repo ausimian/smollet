@@ -201,12 +201,20 @@ def trimToWindow (s : Socket) (cx : Context) (src dst : IPv4Addr) (repr : TcpRep
         throw (s.ackReply cx src dst repr)
       throw (s.challengeAckReply cx src dst repr)
 
-/-- How much of our data the segment acknowledges, whether it acknowledges
-our FIN, and whether it acknowledges everything sent. -/
-def ackedBy (s : Socket) (repr : TcpRepr) : Nat × Bool × Bool :=
+/-- What a segment acknowledges. -/
+structure Acked where
+  /-- How many bytes of our data. -/
+  len : Nat
+  /-- Whether our FIN. -/
+  ofFin : Bool
+  /-- Whether everything sent. -/
+  all : Bool
+
+/-- What the segment acknowledges. -/
+def ackedBy (s : Socket) (repr : TcpRepr) : Acked :=
   let (sentSyn, sentFin) := sentFlags s.state
   match repr.control, repr.ackNumber with
-  | .rst, _ | _, none => (0, false, false)
+  | .rst, _ | _, none => ⟨0, false, false⟩
   | _, some a =>
     -- Our SYN occupies the sequence number before the first byte of data.
     let txStart := s.localSeqNo.add (if sentSyn then 1 else 0)
@@ -215,8 +223,8 @@ def ackedBy (s : Socket) (repr : TcpRepr) : Nat × Bool × Bool :=
       -- The FIN counts only once all the data before it is acknowledged.
       let (len, ofFin) := if sentFin && s.txBuffer.len + 1 == len then (len - 1, true)
         else (len, false)
-      (len, ofFin, SeqNum.sle s.remoteLastSeq a)
-    else (0, false, false)
+      ⟨len, ofFin, SeqNum.sle s.remoteLastSeq a⟩
+    else ⟨0, false, false⟩
 
 /-- Take the peer's MSS option. A zero MSS counts as absent, as Linux does. -/
 def takeMss (s : Socket) (repr : TcpRepr) : Socket :=
@@ -384,23 +392,27 @@ def receive (s : Socket) (cx : Context) (src dst : IPv4Addr) (repr : TcpRepr)
       if !s.assembler.isEmpty || !assemblerWasEmpty then s.ackReply cx src dst repr
       else (s, none)
 
+/-- The phases of `process` in order. A phase that ends processing early
+throws its outcome. -/
+def processPhases (s : Socket) (cx : Context) (src dst : IPv4Addr) (repr : TcpRepr) :
+    Except Outcome Outcome := do
+  s.checkAck cx src dst repr
+  let (s, payload, offset) ← s.trimToWindow cx src dst repr
+  let acked := s.ackedBy repr
+  let (winStart, _) := s.receiveWindow
+  -- PSH is not acted on, and a FIN after a hole is ignored until the hole
+  -- is filled.
+  let control := repr.control.quashPsh
+  let control := if control == .fin && SeqNum.slt winStart repr.seqNumber then .none
+    else control
+  let s ← s.transition cx src dst repr control acked.len acked.ofFin
+  let s := (s.takeAck cx repr acked.len).updateTimers cx repr acked.len acked.all
+  return s.receive cx src dst repr payload offset
+
 /-- Process a segment from `src` to `dst` that the socket `accepts`,
 returning the new socket and the reply to send at once, if any. -/
 def process (s : Socket) (cx : Context) (src dst : IPv4Addr) (repr : TcpRepr) : Outcome :=
-  let run : Except Outcome Outcome := do
-    s.checkAck cx src dst repr
-    let (s, payload, offset) ← s.trimToWindow cx src dst repr
-    let (ackLen, ackOfFin, ackAll) := s.ackedBy repr
-    let (winStart, _) := s.receiveWindow
-    -- PSH is not acted on, and a FIN after a hole is ignored until the hole
-    -- is filled.
-    let control := repr.control.quashPsh
-    let control := if control == .fin && SeqNum.slt winStart repr.seqNumber then .none
-      else control
-    let s ← s.transition cx src dst repr control ackLen ackOfFin
-    let s := (s.takeAck cx repr ackLen).updateTimers cx repr ackLen ackAll
-    return s.receive cx src dst repr payload offset
-  match run with
+  match s.processPhases cx src dst repr with
   | .ok o | .error o => o
 
 end Socket
