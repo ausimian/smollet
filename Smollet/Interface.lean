@@ -182,6 +182,12 @@ structure Slot where
   closedBy : Option CloseReason := none
   /-- The local endpoint the user bound before connecting. -/
   bound : ListenEndpoint := {}
+  /-- The socket has connected, or been accepted, since it was made: a
+  closed socket that never was has no connection to report on. -/
+  opened : Bool := false
+  /-- The socket API has raised the error `closedBy` gives. Linux raises it
+  once, then reports the connection as gone. -/
+  errorReported : Bool := false
   deriving Inhabited
 
 /-- A listener: a template socket in LISTEN, and the connections it has
@@ -461,16 +467,21 @@ def accept (i : Interface) (h : ListenerHandle) : Interface × Option SocketHand
 
 /-! ### Connecting -/
 
-/-- An ephemeral port for `addr` that no socket or listener uses. -/
-def ephemeralPort (i : Interface) (addr : IPv4Addr) : Option (Interface × UInt16) := Id.run do
+/-- An ephemeral port that no socket or listener uses on `addr`, or on any
+address when `addr` is `none`. -/
+def ephemeralPortOn (i : Interface) (addr : Option IPv4Addr) : Option (Interface × UInt16) := Id.run do
   let count := (65535 - ephemeralFirst.toNat) + 1
   let start := if i.nextPort < ephemeralFirst then ephemeralFirst else i.nextPort
   for k in [0:count] do
     let p := (ephemeralFirst.toNat + (start.toNat - ephemeralFirst.toNat + k) % count).toUInt16
-    if !i.portInUse (some addr) p then
+    if !i.portInUse addr p then
       let next := if p == 65535 then ephemeralFirst else p + 1
       return some ({ i with nextPort := next }, p)
   return none
+
+/-- An ephemeral port for `addr` that no socket or listener uses. -/
+def ephemeralPort (i : Interface) (addr : IPv4Addr) : Option (Interface × UInt16) :=
+  i.ephemeralPortOn (some addr)
 
 /-- Start `s`, a closed socket, connecting to `remote`, giving it back in
 SYN-SENT without adding it to the socket set. An unspecified local address
@@ -511,7 +522,8 @@ def connectAt (i : Interface) (now : Instant) (h : SocketHandle) (remote : Endpo
     Except Error Interface := do
   let some slot := i.sockets[h.idx]?.join | throw .invalidState
   let (i, s) ← i.connectSocket now slot.socket remote slot.bound
-  return ({ i with sockets := i.sockets.set! h.idx (some { slot with socket := s }) }).markSocket h.idx
+  let slot := { slot with socket := s, opened := true, closedBy := none, errorReported := false }
+  return ({ i with sockets := i.sockets.set! h.idx (some slot) }).markSocket h.idx
 
 /-! ### Arriving packets -/
 

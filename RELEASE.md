@@ -45,3 +45,13 @@
   packets and calls, sends through its link, runs the TCP timers, and
   holds a call that cannot finish yet until the socket or listener it
   waits on changes.
+- The socket API: `Smollet.TCP.Socket.Server` and `Client`, with the
+  functions and signatures of Lean's `Std.Async.TCP.Socket`, selectors
+  included, and `AsyncRead` and `AsyncWrite` for clients. A socket is made
+  on a stack with `mk stack`; everything else ports unchanged.
+- Socket failures raise the `IO.Error` Lean's own sockets raise, with the
+  host's errno in `osCode`: a reset, a refused connection, a timeout, an
+  address in use, a closed socket, and so on.
+- `Stack.Config` sets the buffer sizes of the socket API's connections and
+  an optional user timeout, after which a connection whose peer is silent
+  fails with a timeout.
