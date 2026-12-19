@@ -9,3 +9,7 @@
   specified sum and that a filled checksum verifies.
 - TCP sequence numbers with wrapping comparison, and lemmas for reasoning
   about them within 2³¹.
+- The building blocks of the TCP engine, ported from smoltcp 0.14.0 with
+  its unit tests: the byte ring buffer and out-of-order assembler, the
+  RFC 6298 round-trip time estimator, the socket timer, and Reno congestion
+  control.
