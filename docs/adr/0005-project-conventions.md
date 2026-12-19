@@ -2,7 +2,8 @@
 
 ## Status
 
-Accepted.
+Accepted. ADR 0012 moves IPv6 from "Later" to a milestone between M3 and
+M4. "Later" is smolnet's patches in order.
 
 ## Decision
 
