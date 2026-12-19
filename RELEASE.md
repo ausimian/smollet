@@ -28,3 +28,13 @@
   the peer's FIN, plus that every data segment sent is queued data inside
   the peer's window. They are checked around every replayed test step and
   are not yet proved.
+- The interface, ported from smoltcp 0.14.0 for IPv4 and TCP over an IP
+  link: arriving packets are checked and demultiplexed to their
+  connections, answered with an RST when no socket takes them, and echo
+  requests are answered; sockets send through it, and it says when it
+  next has work.
+- Listeners with a backlog: each SYN a listener accepts gets a fresh
+  connection, and SYNs beyond the backlog are dropped silently.
+- Initial sequence numbers from RFC 6528's generator, keyed with
+  SipHash-2-4, and ephemeral local ports for connections that do not
+  choose one.

@@ -1,0 +1,392 @@
+import Smollet
+import Tests.Harness
+
+/-!
+# The interface
+
+smoltcp 0.14.0's interface tests that apply to smollet's feature set
+(`medium-ip`, `proto-ipv4`, `socket-tcp`, `auto-icmp-echo-reply`), ported
+from `iface/interface/tests`, then smollet's own: TCP demultiplexing and
+RSTs, listeners and their backlog, connecting, sending, and two interfaces
+talking to each other.
+-/
+
+namespace Smollet.Tests.Interface
+
+open Smollet Smollet.Wire Smollet.TCP
+open Std.Net (IPv4Addr)
+
+instance : Repr IPv4Addr := ⟨fun a _ => toString a⟩
+
+def addr (a b c d : UInt8) : IPv4Addr := ⟨#v[a, b, c, d]⟩
+
+def ba (l : List UInt8) : ByteArray := ofBytes l
+
+/-- smoltcp's test `setup` for IPv4: 192.168.1.1/24 and 127.0.0.1/8. -/
+def setup : Interface :=
+  { addresses := [{ address := addr 192 168 1 1, prefixLen := 24 },
+                  { address := addr 127 0 0 1, prefixLen := 8 }],
+    isnSecret := { k0 := 0x0706050403020100, k1 := 0x0f0e0d0c0b0a0908 } }
+
+def t0 : Instant := ⟨0⟩
+
+/-- An IPv4 packet's bytes. -/
+def frame (src dst : IPv4Addr) (proto : IpProtocol) (payload : ByteArray) : ByteArray :=
+  Ipv4Repr.emit { src, dst, protocol := proto, payloadLen := payload.size, hopLimit := 64 } payload
+
+/-- A bare segment. -/
+def seg (srcPort dstPort : UInt16) (control : Control) (seq : UInt32) (ack : Option UInt32 := none)
+    (payload : ByteArray := .empty) : TcpRepr :=
+  { srcPort, dstPort, control, seqNumber := ⟨seq⟩, ackNumber := ack.map (⟨·⟩), windowLen := 1024,
+    windowScale := none, maxSegSize := none, sackPermitted := false, sackRanges := [],
+    timestamp := none, payload }
+
+/-- Refill an IPv4 header's checksum after editing it. -/
+def refill (b : ByteArray) : ByteArray :=
+  let z := (b.set! 10 0).set! 11 0
+  let c := ~~~ Checksum.data z 20
+  (z.set! 10 (hi8 c)).set! 11 (lo8 c)
+
+def tcpFrame (src dst : IPv4Addr) (r : TcpRepr) : ByteArray :=
+  frame src dst .tcp (r.emit src dst)
+
+def replyTcp : Option IpPacket → Option TcpRepr
+  | some { payload := .tcp r, .. } => some r
+  | _ => none
+
+def isNone {α : Type} : Option α → Bool
+  | none => true
+  | some _ => false
+
+/-! ## smoltcp's interface tests -/
+
+def ported : TestM Unit := do
+  -- test_no_icmp_no_unicast: an unknown protocol sent to the broadcast address
+  -- draws no protocol unreachable (RFC 1122 §3.2.2). smoltcp pads the frame to 54 bytes.
+  let unknown : Ipv4Repr :=
+    { src := addr 127 0 0 1, dst := addr 255 255 255 255, protocol := ⟨0x0c⟩, payloadLen := 0,
+      hopLimit := 0x40 }
+  let padded := unknown.emit .empty ++ ByteArray.mk (Array.replicate 34 0)
+  check "no icmp no unicast" (isNone (setup.ingress t0 padded).2)
+  -- test_icmp_error_no_payload
+  let fromPeer : Ipv4Repr :=
+    { src := addr 127 0 0 2, dst := addr 127 0 0 1, protocol := ⟨0x0c⟩, payloadLen := 0,
+      hopLimit := 0x40 }
+  let icmp : Icmpv4Repr := .dstUnreachable DstUnreachable.protoUnreachable fromPeer .empty
+  let expected := IpPacket.icmpv4 (addr 127 0 0 1) (addr 127 0 0 2) icmp
+  check "icmp error no payload" ((setup.ingress t0 (fromPeer.emit .empty)).2 == some expected)
+  -- test_local_subnet_broadcasts
+  let at24 := { setup with addresses := [{ address := addr 192 168 1 23, prefixLen := 24 }] }
+  checkEq "/24 broadcasts"
+    ([addr 255 255 255 255, addr 255 255 255 254, addr 192 168 1 255, addr 192 168 1 254].map
+      at24.isBroadcastV4) [true, false, true, false]
+  let at16 := { setup with addresses := [{ address := addr 192 168 23 24, prefixLen := 16 }] }
+  checkEq "/16 broadcasts"
+    ([addr 255 255 255 255, addr 255 255 255 254, addr 192 168 23 255, addr 192 168 23 254,
+      addr 192 168 255 254, addr 192 168 255 255].map at16.isBroadcastV4)
+    [true, false, false, false, false, true]
+  let at8 := { setup with addresses := [{ address := addr 192 168 23 24, prefixLen := 8 }] }
+  checkEq "/8 broadcasts"
+    ([addr 255 255 255 255, addr 255 255 255 254, addr 192 23 1 255, addr 192 23 1 254,
+      addr 192 255 255 254, addr 192 255 255 255].map at8.isBroadcastV4)
+    [true, false, false, false, false, true]
+  -- test_handle_ipv4_broadcast: an echo request to the broadcast address is
+  -- answered from the interface's first address
+  let echo : Icmpv4Repr := .echoRequest 0x1234 0xabcd (ba [0xaa, 0x00, 0x00, 0xff])
+  let expected := IpPacket.icmpv4 (addr 192 168 1 1) (addr 127 0 0 2)
+    (.echoReply 0x1234 0xabcd (ba [0xaa, 0x00, 0x00, 0xff]))
+  check "ipv4 broadcast echo"
+    ((setup.ingress t0 (frame (addr 127 0 0 2) (addr 255 255 255 255) .icmp echo.emit)).2 ==
+      some expected)
+  -- get_source_address
+  let two := { setup with addresses := [{ address := addr 172 18 1 2, prefixLen := 24 },
+                                        { address := addr 172 24 24 14, prefixLen := 24 }] }
+  checkEq "source address"
+    ([addr 172 18 1 254, addr 172 24 24 12, addr 172 24 23 254].map
+      (two.context t0).sourceAddress)
+    [some (addr 172 18 1 2), some (addr 172 24 24 14), some (addr 172 18 1 2)]
+  -- get_source_address_empty_interface
+  let none_ := { setup with addresses := [] }
+  checkEq "source address, no addresses"
+    ([addr 172 18 1 254, addr 172 24 24 12].map (none_.context t0).sourceAddress) [none, none]
+  -- tcp_listen_drops_unspecified_src
+  let .ok tmpl := (Socket.new 64 64).listen { port := 1234 } | check "listen" false
+  let .ok (i, l) := setup.listen tmpl 1 | check "listen" false
+  let syn := { seg 65000 1234 .syn 0 with maxSegSize := some 1460 }
+  let (i, reply) := i.ingress t0 (tcpFrame (addr 0 0 0 0) (addr 127 0 0 1) syn)
+  check "unspecified source: no reply" (isNone reply)
+  checkEq "unspecified source: no connection" ((i.listener? l).map (·.queue.size)) (some 0)
+
+/-! ## IP and ICMP -/
+
+def ip : TestM Unit := do
+  let peer := addr 192 168 1 2
+  let me := addr 192 168 1 1
+  -- An echo request to our address is answered.
+  let echo : Icmpv4Repr := .echoRequest 7 9 (ba [1, 2, 3])
+  check "echo" ((setup.ingress t0 (frame peer me .icmp echo.emit)).2 ==
+    some (IpPacket.icmpv4 me peer (.echoReply 7 9 (ba [1, 2, 3]))))
+  -- An echo reply, or a request to someone else, or to 224.0.0.1, is not.
+  check "echo reply ignored"
+    (isNone (setup.ingress t0 (frame peer me .icmp (Icmpv4Repr.echoReply 7 9 .empty).emit)).2)
+  check "not for us" (isNone (setup.ingress t0 (frame peer (addr 192 168 1 3) .icmp echo.emit)).2)
+  check "all systems" (isNone (setup.ingress t0 (frame peer allSystems .icmp echo.emit)).2)
+  -- A broadcast or multicast source is dropped.
+  check "broadcast source"
+    (isNone (setup.ingress t0 (frame (addr 192 168 1 255) me .icmp echo.emit)).2)
+  -- A corrupted header or a fragment is dropped.
+  let good := frame peer me .icmp echo.emit
+  check "bad header checksum" (isNone (setup.ingress t0 (good.set! 10 0)).2)
+  -- More-fragments set, with the header checksum refilled.
+  let frag := refill (good.set! 6 0x20)
+  check "fragment parses as one" (match Ipv4Repr.parse frag with
+    | .error .unsupported => true
+    | _ => false)
+  check "fragment" (isNone (setup.ingress t0 frag).2)
+  check "empty frame" (isNone (setup.ingress t0 .empty).2)
+  -- UDP draws a protocol unreachable quoting at most 528 bytes.
+  let big := ByteArray.mk (Array.replicate 600 7)
+  match (setup.ingress t0 (frame peer me .udp big)).2 with
+  | some { payload := .icmpv4 (.dstUnreachable code h d), header } =>
+    checkEq "udp: code" code DstUnreachable.protoUnreachable
+    checkEq "udp: quote" d.size 528
+    checkEq "udp: quoted length" h.payloadLen 600
+    checkEq "udp: reply length" header.payloadLen (8 + 20 + 528)
+  | _ => check "udp: protocol unreachable" false
+  -- A reply longer than the MTU is dropped.
+  let small := { setup with ipMtu := 40 }
+  check "reply over mtu" (isNone (small.ingress t0 (frame peer me .icmp
+    (Icmpv4Repr.echoRequest 1 1 (ByteArray.mk (Array.replicate 20 0))).emit)).2)
+
+/-! ## TCP -/
+
+def peer : IPv4Addr := addr 192 168 1 2
+def me : IPv4Addr := addr 192 168 1 1
+
+def listening (backlog : Nat) : Interface × ListenerHandle := Id.run do
+  let .ok tmpl := (Socket.new 1024 1024).listen { port := 80 } | return (setup, ⟨0⟩)
+  let .ok r := setup.listen tmpl backlog | return (setup, ⟨0⟩)
+  return r
+
+def queued (i : Interface) (l : ListenerHandle) : Nat := ((i.listener? l).map (·.queue.size)).getD 0
+
+def live (i : Interface) : Nat := (i.sockets.filter Option.isSome).size
+
+def tcp : TestM Unit := do
+  -- A SYN to a closed port draws RST|ACK; an RST draws nothing.
+  let syn := seg 4000 81 .syn 100
+  match replyTcp (setup.ingress t0 (tcpFrame peer me syn)).2 with
+  | some r =>
+    checkEq "rst to syn" (r.control, r.ackNumber, r.srcPort, r.dstPort)
+      (.rst, some ⟨101⟩, 81, 4000)
+  | none => check "rst to syn" false
+  check "no rst to rst" (isNone (setup.ingress t0 (tcpFrame peer me (seg 4000 81 .rst 100))).2)
+  -- A SYN to a listener makes a queued connection and no immediate reply.
+  let (i, l) := listening 1
+  let (i, reply) := i.ingress t0 (tcpFrame peer me (seg 4000 80 .syn 100))
+  check "listen: no immediate reply" (isNone reply)
+  checkEq "listen: queued" (queued i l, live i) (1, 1)
+  let isn := isnFor setup.isnSecret t0 { addr := me, port := 80 } { addr := peer, port := 4000 }
+  -- The SYN-ACK goes on egress, with the RFC 6528 ISN.
+  let (i, out) := i.egress t0
+  match out.toList.map (replyTcp ∘ some) with
+  | [some r] => checkEq "syn-ack" (r.control, r.seqNumber, r.ackNumber) (.syn, isn, some ⟨101⟩)
+  | _ => check "syn-ack" false
+  -- A retransmitted SYN reaches the existing connection.
+  let (i, _) := i.ingress t0 (tcpFrame peer me (seg 4000 80 .syn 100))
+  checkEq "retransmitted syn" (queued i l, live i) (1, 1)
+  -- Not yet established: nothing to accept.
+  let (i, c) := i.accept l
+  check "accept before ack" (isNone c)
+  -- A full backlog drops another SYN silently.
+  let (i, reply) := i.ingress t0 (tcpFrame peer me (seg 4001 80 .syn 500))
+  check "backlog: no reply" (isNone reply)
+  checkEq "backlog: not queued" (queued i l, live i) (1, 1)
+  -- The handshake's ACK makes it acceptable.
+  let (i, _) := i.ingress t0 (tcpFrame peer me (seg 4000 80 .none 101 (some (isn.val + 1))))
+  let (i, c) := i.accept l
+  match c with
+  | some h =>
+    checkEq "accepted" ((i.socket? h).map (·.state)) (some .established)
+    checkEq "accepted: dequeued" (queued i l) 0
+  | none => check "accepted" false
+  -- An RST in SYN-RECEIVED returns smoltcp's socket to LISTEN; the copy is dropped.
+  let (i, l) := listening 4
+  let (i, _) := i.ingress t0 (tcpFrame peer me (seg 4000 80 .syn 100))
+  let (i, _) := i.egress t0
+  let (i, _) := i.ingress t0 (tcpFrame peer me (seg 4000 80 .rst 101))
+  checkEq "rst in syn-received" (queued i l, live i) (0, 0)
+  -- Stopping a listener aborts what it queued: an RST goes out, then the slot is freed.
+  let (i, l) := listening 4
+  let (i, _) := i.ingress t0 (tcpFrame peer me (seg 4000 80 .syn 100))
+  let (i, _) := i.egress t0
+  let i := i.unlisten l
+  let (i, out) := i.egress t0
+  match out.toList.map (replyTcp ∘ some) with
+  | [some r] => checkEq "unlisten: rst" r.control .rst
+  | _ => check "unlisten: rst" false
+  checkEq "unlisten: freed" (live i) 0
+  check "unlisten: no listener" (isNone (i.listener? l))
+  -- A second listener on the same port is refused, on any address.
+  let (i, _) := listening 1
+  let .ok tmpl := (Socket.new 64 64).listen { addr := some me, port := 80 } | check "listen" false
+  checkEq "listen: in use" (match i.listen tmpl 1 with
+    | .error e => some e
+    | .ok _ => none) (some .addressInUse)
+
+/-! ## Connecting and sending -/
+
+def connecting : TestM Unit := do
+  let remote : Endpoint := { addr := peer, port := 80 }
+  -- Ephemeral ports go up from `nextPort`, skipping those in use.
+  let .ok (i, h1) := setup.connect t0 (Socket.new 64 64) remote | check "connect" false
+  let .ok (i, h2) := i.connect t0 (Socket.new 64 64) remote | check "connect" false
+  checkEq "ephemeral ports"
+    ([h1, h2].map fun h => (i.socket? h).bind (·.localEndpoint) |>.map (·.port))
+    [some 49152, some 49153]
+  checkEq "source address" ((i.socket? h1).bind (·.localEndpoint) |>.map (·.addr)) (some me)
+  -- The same four-tuple again is refused.
+  checkEq "tuple in use"
+    (match i.connect t0 (Socket.new 64 64) remote { port := 49152 } with
+      | .error e => some e
+      | .ok _ => none) (some .addressInUse)
+  -- The last port wraps around to the first free one.
+  let wrap := { setup with nextPort := 65535 }
+  let .ok (wrap, h) := wrap.connect t0 (Socket.new 64 64) remote | check "connect" false
+  let .ok (wrap, h') := wrap.connect t0 (Socket.new 64 64) remote | check "connect" false
+  checkEq "wrap"
+    ([h, h'].map fun h => (wrap.socket? h).bind (·.localEndpoint) |>.map (·.port))
+    [some 65535, some 49152]
+  -- Nothing to connect from, or to.
+  checkEq "no address"
+    (match ({ setup with addresses := [] } : Interface).connect t0 (Socket.new 64 64) remote with
+      | .error e => some e
+      | .ok _ => none) (some .unaddressable)
+  checkEq "port 0"
+    (match setup.connect t0 (Socket.new 64 64) { remote with port := 0 } with
+      | .error e => some e
+      | .ok _ => none) (some .unaddressable)
+  -- A new connection has its SYN to send now.
+  checkEq "poll at" (i.pollAt t0) (some ⟨0⟩)
+  -- With no budget, nothing goes and the socket keeps `prepare`'s state.
+  let .ok (one, h) := setup.connect t0 (Socket.new 64 64) remote | check "connect" false
+  let (one', out) := one.egress t0 0
+  checkEq "budget 0" out.size 0
+  checkEq "budget 0: prepared" ((one'.socket? h).map (·.remoteLastTs)) (some (some t0))
+  checkEq "budget 0: syn not sent" ((one'.socket? h).map (·.remoteLastSeq))
+    ((one.socket? h).map (·.remoteLastSeq))
+  let (_, out) := one'.egress t0 1
+  checkEq "budget 1" out.size 1
+  -- A segment over the MTU is dropped, but the socket counts it as sent.
+  let small := { setup with ipMtu := 40 }
+  let .ok (small, h) := small.connect t0 (Socket.new 64 64) remote | check "connect" false
+  let (small, out) := small.egress t0
+  checkEq "over mtu: dropped" out.size 0
+  checkEq "over mtu: sent" ((small.socket? h).map fun s => s.remoteLastSeq == s.localSeqNo.add 1)
+    (some true)
+  -- A released socket is dropped once it has closed and sent its last segment:
+  -- closing in SYN-SENT sends an RST, as does aborting.
+  let (i, _) := i.egress t0
+  let i := (i.modifySocket h1 Socket.close).release h1
+  let i := (i.modifySocket h2 Socket.abort).release h2
+  checkEq "released, rst pending" (isNone (i.socket? h1), isNone (i.socket? h2)) (false, false)
+  let (i, out) := i.egress t0
+  checkEq "released: rsts sent" (out.toList.map fun p => (replyTcp (some p)).map (·.control))
+    [some .rst, some .rst]
+  checkEq "released: freed" (isNone (i.socket? h1), isNone (i.socket? h2)) (true, true)
+
+/-! ## Two interfaces -/
+
+/-- Deliver every packet in `pkts` to `dst`, collecting its replies. -/
+def deliver (dst : Interface) (now : Instant) (pkts : Array IpPacket) :
+    Interface × Array IpPacket :=
+  pkts.foldl (init := (dst, #[])) fun (i, out) p =>
+    let (i, r) := i.ingress now p.emit
+    (i, match r with | some r => out.push r | none => out)
+
+/-- Exchange packets between `a` and `b` until both are quiet, a round every
+millisecond from `now`. Returns the time the exchange ended. -/
+def exchange (a b : Interface) (now : Instant) (rounds : Nat := 100) :
+    Interface × Interface × Instant := Id.run do
+  let mut a := a
+  let mut b := b
+  let mut now := now
+  let mut toA : Array IpPacket := #[]
+  let mut toB : Array IpPacket := #[]
+  for _ in [0:rounds] do
+    let (a1, rA) := deliver a now toA
+    let (a2, outA) := a1.egress now
+    let (b1, rB) := deliver b now toB
+    let (b2, outB) := b1.egress now
+    a := a2
+    b := b2
+    toB := rA ++ outA
+    toA := rB ++ outB
+    if toA.isEmpty && toB.isEmpty && (a.pollAt now).isNone && (b.pollAt now).isNone then break
+    now := now + Duration.ofMillis 1
+  return (a, b, now)
+
+def twoInterfaces : TestM Unit := do
+  let client : Interface :=
+    { setup with addresses := [{ address := addr 10 0 0 1, prefixLen := 24 }], nextPort := 50000 }
+  let server : Interface :=
+    { setup with addresses := [{ address := addr 10 0 0 2, prefixLen := 24 }],
+                 isnSecret := { k0 := 1, k1 := 2 } }
+  let .ok tmpl := (Socket.new 4096 4096).listen { port := 7 } | check "listen" false
+  let .ok (server, l) := server.listen tmpl 8 | check "listen" false
+  let .ok (client, c) := client.connect t0 (Socket.new 4096 4096) { addr := addr 10 0 0 2, port := 7 }
+    | check "connect" false
+  let (client, server, now) := exchange client server t0
+  checkEq "client established" ((client.socket? c).map (·.state)) (some .established)
+  let (server, s?) := server.accept l
+  let some s := s? | check "accept" false
+  checkEq "server established" ((server.socket? s).map (·.state)) (some .established)
+  -- Data both ways.
+  let msg := ba (List.range 3000 |>.map (·.toUInt8))
+  let client := client.modifySocket c fun sock => match sock.sendSlice msg with
+    | .ok (sock, _) => sock
+    | .error _ => sock
+  let (client, server, now) := exchange client server now
+  let got := (server.socket? s).map fun sock => match sock.recvSlice 4096 with
+    | .ok (_, d) => d.data
+    | .error _ => #[]
+  checkEq "data arrives" got (some msg.data)
+  -- Close from the client: FIN, ACK, then the server closes too.
+  let client := client.modifySocket c Socket.close
+  let (client, server, now) := exchange client server now 30
+  checkEq "server close-wait" ((server.socket? s).map (·.state)) (some .closeWait)
+  let server := server.modifySocket s Socket.close
+  let (client, server, now) := exchange client server now 30
+  checkEq "client time-wait" ((client.socket? c).map (·.state)) (some .timeWait)
+  checkEq "server closed" ((server.socket? s).map (·.state)) (some .closed)
+  -- TIME-WAIT ends 10 s later (smoltcp's CLOSE_DELAY).
+  let (client, _) := client.egress (now + Duration.ofMillis 10_000)
+  checkEq "time-wait over" ((client.socket? c).map (·.state)) (some .closed)
+
+/-! ## Initial sequence numbers -/
+
+def isn : TestM Unit := do
+  -- SipHash-2-4's reference vectors: key 00..0f, messages 00..(n-1).
+  let msg (n : Nat) := ByteArray.mk ((List.range n).map (·.toUInt8)).toArray
+  checkEq "siphash vectors"
+    ([0, 1, 7, 8, 12, 15].map fun n => sipHash24 0x0706050403020100 0x0f0e0d0c0b0a0908 (msg n))
+    [0x726fdb47dd0e0e31, 0x74f839c593dc67fd, 0xab0200f58b01d137, 0x93f5f5799a932462,
+     0x751e8fbc860ee5fb, 0xa129ca6149be45e5]
+  -- RFC 6528: the clock ticks every 4 µs, and the hash differs per four-tuple and secret.
+  let a : Endpoint := { addr := me, port := 80 }
+  let b : Endpoint := { addr := peer, port := 4000 }
+  let k := setup.isnSecret
+  checkEq "clock" ((isnFor k ⟨400⟩ a b).diff (isnFor k t0 a b)) 100
+  check "per tuple" (isnFor k t0 a b != isnFor k t0 a { b with port := 4001 })
+  check "per direction" (isnFor k t0 a b != isnFor k t0 b a)
+  check "per secret" (isnFor k t0 a b != isnFor { k with k0 := 0 } t0 a b)
+
+def suite : TestM Unit := do
+  ported
+  isn
+  ip
+  tcp
+  connecting
+  twoInterfaces
+
+end Smollet.Tests.Interface
