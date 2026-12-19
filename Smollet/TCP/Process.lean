@@ -36,7 +36,9 @@ namespace Socket
 /-- How processing a segment ends: the socket, and the reply to send. -/
 abbrev Outcome := Socket × Option Packet
 
-/-- The skeleton of a reply to `repr`, which arrived from `src` to `dst`. -/
+/-- The skeleton of a reply to `repr`, which arrived from `src` to `dst`.
+smoltcp sends immediate replies with hop limit 64, whatever the socket's
+`hopLimit` says; only `dispatch` uses that. -/
 def reply (src dst : IPv4Addr) (repr : TcpRepr) : Packet :=
   { src := dst, dst := src, hopLimit := 64,
     segment := { srcPort := repr.dstPort, dstPort := repr.srcPort, control := .none,
@@ -150,7 +152,9 @@ def receiveWindow (s : Socket) : SeqNum × SeqNum :=
   | some lastAck => (start, lastAck.add (s.remoteLastWin.toNat <<< s.remoteWinShift.toNat))
   | none => (start, start)
 
-/-- RFC 9293's segment acceptability test, as smoltcp orders its cases. -/
+/-- RFC 9293's segment acceptability test, as smoltcp orders its cases. The
+first case, an empty segment just before the window (a keep-alive), answers
+false as the later cases would; smoltcp has it only to log the keep-alive. -/
 def segmentInWindow (segStart segEnd winStart winEnd : SeqNum) : Bool :=
   if segStart == segEnd then
     if segEnd == winStart.sub 1 then false

@@ -458,7 +458,32 @@ def report (label : String) (t : Tally) (limit : Nat := 40) : TestM Unit := do
   check s!"{label}: {t.passed} pass{if t.skipped > 0 then s!", {t.skipped} skipped" else ""}"
     t.failed.isEmpty
 
+/-- Out-of-window data is ACKed even while challenge ACKs are rate-limited,
+and so is a FIN carrying data, but not a SYN. No vector reaches this. -/
+def challengeAckExemption : TestM Unit := do
+  let a : IPv4Addr := ⟨#v[192, 168, 1, 1]⟩
+  let b : IPv4Addr := ⟨#v[192, 168, 1, 2]⟩
+  let armed : Instant := ⟨5000000⟩
+  let s : TCP.Socket := { Socket.new 64 64 with
+    state := .established
+    tuple := some { localEp := { addr := a, port := 80 }, remoteEp := { addr := b, port := 49500 } }
+    localSeqNo := ⟨500⟩, remoteLastSeq := ⟨500⟩, remoteSeqNo := ⟨100⟩
+    remoteLastAck := some ⟨100⟩, remoteLastWin := 64, challengeAckTimer := armed }
+  let cx : TCP.Context := { now := ⟨1000000⟩, addresses := [{ address := a, prefixLen := 24 }],
+                            isn := ⟨10000⟩ }
+  let seg (control : Control) : TcpRepr :=
+    { srcPort := 49500, dstPort := 80, control, seqNumber := ⟨1000⟩, ackNumber := some ⟨500⟩,
+      windowLen := 64, windowScale := none, maxSegSize := none, sackPermitted := false,
+      sackRanges := [], timestamp := none, payload := ⟨#[1, 2, 3]⟩ }
+  for (c, name) in [(Control.none, "data"), (.psh, "PSH"), (.fin, "FIN")] do
+    let (s', reply) := s.process cx b a (seg c)
+    check s!"out-of-window {name} is ACKed despite the rate limit"
+      (reply.map (·.segment.ackNumber) == some (some ⟨100⟩) && s'.challengeAckTimer == armed)
+  let (s', reply) := s.process cx b a (seg .syn)
+  check "out-of-window SYN is rate-limited" (reply.isNone && s'.challengeAckTimer == armed)
+
 def suite : TestM Unit := do
+  challengeAckExemption
   let mut states : Tally := {}
   let mut steps : Tally := {}
   let mut replays : Tally := {}
