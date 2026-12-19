@@ -38,7 +38,7 @@
   and the peer's FIN received in exactly the states after it), and SND.NXT
   stays at or after SND.UNA with no more in flight than the queued data
   and the SYN and FIN the state allows (for transmit buffers of at most
-  2³⁰ bytes). A receive buffer of exactly 2³⁰ bytes gets window scale 15,
+  2³⁰ bytes, while both buffers are well formed). A receive buffer of exactly 2³⁰ bytes gets window scale 15,
   as in smoltcp.
 - The interface, ported from smoltcp 0.14.0 for IPv4 and TCP over an IP
   link: arriving packets are checked and demultiplexed to their
