@@ -15,8 +15,8 @@ engine (`Smollet.Storage`, `Smollet.Time`, and `Smollet.TCP`'s `Socket`,
 (`Smollet.TCP.Invariants`) are checked around every replayed step and listed
 in `PROOF_DEBT.md`.
 
-M2 (the shell, socket API, links and benchmark: v0.1.0) is in progress, in
-four slices, each its own PR:
+M2 (the shell, socket API, links and benchmark: v0.1.0) has merged, in
+four slices, each its own PR; releasing v0.1.0 is next:
 
 1. Merged: the pure interface. `Smollet.Wire.ICMPv4` with its round-trip
    proof, and `Smollet.Interface`, smoltcp's interface for `medium-ip`,
@@ -32,9 +32,10 @@ four slices, each its own PR:
    the errors of ADR 0007 and ADR 0009 (`Smollet.Errno`). The interface
    records why each connection closed (`Slot.closedBy`) and gives slots
    and listeners ids that are never reused.
-4. Next: the throughput benchmark in CI, reporting without failing the
-   build. It sweeps buffer capacity, since a copy of the interface's
-   buffers shows only as throughput falling as they grow (ADR 0008).
+4. Merged: the throughput benchmark (`Bench.lean`, `lake exe bench`),
+   run in CI and reporting in the job summary without failing the build.
+   It sweeps buffer capacity, since a copy of the interface's buffers
+   shows only as throughput falling as they grow (ADR 0008).
 
 Update this section when a slice or milestone merges.
 
