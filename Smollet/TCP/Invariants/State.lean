@@ -82,10 +82,13 @@ theorem prepare_connection (s : Socket) (cx : Context) :
       (s.prepare cx).1.state = s.state ∧ (s.prepare cx).1.tuple = s.tuple ∧
       (s.prepare cx).1.listenEndpoint = s.listenEndpoint ∧
       (s.prepare cx).1.rxFinReceived = s.rxFinReceived := by
+  have hst := s.runTimers_state cx.now
   generalize hr : s.prepare cx = r
   apply Id.of_run_eq_wp hr
   vcgen [prepare]
-  all_goals simp +zetaDelta only [Socket.reset, true_or]
+  all_goals simp +zetaDelta only [Socket.reset, true_or, runTimers_tuple,
+    runTimers_listenEndpoint, runTimers_rxFinReceived, and_true]
+  all_goals rcases hst with h | h <;> simp only [h, true_or, or_true]
 
 theorem prepare_tupleMatchesState {s : Socket} {cx : Context} (h : s.tupleMatchesState) :
     (s.prepare cx).1.tupleMatchesState := by

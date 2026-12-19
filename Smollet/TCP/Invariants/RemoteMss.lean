@@ -41,7 +41,8 @@ theorem prepare_remoteMssInRange {s : Socket} {cx : Context} (h : s.remoteMssInR
   generalize hr : s.prepare cx = r
   apply Id.of_run_eq_wp hr
   vcgen [prepare]
-  all_goals simp +zetaDelta only [remoteMssInRange, Socket.reset, h, defaultMss_ge, decide_true]
+  all_goals simp +zetaDelta only [remoteMssInRange, Socket.reset, runTimers_remoteMss, h, defaultMss_ge,
+    decide_true]
 
 theorem dispatch_remoteMssInRange {s : Socket} {cx : Context} (h : s.remoteMssInRange) :
     (s.dispatch cx).1.remoteMssInRange := by

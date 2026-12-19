@@ -495,10 +495,14 @@ theorem prepare_receiveFrame (s : Socket) (cx : Context) :
       (s.prepare cx).1.remoteSeqNo = s.remoteSeqNo ∧
       (s.prepare cx).1.rxBuffer = s.rxBuffer ∧
       (s.prepare cx).1.rxFinReceived = s.rxFinReceived := by
+  have hst := s.runTimers_state cx.now
   generalize hr : s.prepare cx = r
   apply Id.of_run_eq_wp hr
   vcgen [prepare]
-  all_goals simp +zetaDelta only [reset_receiveSequence, true_or]
+  all_goals simp +zetaDelta only [reset_receiveSequence, true_or, runTimers_remoteLastAck,
+    runTimers_advertisedEdge, runTimers_remoteSeqNo, runTimers_rxBuffer, runTimers_rxFinReceived,
+    and_true]
+  all_goals rcases hst with h | h <;> simp only [h, true_or, or_true]
 
 /-- A segment `prepare` sends ACKs RCV.NXT, or nothing, and the socket keeps
 its window scale. -/
@@ -511,7 +515,7 @@ theorem prepare_sent (s : Socket) (cx : Context) :
   apply Id.of_run_eq_wp hr
   vcgen [prepare]
   all_goals (rename_i hsent; cases hsent)
-  all_goals simp +zetaDelta only [rcvNxt, true_or, or_true]
+  all_goals simp +zetaDelta only [rcvNxt, runTimers_remoteWinShift, true_or, or_true]
 
 theorem afterSend_receiveSequence {s : Socket} {cx : Context} {sent : Sent}
     (hw : s.remoteWinShift ≤ 14) (h : s.receiveSequence)

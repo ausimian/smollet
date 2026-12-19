@@ -40,7 +40,8 @@ theorem prepare_rxBuffer_capacity (s : Socket) (cx : Context) :
     (s.prepare cx).1.rxBuffer.capacity = s.rxBuffer.capacity := by
   generalize h : s.prepare cx = r
   apply Id.of_run_eq_wp h
-  vcgen [prepare] <;> simp_all +zetaDelta [Socket.reset]
+  vcgen [prepare] <;> simp +zetaDelta only [Socket.reset, runTimers_rxBuffer,
+    RingBuffer.capacity_clear]
 
 theorem dispatch_rxBuffer_capacity (s : Socket) (cx : Context) :
     (s.dispatch cx).1.rxBuffer.capacity = s.rxBuffer.capacity := by
@@ -89,7 +90,7 @@ theorem prepare_buffersWellFormed {s : Socket} {cx : Context} (h : s.buffersWell
   apply Id.of_run_eq_wp hr
   vcgen [prepare]
   all_goals simp +zetaDelta only [buffersWellFormed, Socket.reset, RingBuffer.wellFormed_clear,
-    h₁, h₂, Bool.and_true]
+    runTimers_rxBuffer, runTimers_txBuffer, h₁, h₂, Bool.and_true]
 
 theorem dispatch_buffersWellFormed {s : Socket} {cx : Context} (h : s.buffersWellFormed) :
     (s.dispatch cx).1.buffersWellFormed := by
