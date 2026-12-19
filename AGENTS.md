@@ -38,6 +38,19 @@ do not tag or release it until the maintainer asks.
    It sweeps buffer capacity, since a copy of the interface's buffers
    shows only as throughput falling as they grow (ADR 0008).
 
+M3 (the step invariants proved) is under way, in slices, each its own PR.
+`Smollet.TCP.Socket.Step` lists what a step is; each invariant's proof is
+in `Smollet/TCP/Invariants/`, and `PROOF_DEBT.md` lists the rest.
+
+1. Merged: `buffersWellFormed`, `windowScalesInRange` (for receive buffers
+   under 2³⁰ bytes, #27) and `remoteMssInRange`, with `Socket.Step`, the
+   per-phase field lemmas (`Smollet.TCP.Frame`) and the ring buffer's
+   lemmas (`Smollet.Storage.RingBufferWellFormed`).
+2. Next: `tupleMatchesState` and `finMatchesState` (#14, #15).
+3. Then `assemblerWellFormed` (#8), the sequence-number invariants (#10,
+   #11) and `sendsQueuedData` (#16). `assemblerFitsWindow` (#9) cannot be
+   proved while the engine keeps smoltcp's SYN window overreach (#6).
+
 Update this section when a slice or milestone merges.
 
 ## Design
