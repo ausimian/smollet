@@ -43,6 +43,13 @@ an ACK sent:
 - after a SYN|ACK in SYN-SENT: the byte after the peer's SYN plus the
   window our SYN carried, or 0 if it has not gone.
 
+A listener that takes a SYN forgets the last ACK sent, as nothing has been
+advertised to the new peer. smoltcp keeps it: an RST in SYN-RECEIVED
+returns a socket to LISTEN with the ACK it sent the last peer, and the
+next connection's window is measured from it. A SYN|ACK is owed then, so
+smoltcp does not reach `last_scaled_window`, but a peer that guessed our
+ISN would have its data checked against the old connection's window.
+
 The receive window (`Socket.receiveWindow`) and `lastScaledWindow` measure
 from it. `remote_last_ack` and `remote_last_win` keep smoltcp's values, so
 when an ACK is owed and what the replays compare are unchanged.

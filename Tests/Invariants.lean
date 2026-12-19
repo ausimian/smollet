@@ -180,6 +180,19 @@ def synAckWindow : TestM Unit := do
   checkEq "SYN|ACK window: after a zero window, nothing left of it"
     (s.state, s.ackToTransmit, s.lastScaledWindow, s.broken) (.established, true, some 0, [])
 
+/-- An RST in SYN-RECEIVED returns a socket to LISTEN keeping the ACK it
+sent its last peer. smoltcp keeps it for the next peer too, and measures
+that connection's window from the last one's (ADR 0010). -/
+def relisten : TestM Unit := do
+  let .ok s := (Socket.new 64 64).listen { port := 80 }
+    | check "relisten: listen" false
+  let (s, _) := s.process cx0 peer here (seg .syn 1000 none .empty)
+  let (s, _) := s.dispatch cx0
+  let (s, _) := s.process cx0 peer here (seg .rst 1001 none .empty)
+  let (s, _) := s.process cx0 peer here (seg .syn 900000 none .empty)
+  checkEq "relisten: a new peer has been advertised nothing"
+    (s.state, s.remoteLastAck, s.broken) (.synReceived, none, [])
+
 /-- smoltcp bug, kept (#35): `close` in SYN-RECEIVED moves to FIN-WAIT-1
 before our SYN is acknowledged, and the peer's ACK of the SYN is then taken
 for the ACK of a FIN never sent. The socket moves to FIN-WAIT-2 and never
@@ -212,6 +225,7 @@ def suite : TestM Unit := do
   eachInvariantBites
   synWindowUnscaled
   synAckWindow
+  relisten
   closeInSynReceived
   windowScaleAt2To30
   let mut t : Tally := {}
