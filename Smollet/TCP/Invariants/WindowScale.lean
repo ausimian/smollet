@@ -87,7 +87,7 @@ theorem Step.windowScalesInRange {s s' : Socket} (h : Step s s')
   | prepare => exact prepare_windowScalesInRange hc hs
   | dispatch => exact dispatch_windowScalesInRange hc hs
   | listen h =>
-    rcases listen_ok h with rfl | rfl
+    rcases listen_ok h with rfl | ⟨_, rfl⟩
     · exact hs
     · simpa [Socket.windowScalesInRange] using reset_windowScalesInRange hc
   | connect h =>

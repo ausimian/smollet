@@ -9,7 +9,8 @@ They are executable predicates. Milestone 1 checks them before and after
 every step of every replayed test vector (`Tests/Invariants.lean`), and
 milestone 3 proves them, for every step `Socket.Step` lists; until then
 each is listed in `PROOF_DEBT.md`. The proofs so far are in
-`Smollet.TCP.Invariants.Buffers`, `.WindowScale` and `.RemoteMss`.
+`Smollet.TCP.Invariants.Buffers`, `.WindowScale`, `.RemoteMss` and
+`.State`.
 
 The engine never calls them: they cost a running stack nothing.
 

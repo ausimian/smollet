@@ -43,6 +43,20 @@ theorem remoteMss_ite (c : Prop) [Decidable c] (a b : Socket) :
     (if c then a else b).remoteMss = if c then a.remoteMss else b.remoteMss := by
   split <;> rfl
 
+theorem state_ite (c : Prop) [Decidable c] (a b : Socket) :
+    (if c then a else b).state = if c then a.state else b.state := by split <;> rfl
+
+theorem tuple_ite (c : Prop) [Decidable c] (a b : Socket) :
+    (if c then a else b).tuple = if c then a.tuple else b.tuple := by split <;> rfl
+
+theorem rxFinReceived_ite (c : Prop) [Decidable c] (a b : Socket) :
+    (if c then a else b).rxFinReceived = if c then a.rxFinReceived else b.rxFinReceived := by
+  split <;> rfl
+
+theorem listenEndpoint_ite (c : Prop) [Decidable c] (a b : Socket) :
+    (if c then a else b).listenEndpoint = if c then a.listenEndpoint else b.listenEndpoint := by
+  split <;> rfl
+
 /-! ## Replies -/
 
 theorem ackReply_fst :
@@ -229,6 +243,114 @@ theorem afterSend_frame (sent : Sent) :
     (s.afterSend cx sent).remoteMss = s.remoteMss :=
   (s.afterSend_frame cx sent).2.2.2.2
 
+/-! ## The connection's state, peer and endpoint
+
+Of the phases, only `afterSend` changes any of these: it forgets the peer
+after an abort's RST. -/
+
+theorem takeMss_connection :
+    (s.takeMss repr).state = s.state ∧ (s.takeMss repr).tuple = s.tuple ∧
+      (s.takeMss repr).rxFinReceived = s.rxFinReceived ∧
+      (s.takeMss repr).listenEndpoint = s.listenEndpoint := by
+  unfold takeMss
+  split <;> (try split) <;> simp_all
+
+theorem takeAck_connection (n : Nat) :
+    (s.takeAck cx repr n).state = s.state ∧ (s.takeAck cx repr n).tuple = s.tuple ∧
+      (s.takeAck cx repr n).rxFinReceived = s.rxFinReceived ∧
+      (s.takeAck cx repr n).listenEndpoint = s.listenEndpoint := by
+  generalize h : s.takeAck cx repr n = r'
+  apply Id.of_run_eq_wp h
+  vcgen [takeAck] <;> simp_all +zetaDelta
+
+theorem updateTimers_connection (n : Nat) (all : Bool) :
+    (s.updateTimers cx repr n all).state = s.state ∧
+      (s.updateTimers cx repr n all).tuple = s.tuple ∧
+      (s.updateTimers cx repr n all).rxFinReceived = s.rxFinReceived ∧
+      (s.updateTimers cx repr n all).listenEndpoint = s.listenEndpoint := by
+  generalize h : s.updateTimers cx repr n all = r'
+  apply Id.of_run_eq_wp h
+  vcgen [updateTimers] <;> simp_all +zetaDelta
+
+theorem receive_connection (payload : ByteArray) (offset : Nat) :
+    (s.receive cx src dst repr payload offset).1.state = s.state ∧
+      (s.receive cx src dst repr payload offset).1.tuple = s.tuple ∧
+      (s.receive cx src dst repr payload offset).1.rxFinReceived = s.rxFinReceived ∧
+      (s.receive cx src dst repr payload offset).1.listenEndpoint = s.listenEndpoint := by
+  simp only [receive]
+  repeat' split
+  all_goals simp_all [ackReply]
+
+theorem afterSend_connection (sent : Sent) :
+    (s.afterSend cx sent).state = s.state ∧
+      (s.afterSend cx sent).rxFinReceived = s.rxFinReceived ∧
+      (s.afterSend cx sent).listenEndpoint = s.listenEndpoint ∧
+      (s.state ≠ .closed → (s.afterSend cx sent).tuple = s.tuple) := by
+  generalize h : s.afterSend cx sent = r'
+  apply Id.of_run_eq_wp h
+  vcgen [afterSend] <;> simp_all +zetaDelta
+
+section
+variable {s cx repr src dst}
+
+@[simp] theorem takeMss_state : (s.takeMss repr).state = s.state := (s.takeMss_connection repr).1
+@[simp] theorem takeMss_tuple : (s.takeMss repr).tuple = s.tuple := (s.takeMss_connection repr).2.1
+@[simp] theorem takeMss_rxFinReceived : (s.takeMss repr).rxFinReceived = s.rxFinReceived :=
+  (s.takeMss_connection repr).2.2.1
+@[simp] theorem takeMss_listenEndpoint : (s.takeMss repr).listenEndpoint = s.listenEndpoint :=
+  (s.takeMss_connection repr).2.2.2
+
+@[simp] theorem takeAck_state {n : Nat} : (s.takeAck cx repr n).state = s.state :=
+  (s.takeAck_connection cx repr n).1
+@[simp] theorem takeAck_tuple {n : Nat} : (s.takeAck cx repr n).tuple = s.tuple :=
+  (s.takeAck_connection cx repr n).2.1
+@[simp] theorem takeAck_rxFinReceived {n : Nat} :
+    (s.takeAck cx repr n).rxFinReceived = s.rxFinReceived :=
+  (s.takeAck_connection cx repr n).2.2.1
+@[simp] theorem takeAck_listenEndpoint {n : Nat} :
+    (s.takeAck cx repr n).listenEndpoint = s.listenEndpoint :=
+  (s.takeAck_connection cx repr n).2.2.2
+
+@[simp] theorem updateTimers_state {n : Nat} {all : Bool} :
+    (s.updateTimers cx repr n all).state = s.state :=
+  (s.updateTimers_connection cx repr n all).1
+@[simp] theorem updateTimers_tuple {n : Nat} {all : Bool} :
+    (s.updateTimers cx repr n all).tuple = s.tuple :=
+  (s.updateTimers_connection cx repr n all).2.1
+@[simp] theorem updateTimers_rxFinReceived {n : Nat} {all : Bool} :
+    (s.updateTimers cx repr n all).rxFinReceived = s.rxFinReceived :=
+  (s.updateTimers_connection cx repr n all).2.2.1
+@[simp] theorem updateTimers_listenEndpoint {n : Nat} {all : Bool} :
+    (s.updateTimers cx repr n all).listenEndpoint = s.listenEndpoint :=
+  (s.updateTimers_connection cx repr n all).2.2.2
+
+@[simp] theorem receive_state {payload : ByteArray} {offset : Nat} :
+    (s.receive cx src dst repr payload offset).1.state = s.state :=
+  (s.receive_connection cx repr src dst payload offset).1
+@[simp] theorem receive_tuple {payload : ByteArray} {offset : Nat} :
+    (s.receive cx src dst repr payload offset).1.tuple = s.tuple :=
+  (s.receive_connection cx repr src dst payload offset).2.1
+@[simp] theorem receive_rxFinReceived {payload : ByteArray} {offset : Nat} :
+    (s.receive cx src dst repr payload offset).1.rxFinReceived = s.rxFinReceived :=
+  (s.receive_connection cx repr src dst payload offset).2.2.1
+@[simp] theorem receive_listenEndpoint {payload : ByteArray} {offset : Nat} :
+    (s.receive cx src dst repr payload offset).1.listenEndpoint = s.listenEndpoint :=
+  (s.receive_connection cx repr src dst payload offset).2.2.2
+
+@[simp] theorem afterSend_state {sent : Sent} : (s.afterSend cx sent).state = s.state :=
+  (s.afterSend_connection cx sent).1
+@[simp] theorem afterSend_rxFinReceived {sent : Sent} :
+    (s.afterSend cx sent).rxFinReceived = s.rxFinReceived :=
+  (s.afterSend_connection cx sent).2.1
+@[simp] theorem afterSend_listenEndpoint {sent : Sent} :
+    (s.afterSend cx sent).listenEndpoint = s.listenEndpoint :=
+  (s.afterSend_connection cx sent).2.2.1
+theorem afterSend_tuple {sent : Sent} (h : s.state ≠ .closed) :
+    (s.afterSend cx sent).tuple = s.tuple :=
+  (s.afterSend_connection cx sent).2.2.2 h
+
+end
+
 end Smollet.TCP.Socket
 
 namespace Smollet.TCP.Socket
@@ -238,10 +360,11 @@ open Smollet.Storage Smollet.Wire
 /-! ## The socket API -/
 
 theorem listen_ok {s s' : Socket} {ep : ListenEndpoint} (h : s.listen ep = .ok s') :
-    s' = s ∨ s' = { s.reset with listenEndpoint := ep, tuple := none, state := .listen } := by
+    s' = s ∨ ep.port ≠ 0 ∧
+      s' = { s.reset with listenEndpoint := ep, tuple := none, state := .listen } := by
   simp only [listen] at h
   repeat' split at h
-  all_goals first | (cases h; simp) | cases h
+  all_goals first | (cases h; simp_all) | cases h
 
 theorem connect_ok {s s' : Socket} {cx : Context} {remote : Endpoint} {localEp : ListenEndpoint}
     (h : s.connect cx remote localEp = .ok s') :

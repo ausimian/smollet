@@ -16,11 +16,13 @@ The other 146 start from a state a test wrote directly that breaks one (a
 peer MSS below 48, CLOSE-WAIT without the peer's FIN), and must keep the
 rest. Each invariant also flags a socket built to break it.
 
-Three are proved, for every step `Smollet.TCP.Socket.Step` lists, and are no
+Five are proved, for every step `Smollet.TCP.Socket.Step` lists, and are no
 longer debt: `buffersWellFormed` (`Step.buffersWellFormed`, closing #7),
 `windowScalesInRange` (`Step.windowScalesInRange`, #12, for a receive buffer
-under 2³⁰ bytes: see below) and `remoteMssInRange`
-(`Step.remoteMssInRange`, #13). The rest are not proved yet.
+under 2³⁰ bytes: see below), `remoteMssInRange` (`Step.remoteMssInRange`,
+#13), `tupleMatchesState` (`Step.tupleMatchesState`, #14) and
+`finMatchesState` (`Step.finMatchesState`, #15). The rest are not proved
+yet.
 
 | Invariant | What it rules out | Issue |
 |---|---|---|
@@ -28,8 +30,6 @@ under 2³⁰ bytes: see below) and `remoteMssInRange`
 | `assemblerFitsWindow` | Out-of-order data beyond the receive buffer's free space (smoltcp asserts `len_written == payload_len`). **smoltcp breaks it**: see below | [#9](https://github.com/ausimian/smollet/issues/9) |
 | `sendSequence` | With a peer, SND.NXT behind SND.UNA, or more in flight than queued data, SYN and FIN (`flight_size` subtracts unguarded) | [#10](https://github.com/ausimian/smollet/issues/10) |
 | `receiveSequence` | An ACK beyond RCV.NXT, or RCV.NXT past the advertised edge but for the peer's FIN (`last_scaled_window` subtracts unguarded) | [#11](https://github.com/ausimian/smollet/issues/11) |
-| `tupleMatchesState` | A listening socket with a peer, or a connection without one | [#14](https://github.com/ausimian/smollet/issues/14) |
-| `finMatchesState` | A state after the peer's FIN without it, or one before with it | [#15](https://github.com/ausimian/smollet/issues/15) |
 | `sendsQueuedData` | A data segment that is not the queued bytes at its sequence number, or that is outside the peer's window (but for zero-window probes and fast retransmissions) | [#16](https://github.com/ausimian/smollet/issues/16) |
 
 **smoltcp's SYN window overreach.** `advertisedFitsBuffer` (the window last

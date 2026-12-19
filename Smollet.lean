@@ -21,6 +21,7 @@ import Smollet.TCP.Frame
 import Smollet.TCP.Invariants.Buffers
 import Smollet.TCP.Invariants.WindowScale
 import Smollet.TCP.Invariants.RemoteMss
+import Smollet.TCP.Invariants.State
 import Smollet.TCP.Isn
 import Smollet.Interface
 import Smollet.Link

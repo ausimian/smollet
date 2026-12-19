@@ -59,6 +59,10 @@ elab "#check_smollet_axioms " headlines:ident* : command => do
   Smollet.TCP.Socket.Step.rxBuffer_capacity
   Smollet.TCP.Socket.Step.windowScalesInRange
   Smollet.TCP.Socket.Step.remoteMssInRange
+  Smollet.TCP.Socket.Step.tupleMatchesState
+  Smollet.TCP.Socket.Step.finMatchesState
   Smollet.TCP.Socket.new_buffersWellFormed
   Smollet.TCP.Socket.new_windowScalesInRange
   Smollet.TCP.Socket.new_remoteMssInRange
+  Smollet.TCP.Socket.new_tupleMatchesState
+  Smollet.TCP.Socket.new_finMatchesState

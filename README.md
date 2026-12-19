@@ -16,7 +16,7 @@ pure TCP engine, ported from smoltcp 0.14.0, replays the 191 of smoltcp's
 195 socket tests that are recorded as vectors, and its step invariants are
 checked around every replayed step. The interface, the stack, the socket
 API and the throughput benchmark are written (milestone M2). Milestone M3,
-proving the step invariants, is under way: three of them are proved.
+proving the step invariants, is under way: five of them are proved.
 
 ## What is proved so far
 
@@ -32,6 +32,8 @@ proving the step invariants, is under way: three of them are proved.
 | `Smollet.TCP.Socket.Step.rxBuffer_capacity` | No engine step changes the receive buffer's capacity |
 | `Smollet.TCP.Socket.Step.windowScalesInRange` | Every engine step keeps both window scales within RFC 7323's 14, for a receive buffer under 2³⁰ bytes |
 | `Smollet.TCP.Socket.Step.remoteMssInRange` | Every engine step keeps the peer's MSS at least 48 |
+| `Smollet.TCP.Socket.Step.tupleMatchesState` | Every engine step keeps a listening socket with an endpoint and no peer, and a connection with a peer |
+| `Smollet.TCP.Socket.Step.finMatchesState` | Every engine step keeps the peer's FIN received in exactly the states after it, CLOSED aside |
 | `Smollet.Wire.TcpRepr.received_of_parse` | Every segment `parse` returns has a window scale within 14 |
 
 Every declaration depends only on Lean's standard axioms (`propext`,
