@@ -83,6 +83,8 @@ The design decisions are recorded in [`docs/adr`](docs/adr):
 8. [The shell is a task that owns the interface](docs/adr/0008-the-shell.md)
 9. [What the socket API does where ADR 0004 and ADR 0007 are silent](docs/adr/0009-socket-api-details.md)
 10. [The receive window's right edge is recorded, not worked out](docs/adr/0010-the-receive-window-edge.md)
+11. [Text after the peer's FIN is ignored](docs/adr/0011-text-after-the-peers-fin.md)
+12. [TCP over IPv6, before refinement](docs/adr/0012-tcp-over-ipv6.md) (proposed)
 
 ## Licence
 
