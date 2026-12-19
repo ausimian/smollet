@@ -64,8 +64,9 @@ theorem prepare_windowScalesInRange {s : Socket} {cx : Context}
   generalize hr : s.prepare cx = r
   apply Id.of_run_eq_wp hr
   vcgen [prepare]
-  all_goals simp +zetaDelta only [windowScalesInRange, Socket.reset, h₁, h₂, hw, decide_true,
-    Option.all_none, Bool.and_true]
+  all_goals simp +zetaDelta only [windowScalesInRange, Socket.reset, runTimers_remoteWinShift,
+    runTimers_remoteWinScale, runTimers_rxBuffer, h₁, h₂, hw, decide_true, Option.all_none,
+    Bool.and_true]
 
 theorem dispatch_windowScalesInRange {s : Socket} {cx : Context}
     (hc : s.rxBuffer.capacity < 2 ^ 30) (h : s.windowScalesInRange) :

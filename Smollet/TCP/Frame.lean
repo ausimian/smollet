@@ -216,6 +216,72 @@ theorem receive_rxBuffer_wellFormed {payload : ByteArray} {offset : Nat}
     (s.receive cx src dst repr payload offset).1.rxBuffer.wellFormed :=
   (s.receive_frame cx repr src dst payload offset).2.2.2.2.2 h
 
+/-! ## `runTimers` -/
+
+theorem runTimers_frame (now : Instant) :
+    (s.runTimers now).rxBuffer = s.rxBuffer ∧ (s.runTimers now).txBuffer = s.txBuffer ∧
+      (s.runTimers now).assembler = s.assembler ∧ (s.runTimers now).tuple = s.tuple ∧
+      (s.runTimers now).listenEndpoint = s.listenEndpoint ∧
+      (s.runTimers now).rxFinReceived = s.rxFinReceived ∧
+      (s.runTimers now).remoteWinShift = s.remoteWinShift ∧
+      (s.runTimers now).remoteWinScale = s.remoteWinScale ∧
+      (s.runTimers now).remoteMss = s.remoteMss ∧
+      (s.runTimers now).localSeqNo = s.localSeqNo ∧
+      (s.runTimers now).remoteSeqNo = s.remoteSeqNo ∧
+      (s.runTimers now).remoteLastAck = s.remoteLastAck ∧
+      (s.runTimers now).advertisedEdge = s.advertisedEdge ∧
+      ((s.runTimers now).state = s.state ∨ (s.runTimers now).state = .closed) ∧
+      ((s.runTimers now).remoteLastSeq = s.remoteLastSeq ∨
+        (s.runTimers now).remoteLastSeq = s.localSeqNo) := by
+  unfold runTimers
+  simp only [Id.run, pure]
+  repeat' split
+  all_goals simp_all
+
+section
+variable {s}
+
+@[simp] theorem runTimers_rxBuffer {now : Instant} : (s.runTimers now).rxBuffer = s.rxBuffer :=
+  (s.runTimers_frame now).1
+@[simp] theorem runTimers_txBuffer {now : Instant} : (s.runTimers now).txBuffer = s.txBuffer :=
+  (s.runTimers_frame now).2.1
+@[simp] theorem runTimers_assembler {now : Instant} :
+    (s.runTimers now).assembler = s.assembler := (s.runTimers_frame now).2.2.1
+@[simp] theorem runTimers_tuple {now : Instant} : (s.runTimers now).tuple = s.tuple :=
+  (s.runTimers_frame now).2.2.2.1
+@[simp] theorem runTimers_listenEndpoint {now : Instant} :
+    (s.runTimers now).listenEndpoint = s.listenEndpoint := (s.runTimers_frame now).2.2.2.2.1
+@[simp] theorem runTimers_rxFinReceived {now : Instant} :
+    (s.runTimers now).rxFinReceived = s.rxFinReceived := (s.runTimers_frame now).2.2.2.2.2.1
+@[simp] theorem runTimers_remoteWinShift {now : Instant} :
+    (s.runTimers now).remoteWinShift = s.remoteWinShift :=
+  (s.runTimers_frame now).2.2.2.2.2.2.1
+@[simp] theorem runTimers_remoteWinScale {now : Instant} :
+    (s.runTimers now).remoteWinScale = s.remoteWinScale :=
+  (s.runTimers_frame now).2.2.2.2.2.2.2.1
+@[simp] theorem runTimers_remoteMss {now : Instant} :
+    (s.runTimers now).remoteMss = s.remoteMss := (s.runTimers_frame now).2.2.2.2.2.2.2.2.1
+@[simp] theorem runTimers_localSeqNo {now : Instant} :
+    (s.runTimers now).localSeqNo = s.localSeqNo := (s.runTimers_frame now).2.2.2.2.2.2.2.2.2.1
+@[simp] theorem runTimers_remoteSeqNo {now : Instant} :
+    (s.runTimers now).remoteSeqNo = s.remoteSeqNo :=
+  (s.runTimers_frame now).2.2.2.2.2.2.2.2.2.2.1
+@[simp] theorem runTimers_remoteLastAck {now : Instant} :
+    (s.runTimers now).remoteLastAck = s.remoteLastAck :=
+  (s.runTimers_frame now).2.2.2.2.2.2.2.2.2.2.2.1
+@[simp] theorem runTimers_advertisedEdge {now : Instant} :
+    (s.runTimers now).advertisedEdge = s.advertisedEdge :=
+  (s.runTimers_frame now).2.2.2.2.2.2.2.2.2.2.2.2.1
+theorem runTimers_state (now : Instant) :
+    (s.runTimers now).state = s.state ∨ (s.runTimers now).state = .closed :=
+  (s.runTimers_frame now).2.2.2.2.2.2.2.2.2.2.2.2.2.1
+theorem runTimers_remoteLastSeq (now : Instant) :
+    (s.runTimers now).remoteLastSeq = s.remoteLastSeq ∨
+      (s.runTimers now).remoteLastSeq = s.localSeqNo :=
+  (s.runTimers_frame now).2.2.2.2.2.2.2.2.2.2.2.2.2.2
+
+end
+
 /-! ## `afterSend` -/
 
 theorem afterSend_frame (sent : Sent) :

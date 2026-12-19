@@ -102,13 +102,11 @@ structure Sent where
   /-- A fast retransmission, which ignores the peer's window. -/
   isFastRetransmit : Bool
 
-/-- Run the timers, decide whether to send, and build the segment. -/
-def prepare (s : Socket) (cx : Context) : Socket × Option Sent := Id.run do
-  let some tuple := s.tuple | return (s, none)
-  -- Our address has gone from the interface: forget the connection without
-  -- sending anything from it.
-  if !cx.hasIpAddr tuple.localEp.addr then return (s.reset, none)
-  let now := cx.now
+/-- The first part of `prepare`: start the timeout clock, give up on a
+timed-out connection, and set up a retransmission that is due. A function
+of its own so that proofs about the segment `prepare` builds need not take
+it apart. -/
+@[irreducible] def runTimers (s : Socket) (now : Instant) : Socket := Id.run do
   let mut s := s
   -- The socket has just started talking: count the timeout from now.
   if s.remoteLastTs.isNone then s := { s with remoteLastTs := some now }
@@ -127,6 +125,16 @@ def prepare (s : Socket) (cx : Context) : Socket × Option Sent := Id.run do
     -- Clear the timer even if nothing can be sent, or `poll_at` would keep
     -- answering now.
     s := { s with timer := Timer.setForIdle now s.keepAlive, rtte := s.rtte.onRetransmit }
+  return s
+
+/-- Run the timers, decide whether to send, and build the segment. -/
+def prepare (s : Socket) (cx : Context) : Socket × Option Sent := Id.run do
+  let some tuple := s.tuple | return (s, none)
+  -- Our address has gone from the interface: forget the connection without
+  -- sending anything from it.
+  if !cx.hasIpAddr tuple.localEp.addr then return (s.reset, none)
+  let now := cx.now
+  let mut s := s.runTimers now
   let send :=
     s.seqToTransmit cx || (s.ackToTransmit && s.delayedAckExpired now) || s.windowToUpdate ||
       s.state == .closed || s.timer.shouldKeepAlive now || s.timer.shouldZeroWindowProbe now

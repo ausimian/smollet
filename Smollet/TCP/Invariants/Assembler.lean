@@ -47,7 +47,8 @@ theorem prepare_assemblerWellFormed {s : Socket} {cx : Context} (h : s.assembler
   generalize hr : s.prepare cx = r
   apply Id.of_run_eq_wp hr
   vcgen [prepare]
-  all_goals simp +zetaDelta only [assemblerWellFormed, Socket.reset, Assembler.wellFormed_clear, h]
+  all_goals simp +zetaDelta only [assemblerWellFormed, Socket.reset, Assembler.wellFormed_clear,
+    runTimers_assembler, h]
 
 theorem dispatch_assemblerWellFormed {s : Socket} {cx : Context} (h : s.assemblerWellFormed) :
     (s.dispatch cx).1.assemblerWellFormed := by
