@@ -351,6 +351,39 @@ theorem afterSend_tuple {sent : Sent} (h : s.state ≠ .closed) :
 
 end
 
+/-! ## The assembler
+
+Of the phases, only `receive` changes it. -/
+
+theorem assembler_ite (c : Prop) [Decidable c] (a b : Socket) :
+    (if c then a else b).assembler = if c then a.assembler else b.assembler := by split <;> rfl
+
+section
+variable {s cx repr}
+
+@[simp] theorem takeMss_assembler : (s.takeMss repr).assembler = s.assembler := by
+  unfold takeMss
+  split <;> (try split) <;> rfl
+
+@[simp] theorem takeAck_assembler {n : Nat} : (s.takeAck cx repr n).assembler = s.assembler := by
+  generalize h : s.takeAck cx repr n = r'
+  apply Id.of_run_eq_wp h
+  vcgen [takeAck] <;> simp_all +zetaDelta
+
+@[simp] theorem updateTimers_assembler {n : Nat} {all : Bool} :
+    (s.updateTimers cx repr n all).assembler = s.assembler := by
+  generalize h : s.updateTimers cx repr n all = r'
+  apply Id.of_run_eq_wp h
+  vcgen [updateTimers] <;> simp_all +zetaDelta
+
+@[simp] theorem afterSend_assembler {sent : Sent} :
+    (s.afterSend cx sent).assembler = s.assembler := by
+  generalize h : s.afterSend cx sent = r'
+  apply Id.of_run_eq_wp h
+  vcgen [afterSend] <;> simp_all +zetaDelta
+
+end
+
 end Smollet.TCP.Socket
 
 namespace Smollet.TCP.Socket

@@ -125,6 +125,14 @@ def ofRanges (capacity : Nat) (ranges : List (Nat × Nat)) : Assembler :=
     | (s, e) :: rest => ⟨s - pos, e - s⟩ :: go e rest
   { capacity, contigs := go 0 ranges }
 
+/-- The contigs are as `addThenRemoveFront` leaves them: no more than the
+capacity, none empty, and each after a hole, the first included, since data
+at the front is removed at once. `add` alone may leave data at the front.
+`clear` and `addThenRemoveFront` keep it
+(`Smollet.Storage.Assembler.wellFormed_addThenRemoveFront`). -/
+def wellFormed (a : Assembler) : Bool :=
+  a.contigs.length ≤ a.capacity && a.contigs.all fun c => c.data > 0 && c.hole > 0
+
 end Assembler
 
 end Smollet.Storage

@@ -4,6 +4,7 @@ import Smollet.Seq
 import Smollet.Storage.Assembler
 import Smollet.Storage.RingBuffer
 import Smollet.Storage.RingBufferWellFormed
+import Smollet.Storage.AssemblerWellFormed
 import Smollet.TCP.Congestion
 import Smollet.TCP.Rtt
 import Smollet.TCP.Timer
@@ -22,6 +23,7 @@ import Smollet.TCP.Invariants.Buffers
 import Smollet.TCP.Invariants.WindowScale
 import Smollet.TCP.Invariants.RemoteMss
 import Smollet.TCP.Invariants.State
+import Smollet.TCP.Invariants.Assembler
 import Smollet.TCP.Isn
 import Smollet.Interface
 import Smollet.Link

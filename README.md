@@ -16,7 +16,7 @@ pure TCP engine, ported from smoltcp 0.14.0, replays the 191 of smoltcp's
 195 socket tests that are recorded as vectors, and its step invariants are
 checked around every replayed step. The interface, the stack, the socket
 API and the throughput benchmark are written (milestone M2). Milestone M3,
-proving the step invariants, is under way: five of them are proved.
+proving the step invariants, is under way: six of them are proved.
 
 ## What is proved so far
 
@@ -29,6 +29,7 @@ proving the step invariants, is under way: five of them are proved.
 | `Smollet.Checksum.sumFrom_eq` | The executable checksum loop computes the specified sum |
 | `Smollet.SeqNum.slt_iff_dist`, `slt_trans`, `sle_trans` | Wrapping sequence-number comparison, characterised by forward distance, and transitivity within 2³¹ |
 | `Smollet.TCP.Socket.Step.buffersWellFormed` | Every engine step keeps both ring buffers well formed: what is queued fits the storage, and the read position is in it |
+| `Smollet.TCP.Socket.Step.assemblerWellFormed` | Every engine step keeps the out-of-order assembler within its capacity, with no empty run of data and a hole before each |
 | `Smollet.TCP.Socket.Step.rxBuffer_capacity` | No engine step changes the receive buffer's capacity |
 | `Smollet.TCP.Socket.Step.windowScalesInRange` | Every engine step keeps both window scales within RFC 7323's 14, for a receive buffer under 2³⁰ bytes |
 | `Smollet.TCP.Socket.Step.remoteMssInRange` | Every engine step keeps the peer's MSS at least 48 |
