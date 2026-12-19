@@ -16,8 +16,9 @@ The other 146 start from a state a test wrote directly that breaks one (a
 peer MSS below 48, CLOSE-WAIT without the peer's FIN), and must keep the
 rest. Each invariant also flags a socket built to break it.
 
-Five are proved, for every step `Smollet.TCP.Socket.Step` lists, and are no
+Six are proved, for every step `Smollet.TCP.Socket.Step` lists, and are no
 longer debt: `buffersWellFormed` (`Step.buffersWellFormed`, closing #7),
+`assemblerWellFormed` (`Step.assemblerWellFormed`, #8),
 `windowScalesInRange` (`Step.windowScalesInRange`, #12, for a receive buffer
 under 2³⁰ bytes: see below), `remoteMssInRange` (`Step.remoteMssInRange`,
 #13), `tupleMatchesState` (`Step.tupleMatchesState`, #14) and
@@ -26,7 +27,6 @@ yet.
 
 | Invariant | What it rules out | Issue |
 |---|---|---|
-| `assemblerWellFormed` | More contigs than the assembler holds, empty ones, or ones not after a hole | [#8](https://github.com/ausimian/smollet/issues/8) |
 | `assemblerFitsWindow` | Out-of-order data beyond the receive buffer's free space (smoltcp asserts `len_written == payload_len`). **smoltcp breaks it**: see below | [#9](https://github.com/ausimian/smollet/issues/9) |
 | `sendSequence` | With a peer, SND.NXT behind SND.UNA, or more in flight than queued data, SYN and FIN (`flight_size` subtracts unguarded) | [#10](https://github.com/ausimian/smollet/issues/10) |
 | `receiveSequence` | An ACK beyond RCV.NXT, or RCV.NXT past the advertised edge but for the peer's FIN (`last_scaled_window` subtracts unguarded) | [#11](https://github.com/ausimian/smollet/issues/11) |

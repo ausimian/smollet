@@ -9,8 +9,8 @@ They are executable predicates. Milestone 1 checks them before and after
 every step of every replayed test vector (`Tests/Invariants.lean`), and
 milestone 3 proves them, for every step `Socket.Step` lists; until then
 each is listed in `PROOF_DEBT.md`. The proofs so far are in
-`Smollet.TCP.Invariants.Buffers`, `.WindowScale`, `.RemoteMss` and
-`.State`.
+`Smollet.TCP.Invariants.Buffers`, `.Assembler`, `.WindowScale`,
+`.RemoteMss` and `.State`.
 
 The engine never calls them: they cost a running stack nothing.
 
@@ -34,12 +34,11 @@ namespace Socket
 def buffersWellFormed (s : Socket) : Bool :=
   s.rxBuffer.wellFormed && s.txBuffer.wellFormed
 
-/-- The contigs are as the socket leaves them: no more than the assembler's
-capacity, none empty, and each after a hole. The first has one too: data at
-the front is queued at once (`add_then_remove_front`). -/
-def assemblerWellFormed (s : Socket) : Bool :=
-  let cs := s.assembler.contigs
-  cs.length ≤ s.assembler.capacity && cs.all fun c => c.data > 0 && c.hole > 0
+/-- The contigs are as the socket leaves them (`Assembler.wellFormed`): no
+more than the assembler's capacity, none empty, and each after a hole. The
+first has one too: data at the front is queued at once
+(`add_then_remove_front`). -/
+def assemblerWellFormed (s : Socket) : Bool := s.assembler.wellFormed
 
 /-- The out-of-order data fits in the receive buffer's free space, so
 writing it never truncates. smoltcp asserts as much when it writes a
