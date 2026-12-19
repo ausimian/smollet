@@ -171,6 +171,28 @@ def lostSyn : TestM Unit := do
   b.stop
   pa.shutdown
 
+/-- Calls posted before the peer acts wait in the owner and finish when it
+does: an accept before the SYN, a receive before the data. -/
+def waiting : TestM Unit := do
+  let (pa, pb) ← Link.pair
+  let a ← Stack.onPort pa { addresses := [{ address := addr 10 0 0 1, prefixLen := 24 }] }
+  let b ← Stack.onPort pb { addresses := [{ address := addr 10 0 0 2, prefixLen := 24 }] }
+  let .ok l ← listen b 80 | check "waiting: listen" false
+  let accepted ← IO.asTask (within 5_000 (accept b l))
+  IO.sleep 50
+  check "waiting: accept waits" !(← IO.hasFinished accepted)
+  let .ok c ← connect a { addr := addr 10 0 0 2, port := 80 } | check "waiting: connect" false
+  let some srv ← expectOk "waiting: accept" (← IO.ofExcept accepted.get) | return
+  let received ← IO.asTask (within 5_000 (recvSome b srv 100))
+  IO.sleep 50
+  check "waiting: receive waits" !(← IO.hasFinished received)
+  let some _ ← expectOk "waiting: send" (← within 5_000 (sendAll a c (pattern 10))) | return
+  let some got ← expectOk "waiting: receive" (← IO.ofExcept received.get) | return
+  checkEq "waiting: received" (got.map (·.data)) (some (pattern 10).data)
+  a.stop
+  b.stop
+  pa.shutdown
+
 /-- Stopping fails waiting calls and later ones. -/
 def stopping : TestM Unit := do
   let s ← Stack.new (Link.discard) { addresses := [{ address := addr 10 0 0 1, prefixLen := 24 }] }
@@ -190,6 +212,7 @@ def suite : TestM Unit := do
   pair "lossy pair" { loss := 20_000, duplicate := 10_000, reorder := 20_000, seed := 1 }
     { loss := 20_000, duplicate := 10_000, reorder := 20_000, seed := 2 } 200_000 60_000
   lostSyn
+  waiting
   stopping
 
 end Smollet.Tests.Stack

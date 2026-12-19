@@ -27,11 +27,18 @@ The owner runs in batches:
 2. It handles that message and any others already waiting, up to
    `batchLimit`: `Interface.ingress` for a packet, sending its reply at
    once as smoltcp does, and the call's own function for a call.
-3. It runs `Interface.egress` and sends what it produces, in order.
-4. It retries the calls waiting on the sockets and listeners that the
-   batch changed (`Interface.takeChanges`), then egresses again, until no
-   waiting call finishes.
+3. It retries the calls waiting on the sockets and listeners that the
+   batch changed (`Interface.takeChanges`), until a round finishes none.
+4. It runs `Interface.egress` and sends what it produces, in order, then
+   goes back to 3 if that wakes a waiting call.
 5. It resolves the promises of the calls that finished.
+
+Retrying before egress matters. When an ACK frees room in a send buffer,
+a sender waiting for room refills it before egress decides what to send.
+Egressing first sent the short leftover segment instead, and with Nagle's
+algorithm and the peer's delayed ACK each round then waited out the ACK
+delay: 40 Mb/s where retrying first gives 820 Mb/s, with 64 KiB buffers
+over a 65535-byte MTU.
 
 A call that cannot finish yet, such as a receive with no data, waits in
 the owner, not in its caller: the owner keeps it with the socket or
@@ -151,11 +158,6 @@ def stoppedError : IO.Error := .userError "smollet: the stack has been stopped"
 /-- The most messages the owner handles before it egresses. -/
 def batchLimit : Nat := 64
 
-/-- The most rounds of retrying waiting calls after one batch. A call that
-breaks its contract, changing the interface when it cannot finish, would
-otherwise wake itself forever. -/
-def retryLimit : Nat := 64
-
 /-! ## The owner -/
 
 /-- Hand a packet to the link. A link that throws has dropped the packet,
@@ -181,29 +183,28 @@ def handle (s : Stack) (now : Instant) (i : Interface) (w : Waiters) (done : Arr
     return (i, w, done)
   | .call c => return tryCall now i w done c
 
-/-- Egress, then retry the calls waiting on what changed, until none
-finishes. -/
-partial def settle (s : Stack) (now : Instant) (i : Interface) (w : Waiters) (done : Array (BaseIO Unit)) :
-    Nat → IO (Interface × Waiters × Array (BaseIO Unit))
-  | rounds => do
-    let (i, out) := i.egress now
-    for p in out do s.transmit p
-    let (i, changes) := i.takeChanges
-    let (calls, w) := w.take changes
-    if calls.isEmpty then return (i, w, done)
-    match rounds with
-    | 0 =>
-      -- Give up: keep the calls waiting for the next change.
-      let w := calls.foldl (init := w) fun w c => match c.on with
-        | some on => w.add on c
-        | none => w
-      return (i, w, done)
-    | rounds + 1 =>
-      let before := done.size
-      let (i, w, done) := calls.foldl (init := (i, w, done)) fun (i, w, done) c =>
-        tryCall now i w done c
-      if done.size == before then return (i, w, done)
-      settle s now i w done rounds
+/-- Retry the calls waiting on what changed, until a round finishes none. -/
+partial def retry (now : Instant) (i : Interface) (w : Waiters) (done : Array (BaseIO Unit)) :
+    Interface × Waiters × Array (BaseIO Unit) :=
+  let (i, changes) := i.takeChanges
+  let (calls, w) := w.take changes
+  if calls.isEmpty then (i, w, done)
+  else
+    let before := done.size
+    let (i, w, done) := calls.foldl (init := (i, w, done)) fun (i, w, done) c =>
+      tryCall now i w done c
+    if done.size == before then (i, w, done) else retry now i w done
+
+/-- Retry waiting calls, then egress, until egress wakes none. -/
+partial def settle (s : Stack) (now : Instant) (i : Interface) (w : Waiters)
+    (done : Array (BaseIO Unit)) : IO (Interface × Waiters × Array (BaseIO Unit)) := do
+  let (i, w, done) := retry now i w done
+  let (i, out) := i.egress now
+  for p in out do s.transmit p
+  let before := done.size
+  let (i, w, done) := retry now i w done
+  if done.size == before then return (i, w, done)
+  settle s now i w done
 
 /-- Wait for the next message, or until `deadline`. Gives `none` when the
 deadline comes first, with the receive still outstanding, and
@@ -252,9 +253,21 @@ partial def ownerLoop (s : Stack) (i : Interface) (w : Waiters) (recv : Option (
       let (i, w, done) ← s.drain now i w done (batchLimit - 1)
       pure (i, w, done, none)
     | none => pure (i, w, #[], some recv)
-  let (i, w, done) ← s.settle now i w done retryLimit
+  let (i, w, done) ← s.settle now i w done
   for k in done do k
   ownerLoop s i w recv
+
+/-- Once the owner has finished, normally or by throwing: close the inbox
+and fail what is still in it, so that no caller waits forever. -/
+partial def abandon (s : Stack) : BaseIO Unit := do
+  let _ ← s.inbox.close.toBaseIO
+  let rec failAll : BaseIO Unit := do
+    match ← s.inbox.tryRecv with
+    | some (.call c) => c.fail stoppedError; failAll
+    | some (.packet _) => failAll
+    | none => pure ()
+  failAll
+  s.finished.resolve ()
 
 /-! ## Using a stack -/
 
@@ -271,7 +284,7 @@ def new (link : Link) (cfg : Config) : IO Stack := do
   let s : Stack := { inbox := ← Std.CloseableChannel.new, link, clock := cfg.clock,
                      finished := ← IO.Promise.new }
   let _ ← IO.asTask (prio := .dedicated) do
-    try s.ownerLoop iface {} none finally s.finished.resolve ()
+    try s.ownerLoop iface {} none finally s.abandon
   return s
 
 /-- Hand the stack an arriving IP packet. It never blocks. Once the stack
