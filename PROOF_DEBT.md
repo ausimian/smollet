@@ -16,21 +16,20 @@ The other 162 start from a state a test wrote directly that breaks one (a
 peer MSS below 48, CLOSE-WAIT without the peer's FIN, a 6-byte receive
 buffer under a 64-byte window), and must keep the rest. Each invariant also flags a socket built to break it.
 
-Six are proved, for every step `Smollet.TCP.Socket.Step` lists, and are no
-longer debt: `buffersWellFormed` (`Step.buffersWellFormed`, closing #7),
+Seven are proved, for every step `Smollet.TCP.Socket.Step` lists, and are
+no longer debt: `buffersWellFormed` (`Step.buffersWellFormed`, closing #7),
 `assemblerWellFormed` (`Step.assemblerWellFormed`, #8),
 `windowScalesInRange` (`Step.windowScalesInRange`, #12, for a receive buffer
 under 2³⁰ bytes: see below), `remoteMssInRange` (`Step.remoteMssInRange`,
-#13), `tupleMatchesState` (`Step.tupleMatchesState`, #14) and
-`finMatchesState` (`Step.finMatchesState`, #15). The rest are not proved
-yet.
+#13), `tupleMatchesState` (`Step.tupleMatchesState`, #14),
+`finMatchesState` (`Step.finMatchesState`, #15) and `receiveSequence`
+(`Step.receiveSequence`, #11). The rest are not proved yet.
 
 | Invariant | What it rules out | Issue |
 |---|---|---|
 | `assemblerFitsWindow` | Out-of-order data beyond the receive buffer's free space (smoltcp asserts `len_written == payload_len`). smoltcp breaks it; smollet does not since ADR 0010: see below | [#9](https://github.com/ausimian/smollet/issues/9) |
 | `advertisedFitsBuffer` | A window advertised beyond the receive buffer's free space, which is what keeps `assemblerFitsWindow` | [#9](https://github.com/ausimian/smollet/issues/9) |
 | `sendSequence` | With a peer, SND.NXT behind SND.UNA, or more in flight than queued data, SYN and FIN (`flight_size` subtracts unguarded) | [#10](https://github.com/ausimian/smollet/issues/10) |
-| `receiveSequence` | An ACK beyond RCV.NXT, or RCV.NXT past the advertised edge but for the peer's FIN (`last_scaled_window` subtracts unguarded) | [#11](https://github.com/ausimian/smollet/issues/11) |
 | `sendsQueuedData` | A data segment that is not the queued bytes at its sequence number, or that is outside the peer's window (but for zero-window probes and fast retransmissions) | [#16](https://github.com/ausimian/smollet/issues/16) |
 
 **smoltcp's SYN window overreach, fixed.** smoltcp 0.14.0 works the receive
@@ -45,6 +44,7 @@ was zero ([#34](https://github.com/ausimian/smollet/issues/34)), which made
 `receiveSequence` false of the engine. ADR 0010 departs from smoltcp and
 records the edge instead (`Socket.advertisedEdge`), so `advertisedFitsBuffer`
 and `receiveSequence` hold, and `Tests/Invariants.lean` pins both cases.
+`Step.receiveSequence` proves the second.
 
 **smoltcp's window scale of 15.** Our window scale is the one the receive
 buffer's capacity needs, and smoltcp's `Socket::new` panics only above 2³⁰

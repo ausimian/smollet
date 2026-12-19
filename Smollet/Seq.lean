@@ -218,6 +218,12 @@ theorem sge_eq (a b : SeqNum) : sge a b = decide (dist b a < 2 ^ 31) := rfl
 theorem beq_eq (a b : SeqNum) : (a == b) = decide (dist a b = 0) := by
   by_cases h : a = b <;> simp [h, dist_eq_zero]
 
+/-- Advancing the far end advances the distance, short of wrapping. -/
+theorem dist_add_right (a b : SeqNum) {k : Nat} (h : dist a b + k < 2 ^ 32) :
+    dist a (b.add k) = dist a b + k := by
+  conv => lhs; rw [← add_dist a b]
+  rw [add_add, dist_add a h]
+
 /-- Every number is its base advanced by its distance from it. -/
 theorem eq_add_dist (a b : SeqNum) : b = a.add (dist a b) := (add_dist a b).symm
 
