@@ -662,7 +662,8 @@ theorem SendBound.of_state {s : Socket} {st : State} (h : SendBound s)
 
 /-- Every step keeps SND.NXT no further past SND.UNA than the queued data and
 the SYN and FIN the state allows, with a transmit buffer of at most 2³⁰
-bytes, as `Stack.new` ensures. -/
+bytes, as `Stack.new` ensures, and both buffers well formed, so that what is
+queued fits the buffer. -/
 theorem Step.sendSequence {s s' : Socket} (h : Step s s')
     (hcap : s.txBuffer.capacity ≤ 2 ^ 30) (hbuf : s.buffersWellFormed) (hs : s.sendSequence) :
     s'.sendSequence := by

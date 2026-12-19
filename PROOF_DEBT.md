@@ -61,10 +61,12 @@ made. Not reported upstream; still on smoltcp's `main` as of 2026-12-19:
 with SND.UNA by wrapping comparison, which says which comes first only
 within 2³¹ of each other. What is in flight is at most the queued data and
 a SYN and FIN, so a transmit buffer of at most 2³⁰ bytes keeps it in
-range, and `Step.sendSequence` assumes one. smoltcp sets no limit;
-`Smollet.Stack` refuses a buffer over 1 GiB, as it does a receive buffer.
-No step changes the capacity (`Step.txBuffer_capacity`), so the assumption
-is about how the socket was made.
+range. `Step.sendSequence` assumes such a buffer, and well-formed buffers
+(`Step.buffersWellFormed`), which keep what is queued within the capacity.
+smoltcp sets no limit; `Smollet.Stack` refuses a buffer over 1 GiB, as it
+does a receive buffer. No step changes the capacity
+(`Step.txBuffer_capacity`), so the assumption is about how the socket was
+made.
 
 **Segments as an IPv4 packet carries them.** A `process` step takes a
 segment that is `received`: its window scale at most 14 and its payload at
