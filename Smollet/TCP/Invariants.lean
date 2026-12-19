@@ -7,10 +7,12 @@ Properties every engine step preserves (ADR 0003): if a socket satisfies
 them, so does the socket `process`, `dispatch` or any user call returns.
 They are executable predicates. Milestone 1 checks them before and after
 every step of every replayed test vector (`Tests/Invariants.lean`), and
-milestone 3 proves them, for every step `Socket.Step` lists; until then
-each is listed in `PROOF_DEBT.md`. The proofs so far are in
+milestone 3 proves them, for every step `Socket.Step` lists, some given
+others (`PROOF_DEBT.md` lists what each proof assumes). The proofs are in
 `Smollet.TCP.Invariants.Buffers`, `.Assembler`, `.WindowScale`,
-`.RemoteMss` and `.State`.
+`.RemoteMss`, `.State`, `.ReceiveSequence`, `.SendSequence` and
+`.ReceiveWindow`; `.QueuedData` proves `sendsQueuedData` of every segment
+`prepare` builds.
 
 The engine never calls them: they cost a running stack nothing.
 

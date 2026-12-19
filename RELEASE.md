@@ -27,7 +27,7 @@
   and receive sequence numbers, window scales, the peer's MSS, and agreement between the connection state, its endpoints and
   the peer's FIN, plus that every data segment sent is queued data inside
   the peer's window. They are checked around every replayed test step.
-- Proofs that eight of the step invariants hold after every engine step:
+- Proofs that all ten step invariants hold after every engine step:
   both buffers stay well formed, the out-of-order assembler stays within
   its capacity with a hole before each run of data, both window scales stay
   within RFC 7323's 14 (for receive buffers under 2³⁰ bytes), the peer's
@@ -38,7 +38,9 @@
   and the peer's FIN received in exactly the states after it), and SND.NXT
   stays at or after SND.UNA with no more in flight than the queued data
   and the SYN and FIN the state allows (for transmit buffers of at most
-  2³⁰ bytes, while both buffers are well formed). A receive buffer of exactly 2³⁰ bytes gets window scale 15,
+  2³⁰ bytes, while both buffers are well formed), and the window last
+  advertised, and the out-of-order data held, fit the receive buffer's
+  free space. A receive buffer of exactly 2³⁰ bytes gets window scale 15,
   as in smoltcp.
 - A proof that every data segment the engine sends is the queued data at
   its sequence number, inside the peer's window but for zero-window probes
