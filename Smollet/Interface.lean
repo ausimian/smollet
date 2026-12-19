@@ -58,6 +58,15 @@ send.
   a user call changes it, or `egress` sends from it or changes its state,
   and a listener whenever its queue or one of its queued connections
   changes.
+- **Why a connection closed** is recorded in its slot (`Slot.closedBy`),
+  so that the socket API can raise the error ADR 0007 gives: an RST
+  (reset, or refused before the connection was synchronized) or the user
+  timeout. smoltcp's socket forgets: all three leave it CLOSED.
+- **Handles carry no generation**, as in smoltcp, but every slot and
+  listener gets an id that is never reused, so the socket API can tell a
+  handle whose slot was dropped and filled again.
+- **Reserved listeners** hold a server's endpoint and options before it
+  listens (`reserveListener`, `startListening`).
 -/
 
 namespace Smollet
@@ -148,19 +157,43 @@ structure ListenerHandle where
   idx : Nat
   deriving DecidableEq, Hashable, Repr, Inhabited
 
+/-- Why a connection closed, when neither the user nor an orderly close
+closed it. smoltcp does not record this: the interface tells it from the
+transitions it sees (ADR 0007). -/
+inductive CloseReason where
+  /-- An RST arrived in a synchronized state. -/
+  | reset
+  /-- An RST arrived in SYN-SENT, or in SYN-RECEIVED reached from
+  SYN-SENT (RFC 9293 §3.10.7.4): the peer refused the connection. -/
+  | refused
+  /-- The user timeout expired. -/
+  | timedOut
+  deriving DecidableEq, Repr, Inhabited
+
 /-- A slot of the socket set. -/
 structure Slot where
   socket : Socket
   /-- The user has let go of the socket: drop it once it is closed. -/
   released : Bool := false
+  /-- Unique among the slots the interface has made, so that a handle kept
+  after its slot was dropped and reused can be told from the new one's. -/
+  id : Nat := 0
+  /-- Why the connection closed, if an RST or the user timeout closed it. -/
+  closedBy : Option CloseReason := none
+  /-- The local endpoint the user bound before connecting. -/
+  bound : ListenEndpoint := {}
   deriving Inhabited
 
 /-- A listener: a template socket in LISTEN, and the connections it has
-made that are not yet accepted, oldest first. -/
+made that are not yet accepted, oldest first. A listener whose template is
+not listening is reserved: it holds a server's endpoint and options until
+`startListening`, and accepts nothing. -/
 structure Listener where
   template : Socket
   backlog : Nat
   queue : Array SocketHandle := #[]
+  /-- Unique among the listeners the interface has made, as `Slot.id`. -/
+  id : Nat := 0
   deriving Inhabited
 
 /-- Why a user call on the interface failed. -/
@@ -194,6 +227,8 @@ structure Interface where
   changedSockets : Array SocketHandle := #[]
   /-- The listeners changed since the shell last took the changes. -/
   changedListeners : Array ListenerHandle := #[]
+  /-- The next `Slot.id` or `Listener.id`. -/
+  nextId : Nat := 1
   deriving Inhabited
 
 namespace Interface
@@ -275,11 +310,25 @@ def socket? (i : Interface) (h : SocketHandle) : Option Socket :=
 def modifySocket (i : Interface) (h : SocketHandle) (f : Socket → Socket) : Interface :=
   ((i.withSlot h.idx () fun slot => (some { slot with socket := f slot.socket }, ())).1).markSocket h.idx
 
-/-- Add a socket to the first free slot. -/
+/-- The slot behind a handle, if it is still the one with `id`. -/
+def slot? (i : Interface) (h : SocketHandle) (id : Nat) : Option Slot :=
+  match i.sockets[h.idx]? with
+  | some (some slot) => if slot.id == id then some slot else none
+  | _ => none
+
+/-- The id of the slot behind a handle. -/
+def slotId? (i : Interface) (h : SocketHandle) : Option Nat :=
+  match i.sockets[h.idx]? with
+  | some (some slot) => some slot.id
+  | _ => none
+
+/-- Add a socket to the first free slot, with a fresh id. -/
 def addSocket (i : Interface) (s : Socket) : Interface × SocketHandle :=
+  let slot : Slot := { socket := s, id := i.nextId }
+  let i := { i with nextId := i.nextId + 1 }
   match i.sockets.findIdx? Option.isNone with
-  | some idx => ({ i with sockets := i.sockets.set! idx (some { socket := s }) }, ⟨idx⟩)
-  | none => ({ i with sockets := i.sockets.push (some { socket := s }) }, ⟨i.sockets.size⟩)
+  | some idx => ({ i with sockets := i.sockets.set! idx (some slot) }, ⟨idx⟩)
+  | none => ({ i with sockets := i.sockets.push (some slot) }, ⟨i.sockets.size⟩)
 
 /-- Drop the slot at `idx` if its socket is finished with, and its entry in
 any queue. It is finished with once it has closed and sent its last
@@ -323,26 +372,65 @@ def portInUse (i : Interface) (addr : Option IPv4Addr) (port : UInt16) : Bool :=
       | none => false
     | none => false)
 
+/-- Whether a listening listener other than `except` overlaps `ep`. Reserved
+listeners do not count: as with `SO_REUSEADDR`, binding the same endpoint
+twice succeeds and listening on it twice does not. -/
+def listenerConflict (i : Interface) (ep : ListenEndpoint) (except : Option Nat := none) : Bool :=
+  (List.range i.listeners.size).any fun k =>
+    match i.listeners[k]? with
+    | some (some l) =>
+      except != some k && l.template.state == .listen &&
+        l.template.listenEndpoint.port == ep.port &&
+        (l.template.listenEndpoint.addr.isNone || ep.addr.isNone ||
+          l.template.listenEndpoint.addr == ep.addr)
+    | _ => false
+
+/-- Add a listener to the first free place, with a fresh id. -/
+def addListener (i : Interface) (l : Listener) : Interface × ListenerHandle :=
+  let l := { l with id := i.nextId }
+  let i := { i with nextId := i.nextId + 1 }
+  match i.listeners.findIdx? Option.isNone with
+  | some idx => ({ i with listeners := i.listeners.set! idx (some l) }, ⟨idx⟩)
+  | none => ({ i with listeners := i.listeners.push (some l) }, ⟨i.listeners.size⟩)
+
 /-- Start a listener: `template` must be listening. New connections are
 copies of it, so its buffer sizes and options are theirs. -/
 def listen (i : Interface) (template : Socket) (backlog : Nat) :
     Except Error (Interface × ListenerHandle) := do
   if template.state != .listen then throw .invalidState
-  let ep := template.listenEndpoint
-  if i.listeners.any (fun
-      | some l => l.template.listenEndpoint.port == ep.port &&
-          (l.template.listenEndpoint.addr.isNone || ep.addr.isNone ||
-            l.template.listenEndpoint.addr == ep.addr)
-      | none => false) then
-    throw .addressInUse
-  let l : Listener := { template, backlog }
-  match i.listeners.findIdx? Option.isNone with
-  | some idx => return ({ i with listeners := i.listeners.set! idx (some l) }, ⟨idx⟩)
-  | none => return ({ i with listeners := i.listeners.push (some l) }, ⟨i.listeners.size⟩)
+  if i.listenerConflict template.listenEndpoint then throw .addressInUse
+  return i.addListener { template, backlog }
+
+/-- Reserve a listener for `template`, a closed socket, without listening:
+`startListening` starts it. Its endpoint, once bound, is
+`template.listenEndpoint`. -/
+def reserveListener (i : Interface) (template : Socket) : Interface × ListenerHandle :=
+  i.addListener { template, backlog := 0 }
 
 /-- The listener behind a handle. -/
 def listener? (i : Interface) (h : ListenerHandle) : Option Listener :=
   i.listeners[h.idx]?.join
+
+/-- The listener behind a handle, if it is still the one with `id`. -/
+def listenerWithId? (i : Interface) (h : ListenerHandle) (id : Nat) : Option Listener :=
+  match i.listener? h with
+  | some l => if l.id == id then some l else none
+  | none => none
+
+/-- Start a reserved listener listening on its template's endpoint, or
+change the backlog of one already listening. -/
+def startListening (i : Interface) (h : ListenerHandle) (backlog : Nat) : Except Error Interface := do
+  let some l := i.listener? h | throw .invalidState
+  let ep := l.template.listenEndpoint
+  if ep.port == 0 then throw .unaddressable
+  if l.template.state == .listen then
+    return { i with listeners := i.listeners.set! h.idx (some { l with backlog }) }
+  if i.listenerConflict ep (except := some h.idx) then throw .addressInUse
+  match l.template.listen ep with
+  | .ok t =>
+    return { (i.markListener h) with
+      listeners := i.listeners.set! h.idx (some { l with template := t, backlog }) }
+  | .error _ => throw .invalidState
 
 /-- Stop a listener, aborting the connections it has queued. -/
 def unlisten (i : Interface) (h : ListenerHandle) : Interface := Id.run do
@@ -384,11 +472,11 @@ def ephemeralPort (i : Interface) (addr : IPv4Addr) : Option (Interface × UInt1
       return some ({ i with nextPort := next }, p)
   return none
 
-/-- Open a connection from `s`, a closed socket, to `remote`. An
-unspecified local address is chosen as smoltcp does, and a zero local port
-is an ephemeral one. -/
-def connect (i : Interface) (now : Instant) (s : Socket) (remote : Endpoint)
-    (localEp : ListenEndpoint := {}) : Except Error (Interface × SocketHandle) := do
+/-- Start `s`, a closed socket, connecting to `remote`, giving it back in
+SYN-SENT without adding it to the socket set. An unspecified local address
+is chosen as smoltcp does, and a zero local port is an ephemeral one. -/
+def connectSocket (i : Interface) (now : Instant) (s : Socket) (remote : Endpoint)
+    (localEp : ListenEndpoint := {}) : Except Error (Interface × Socket) := do
   if remote.port == 0 || isUnspecified remote.addr then throw .unaddressable
   let cx := i.context now
   let addr ← match localEp.addr with
@@ -406,9 +494,24 @@ def connect (i : Interface) (now : Instant) (s : Socket) (remote : Endpoint)
     throw .addressInUse
   let cx := i.context now (isnFor i.isnSecret now tuple.localEp remote)
   match s.connect cx remote { addr := some addr, port } with
-  | .ok s => return i.addSocket s
+  | .ok s => return (i, s)
   | .error .invalidState => throw .invalidState
   | .error .unaddressable => throw .unaddressable
+
+/-- Open a connection from `s`, a closed socket, to `remote`, adding it to
+the socket set. -/
+def connect (i : Interface) (now : Instant) (s : Socket) (remote : Endpoint)
+    (localEp : ListenEndpoint := {}) : Except Error (Interface × SocketHandle) := do
+  let (i, s) ← i.connectSocket now s remote localEp
+  return i.addSocket s
+
+/-- Open a connection to `remote` from the closed socket already in the
+slot `h`, from the endpoint the slot is bound to. -/
+def connectAt (i : Interface) (now : Instant) (h : SocketHandle) (remote : Endpoint) :
+    Except Error Interface := do
+  let some slot := i.sockets[h.idx]?.join | throw .invalidState
+  let (i, s) ← i.connectSocket now slot.socket remote slot.bound
+  return ({ i with sockets := i.sockets.set! h.idx (some { slot with socket := s }) }).markSocket h.idx
 
 /-! ### Arriving packets -/
 
@@ -432,6 +535,31 @@ def processIcmpv4 (i : Interface) (ip : Ipv4Repr) (payload : ByteArray) : Option
   | .ok (.echoRequest ident seqNo data) => i.icmpv4Reply ip (.echoReply ident seqNo data)
   | _ => none
 
+/-- Whether processing `repr` took a connection from `before` to `after`
+by an RST, and why. An RST in LISTEN is ignored, and one in SYN-RECEIVED
+reached from LISTEN goes back to LISTEN; neither closes anything. One in
+TIME-WAIT ends a connection that has already closed in both directions
+(RFC 1337 asks to ignore it, smoltcp does not), so it is not a reset.
+
+It takes the state before, not the socket: keeping the socket alive across
+`process` would share its buffers, and `process` would copy them. -/
+def closedByRst (before : State) (after : Socket) (repr : TcpRepr) : Option CloseReason :=
+  if repr.control != .rst || after.state != .closed then none
+  else match before with
+    | .closed | .listen | .timeWait => none
+    | .synSent => some .refused
+    | .synReceived => some .refused
+    | _ => some .reset
+
+/-- Whether `prepare` closed a connection because the user timeout expired.
+It is the one way `prepare` moves a connection to CLOSED keeping its
+tuple, to send the RST; the end of TIME-WAIT and a lost local address
+forget the tuple, and an abort is already CLOSED beforehand. -/
+def closedByTimeout (before : State) (after : Socket) : Option CloseReason :=
+  match before with
+  | .closed | .listen | .timeWait => none
+  | _ => if after.state == .closed && after.tuple.isSome then some .timedOut else none
+
 /-- smoltcp's `process_tcp`, with the listeners of ADR 0004. -/
 def processTcp (i : Interface) (now : Instant) (ip : Ipv4Repr) (payload : ByteArray) :
     Interface × Option IpPacket := Id.run do
@@ -449,8 +577,9 @@ def processTcp (i : Interface) (now : Instant) (ip : Ipv4Repr) (payload : ByteAr
     let (i, reply) := i.withSlot idx none fun slot =>
       let s := slot.socket
       let isn := if s.state == .listen then isnFor i.isnSecret now localEp remoteEp else ⟨0⟩
+      let before := s.state
       let (s, reply) := s.process (i.context now isn) src dst repr
-      (some { slot with socket := s }, reply)
+      (some { slot with socket := s, closedBy := (closedByRst before s repr).or slot.closedBy }, reply)
     return ((i.markSocket idx).prune idx, reply.map IpPacket.ofTcp)
   -- Then listeners, each answering with a fresh copy of its template.
   let lidx? := i.listeners.findIdx? fun
@@ -517,11 +646,16 @@ def egressPass (i : Interface) (now : Instant) (budget : Nat) (out : Array IpPac
   for idx in [0:i.sockets.size] do
     let (i', r) := i.withSlot idx (none, false, false) fun slot =>
       let before := slot.socket.state
+      let closedBy (s : Socket) := (closedByTimeout before s).or slot.closedBy
       match slot.socket.prepare cx with
-      | (s, none) => (some { slot with socket := s }, (none, false, s.state != before))
+      | (s, none) =>
+        (some { slot with socket := s, closedBy := closedBy s }, (none, false, s.state != before))
       | (s, some p) =>
-        if budget == 0 then (some { slot with socket := s }, (none, true, s.state != before))
-        else (some { slot with socket := s.afterSend cx p }, (some p.packet, false, true))
+        if budget == 0 then
+          (some { slot with socket := s, closedBy := closedBy s }, (none, true, s.state != before))
+        else
+          (some { slot with socket := s.afterSend cx p, closedBy := closedBy s },
+            (some p.packet, false, true))
     let (r, changed) := ((r.1, r.2.1), r.2.2)
     i := if changed then i'.markSocket idx else i'
     i := i.prune idx
