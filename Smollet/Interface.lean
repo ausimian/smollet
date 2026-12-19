@@ -51,6 +51,13 @@ send.
   shell seeds at random.
 - smoltcp's `any_ip` and routing table are not supported: the link is
   point to point (ADR 0001).
+- **Changes** are recorded for the shell (ADR 0008), which smoltcp leaves
+  to its caller: each step notes the sockets and listeners it may have
+  changed, so the shell wakes only the calls waiting on them. The record
+  errs towards too many: a socket is noted whenever a segment reaches it,
+  a user call changes it, or `egress` sends from it or changes its state,
+  and a listener whenever its queue or one of its queued connections
+  changes.
 -/
 
 namespace Smollet
@@ -183,6 +190,10 @@ structure Interface where
   listeners : Array (Option Listener) := #[]
   /-- Where the search for an ephemeral port starts. -/
   nextPort : UInt16 := ephemeralFirst
+  /-- The sockets changed since the shell last took the changes. -/
+  changedSockets : Array SocketHandle := #[]
+  /-- The listeners changed since the shell last took the changes. -/
+  changedListeners : Array ListenerHandle := #[]
   deriving Inhabited
 
 namespace Interface
@@ -206,11 +217,41 @@ def isUnicastV4 (i : Interface) (a : IPv4Addr) : Bool := isUnicast a && !i.isBro
 /-- smoltcp's `has_multicast_group` without `multicast`. -/
 def hasMulticastGroup (a : IPv4Addr) : Bool := a == allSystems
 
+/-! ### Changes -/
+
+/-- What the steps since the shell last asked may have changed. -/
+structure Changes where
+  sockets : Array SocketHandle := #[]
+  listeners : Array ListenerHandle := #[]
+  deriving Inhabited
+
+/-- Note a change to a listener. -/
+def markListener (i : Interface) (h : ListenerHandle) : Interface :=
+  if i.changedListeners.contains h then i
+  else { i with changedListeners := i.changedListeners.push h }
+
+/-- Note a change to the socket at `idx`, and to any listener that has it
+queued: a queued connection reaching ESTABLISHED, or closing, changes what
+`accept` finds. -/
+def markSocket (i : Interface) (idx : Nat) : Interface := Id.run do
+  let mut i := if i.changedSockets.contains ⟨idx⟩ then i
+    else { i with changedSockets := i.changedSockets.push ⟨idx⟩ }
+  for k in [0:i.listeners.size] do
+    if let some (some l) := i.listeners[k]? then
+      if l.queue.contains ⟨idx⟩ then i := i.markListener ⟨k⟩
+  return i
+
+/-- Take the changes noted since the last call, clearing them. -/
+def takeChanges (i : Interface) : Interface × Changes :=
+  ({ i with changedSockets := #[], changedListeners := #[] },
+   { sockets := i.changedSockets, listeners := i.changedListeners })
+
 /-! ### The socket set
 
-The interface lives behind a mutex in the shell and is updated in place, so
-these take a slot out of the array before changing it: a socket that is
-also referenced from the array would be copied, buffers and all. -/
+The shell's owner task holds the interface and updates it in place
+(ADR 0008), so these take a slot out of the array before changing it: a
+socket that is also referenced from the array would be copied, buffers and
+all. -/
 
 /-- The socket in a slot. -/
 def socket? (i : Interface) (h : SocketHandle) : Option Socket :=
@@ -230,9 +271,9 @@ def socket? (i : Interface) (h : SocketHandle) : Option Socket :=
     | none => ({ i with sockets := sockets.set! idx none }, dflt)
   else (i, dflt)
 
-/-- Apply `f` to a socket. -/
+/-- Apply `f` to a socket, noting the change. -/
 def modifySocket (i : Interface) (h : SocketHandle) (f : Socket → Socket) : Interface :=
-  (i.withSlot h.idx () fun slot => (some { slot with socket := f slot.socket }, ())).1
+  ((i.withSlot h.idx () fun slot => (some { slot with socket := f slot.socket }, ())).1).markSocket h.idx
 
 /-- Add a socket to the first free slot. -/
 def addSocket (i : Interface) (s : Socket) : Interface × SocketHandle :=
@@ -253,6 +294,7 @@ def prune (i : Interface) (idx : Nat) : Interface :=
       | none => false
     let closed := s.state == .closed && s.tuple.isNone
     if s.state == .listen || (closed && (slot.released || queued)) then
+      let i := i.markSocket idx
       { i with sockets := i.sockets.set! idx none,
                listeners := i.listeners.map (Option.map fun l =>
                  { l with queue := l.queue.filter (·.idx != idx) }) }
@@ -305,7 +347,7 @@ def listener? (i : Interface) (h : ListenerHandle) : Option Listener :=
 /-- Stop a listener, aborting the connections it has queued. -/
 def unlisten (i : Interface) (h : ListenerHandle) : Interface := Id.run do
   let some l := i.listener? h | return i
-  let mut i := { i with listeners := i.listeners.set! h.idx none }
+  let mut i := { (i.markListener h) with listeners := i.listeners.set! h.idx none }
   for c in l.queue do
     i := (i.modifySocket c Socket.abort).release c
   return i
@@ -409,7 +451,7 @@ def processTcp (i : Interface) (now : Instant) (ip : Ipv4Repr) (payload : ByteAr
       let isn := if s.state == .listen then isnFor i.isnSecret now localEp remoteEp else ⟨0⟩
       let (s, reply) := s.process (i.context now isn) src dst repr
       (some { slot with socket := s }, reply)
-    return (i.prune idx, reply.map IpPacket.ofTcp)
+    return ((i.markSocket idx).prune idx, reply.map IpPacket.ofTcp)
   -- Then listeners, each answering with a fresh copy of its template.
   let lidx? := i.listeners.findIdx? fun
     | some l => l.template.accepts src dst repr
@@ -424,7 +466,7 @@ def processTcp (i : Interface) (now : Instant) (ip : Ipv4Repr) (payload : ByteAr
     let (i, h) := i.addSocket s
     let i := { i with listeners := i.listeners.modify lidx (Option.map fun l =>
       { l with queue := l.queue.push h }) }
-    return (i, reply.map IpPacket.ofTcp)
+    return ((i.markListener ⟨lidx⟩).markSocket h.idx, reply.map IpPacket.ofTcp)
   -- Never answer an RST with an RST.
   if repr.control == .rst then return (i, none)
   return (i, some (IpPacket.ofTcp (Socket.rstReply src dst repr)))
@@ -473,13 +515,16 @@ def egressPass (i : Interface) (now : Instant) (budget : Nat) (out : Array IpPac
   let mut out := out
   let mut sent := false
   for idx in [0:i.sockets.size] do
-    let (i', r) := i.withSlot idx (none, false) fun slot =>
+    let (i', r) := i.withSlot idx (none, false, false) fun slot =>
+      let before := slot.socket.state
       match slot.socket.prepare cx with
-      | (s, none) => (some { slot with socket := s }, (none, false))
+      | (s, none) => (some { slot with socket := s }, (none, false, s.state != before))
       | (s, some p) =>
-        if budget == 0 then (some { slot with socket := s }, (none, true))
-        else (some { slot with socket := s.afterSend cx p }, (some p.packet, false))
-    i := i'.prune idx
+        if budget == 0 then (some { slot with socket := s }, (none, true, s.state != before))
+        else (some { slot with socket := s.afterSend cx p }, (some p.packet, false, true))
+    let (r, changed) := ((r.1, r.2.1), r.2.2)
+    i := if changed then i'.markSocket idx else i'
+    i := i.prune idx
     match r with
     | (_, true) => return (i, budget, out, sent, true)
     | (some p, _) =>
