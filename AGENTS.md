@@ -15,8 +15,9 @@ engine (`Smollet.Storage`, `Smollet.Time`, and `Smollet.TCP`'s `Socket`,
 (`Smollet.TCP.Invariants`) are checked around every replayed step and listed
 in `PROOF_DEBT.md`.
 
-M2 (the shell, socket API, links and benchmark: v0.1.0) has merged, in
-four slices, each its own PR; releasing v0.1.0 is next:
+M2 (the shell, socket API, links and benchmark) has merged, in four
+slices, each its own PR. The v0.1.0 release it was to bring is on hold:
+do not tag or release it until the maintainer asks.
 
 1. Merged: the pure interface. `Smollet.Wire.ICMPv4` with its round-trip
    proof, and `Smollet.Interface`, smoltcp's interface for `medium-ip`,
