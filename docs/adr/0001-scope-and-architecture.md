@@ -3,7 +3,10 @@
 ## Status
 
 Accepted. ADR 0008 supersedes the paragraph on the shell: a task owns
-the stack's state, where this ADR put it behind a mutex.
+the stack's state, where this ADR put it behind a mutex. ADR 0012
+supersedes the line on IPv6: it comes before M4, after a change that
+makes the TCP core independent of the address family, which it is not
+yet.
 
 ## Context
 

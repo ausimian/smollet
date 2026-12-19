@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed (#42). Once accepted, this changes two decisions:
+Accepted (#42). This changes two decisions:
 
 - It replaces the line in ADR 0001 that makes IPv6 "the milestone after the
   patch series".
@@ -83,7 +83,10 @@ This change lands on its own before any IPv6 code. Its gate is that every
 vector replays exactly as before, `lake build Checks` passes, and the
 benchmark does not fall. It also makes ADR 0001's claim true.
 
-**The IPv6 layer ports smoltcp 0.14.0** with `medium-ip`, `proto-ipv4`,
+**The IPv6 layer is a faithful port of smoltcp 0.14.0.** A narrower layer,
+with only echo and TCP and no hop-by-hop processing or parameter problems,
+was rejected: it would depart from ADR 0002 and help no proof. The port
+uses `medium-ip`, `proto-ipv4`,
 `proto-ipv6`, `socket-tcp` and `auto-icmp-echo-reply`. That is smolnet's
 feature set, less what smollet leaves out under ADR 0001 (UDP, CUBIC,
 `async`, larger assembler and address tables). Concretely:
@@ -141,29 +144,45 @@ each set are recorded, and `oracle/README.md` lists any that differ. ADR
 0006 is extended, not replaced. smoltcp's IPv6 wire tests join its IPv4
 ones in `lake test`.
 
-**The socket API.** Open: to be settled before the socket-API slice, by
-probing Lean's own sockets on macOS and Linux as ADR 0009 did. The proposal
-is to follow what they do, since `Std.Async.TCP` wraps the OS's sockets
-(ADR 0004):
+**The socket API does what Lean's own sockets do**, since `Std.Async.TCP`
+wraps the OS's sockets (ADR 0004). They were probed with Lean v4.37.1 on
+macOS (Darwin 27) and on Linux (7.0, `net.ipv6.bindv6only` 0). Lean's
+sockets are dual-stack: `Std.Async.TCP` has no IPv6-only option, and
+libuv leaves `IPV6_V6ONLY` off.
 
-- A server bound to `0.0.0.0` takes IPv4 connections only.
-- A server bound to `::` takes both families, if Lean's sockets are
-  dual-stack. `Std.Async.TCP` has no IPv6-only option, so libuv's default
-  decides.
-- An IPv4 connection on a `::` socket is reported by `getPeerName` and
-  `getSockName` as an IPv4-mapped address (`::ffff:a.b.c.d`), if Lean's
-  sockets do so. The wire carries IPv4 throughout.
-- `connect` to an IPv4-mapped address connects over IPv4.
+| Case | macOS | Linux | smollet |
+|---|---|---|---|
+| Server on `[::]`, IPv4 client | Accepted; the accepted socket's names are IPv4-mapped | Same | Same |
+| Server on `0.0.0.0`, IPv6 client | `ECONNREFUSED` | Same | Same |
+| Server on `[::1]`, client to `127.0.0.1` | `ECONNREFUSED` | Same | Same |
+| Server listening unbound | Bound to `0.0.0.0`, IPv4 only | Same | Same |
+| Client to `[::ffff:a.b.c.d]` | Connects over IPv4; the client's names are IPv4-mapped, the server's are not | Same | Same |
+| Client bound to IPv4, connecting to IPv6 | `EAFNOSUPPORT` | Same | Same |
+| Client bound to IPv6, connecting to IPv4 | `EAFNOSUPPORT` | `EINVAL` | `EAFNOSUPPORT` |
+| `0.0.0.0` and `[::]` on one port | `[::]` second binds; `0.0.0.0` second fails with `EADDRINUSE` | `EADDRINUSE` either way | `EADDRINUSE` either way |
+| `127.0.0.1` and `[::]` on one port | Both bind, either way | `EADDRINUSE` either way | `EADDRINUSE` either way |
+| `127.0.0.1` and `[::1]`, or `0.0.0.0` and `[::1]`, on one port | Both bind | Same | Same |
 
-smoltcp's listen endpoint with no address accepts SYNs of both families,
-and the engine keeps that. Which families a server takes is recorded by
-the interface's listener, not by the engine's socket. The engine stays
-smoltcp's.
+Where the two differ, smollet takes one rule from each:
 
-**Open: scope.** The layer above is a faithful port. The alternative is a
-narrower layer: drop hop-by-hop processing and parameter problems, and
-answer only echo. It would be smaller, but would depart from ADR 0002 for
-no proof benefit. This ADR proposes the faithful port.
+- **Port conflicts follow Linux.** A server on `[::]` holds its port on
+  every address of both families, whichever binds first. macOS's rule
+  depends on the order of the binds and is not symmetric.
+- **The errno follows macOS.** A client bound in one family that connects
+  to the other raises `EAFNOSUPPORT`, in both directions. ADR 0009
+  likewise takes its errors from Lean's sockets on macOS.
+
+Before a socket is bound, ADR 0009 stands: `getSockName` gives
+`0.0.0.0:0`, where both OSes raise `EBADF`.
+
+IPv4-mapped addresses exist only in the socket API. The engine and the wire
+carry IPv4: a connection to `[::ffff:a.b.c.d]` is an IPv4 connection, and
+the slot records that its names are reported mapped. smoltcp's listen
+endpoint with no address accepts SYNs of both families, and the engine
+keeps that. Which families a server takes is recorded by the interface's
+listener, not by the engine's socket, so the engine stays smoltcp's.
+Cases the probe did not cover, such as a server bound to an IPv4-mapped
+address, are settled the same way when the socket API is written.
 
 ## Consequences
 

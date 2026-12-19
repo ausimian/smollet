@@ -17,7 +17,8 @@ smoltcp's 195 socket tests that are recorded as vectors, and its step
 invariants are checked around every replayed step. The interface, the
 stack, the socket API and the throughput benchmark are written (milestone
 M2). All ten step invariants are proved for every engine step (milestone
-M3); refinement against RFC 9293 (milestone M4) is next.
+M3). TCP over IPv6 is next (ADR 0012), then refinement against RFC 9293
+(milestone M4).
 
 ## What is proved so far
 
@@ -84,7 +85,7 @@ The design decisions are recorded in [`docs/adr`](docs/adr):
 9. [What the socket API does where ADR 0004 and ADR 0007 are silent](docs/adr/0009-socket-api-details.md)
 10. [The receive window's right edge is recorded, not worked out](docs/adr/0010-the-receive-window-edge.md)
 11. [Text after the peer's FIN is ignored](docs/adr/0011-text-after-the-peers-fin.md)
-12. [TCP over IPv6, before refinement](docs/adr/0012-tcp-over-ipv6.md) (proposed)
+12. [TCP over IPv6, before refinement](docs/adr/0012-tcp-over-ipv6.md)
 
 ## Licence
 

@@ -42,7 +42,8 @@ M3 (the step invariants proved) has merged, in five slices, each its own
 PR: all ten invariants are proved for every step. `Smollet.TCP.Socket.Step`
 lists what a step is; each invariant's proof is in
 `Smollet/TCP/Invariants/`, and `PROOF_DEBT.md` lists what the proofs
-assume. M4 (refinement against RFC 9293, ADR 0005) is next.
+assume. TCP over IPv6 (ADR 0012, #42) is next, then M4 (refinement
+against RFC 9293, ADR 0005).
 
 1. Merged: `buffersWellFormed`, `windowScalesInRange` (for receive buffers
    under 2³⁰ bytes, #27) and `remoteMssInRange`, with `Socket.Step`, the
@@ -92,7 +93,7 @@ the old one.
   as smoltcp does: the first departure from smoltcp
 - 0011: text after the peer's FIN, ignored as RFC 9293 asks rather than
   queued as smoltcp does
-- 0012 (proposed, #42): TCP over IPv6 before M4, after a change that makes
+- 0012 (#42): TCP over IPv6 before M4, after a change that makes
   the core neutral to the address family; ports smoltcp's IPv6 layer for
   an IP medium
 
