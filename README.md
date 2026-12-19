@@ -64,6 +64,9 @@ fall as the buffers grow: if it does, a step is copying them (ADR 0008).
 `lake exe bench --bytes N --runs N` sets the transfer size and the number
 of transfers per buffer size.
 
+[`examples/tun`](examples/tun) runs a stack on a macOS utun or Linux TUN
+device, so it talks TCP with the kernel's own stack.
+
 The toolchain is pinned in `lean-toolchain` (Lean v4.37.1).
 
 ## Design

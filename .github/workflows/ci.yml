@@ -23,6 +23,14 @@ jobs:
           build-args: "Smollet Tests Checks bench --wfail"
           test: true
           leanchecker: true
+      # The TUN example (ADR 0001): smollet against Linux's own TCP, both as
+      # an echo server and as a client, over a TUN device.
+      - name: TUN example
+        timeout-minutes: 10
+        run: |
+          cd examples/tun
+          lake build --wfail
+          sudo ./test.sh
       # The throughput benchmark (ADR 0005) reports in the job summary and never
       # fails the build: a failure or a hang shows as a failed step only.
       - name: Benchmark

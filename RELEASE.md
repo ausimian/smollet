@@ -77,6 +77,9 @@
   whose peer is silent fails with a timeout.
 - A throughput benchmark, `lake exe bench`, that moves data between two
   stacks over the in-memory link pair with buffers from 64 KiB to 4 MiB.
+- An example, `examples/tun`, that runs a stack on a macOS utun or Linux
+  TUN device. It talks TCP with the kernel's own stack, as an echo server
+  or as a client, and is tested against Linux's stack in CI.
 
 ### Fixed
 
