@@ -1,0 +1,497 @@
+import Smollet.Seq
+import Smollet.Time
+import Smollet.Wire.TCP
+import Smollet.Storage.Assembler
+import Smollet.Storage.RingBuffer
+import Smollet.TCP.Congestion
+import Smollet.TCP.Rtt
+import Smollet.TCP.Timer
+
+/-!
+# The TCP socket
+
+smoltcp 0.14.0's `socket::tcp::Socket`: its state, its constructor, the
+queries and the user calls. Segment processing is in `Smollet.TCP.Process`,
+and transmission and `poll_at` in `Smollet.TCP.Dispatch`.
+
+The socket is a value, and every operation returns a new one (ADR 0001).
+What smoltcp reads from its `Context` or from global state (the time, the
+interface's addresses and MTU, the initial sequence number and the timestamp
+generator) is an explicit `Context` input here.
+
+## Differences in representation
+
+- smoltcp's timestamp generator is a function the socket calls. Here the
+  socket only records whether timestamps are on (`timestampsEnabled`, which
+  is `tsval_generator.is_some()`), and each step's `Context` carries the value
+  the generator would give.
+- `usize` is `Nat`. Where Rust subtracts `usize`s with plain `-`, which panics
+  on underflow in debug builds, the comment at the subtraction says why it
+  cannot underflow, or that smoltcp relies on a precondition there.
+- smoltcp's `Socket::new` panics when the receive buffer exceeds 1 GiB.
+  Here that is a precondition of `Socket.new`, which the shell enforces.
+-/
+
+namespace Smollet.TCP
+
+open Smollet.Storage Smollet.Wire
+open Std.Net (IPv4Addr)
+
+/-! ## Addresses -/
+
+/-- The address as a 32-bit number, first octet most significant. -/
+def addrBits (a : IPv4Addr) : UInt32 :=
+  a.octets.foldl (fun acc o => (acc <<< 8) ||| o.toUInt32) 0
+
+/-- `0.0.0.0`: smoltcp's `is_unspecified`. -/
+def isUnspecified (a : IPv4Addr) : Bool := addrBits a == 0
+
+/-- An interface address with its prefix: smoltcp's `Ipv4Cidr`. -/
+structure Cidr where
+  address : IPv4Addr
+  prefixLen : Nat
+  deriving DecidableEq, Inhabited
+
+/-- Whether `a` is in the subnet: smoltcp's `Ipv4Cidr::contains_addr`. -/
+def Cidr.containsAddr (c : Cidr) (a : IPv4Addr) : Bool :=
+  let mask : UInt32 := if c.prefixLen = 0 then 0 else ((0xFFFFFFFF : UInt32) <<< (32 - c.prefixLen).toUInt32)
+  addrBits c.address &&& mask == addrBits a &&& mask
+
+/-- An address and port: smoltcp's `IpEndpoint`. -/
+structure Endpoint where
+  addr : IPv4Addr
+  port : UInt16
+  deriving DecidableEq, Inhabited
+
+/-- What `listen` binds: smoltcp's `IpListenEndpoint`, where no address means
+any of the interface's. Its default, port 0, means not listening. -/
+structure ListenEndpoint where
+  addr : Option IPv4Addr := none
+  port : UInt16 := 0
+  deriving DecidableEq, Inhabited
+
+/-- The connection's endpoints. -/
+structure Tuple where
+  localEp : Endpoint
+  remoteEp : Endpoint
+  deriving DecidableEq, Inhabited
+
+/-! ## The context of a step -/
+
+/-- Everything a step reads from outside the socket. -/
+structure Context where
+  now : Instant
+  /-- The interface's IP MTU: 1500 in smoltcp's tests. -/
+  ipMtu : Nat := 1500
+  /-- The interface's addresses, in order. -/
+  addresses : List Cidr
+  /-- The initial sequence number for a new connection: smoltcp's
+  `random_seq_no`, which the tests stub as 10000. -/
+  isn : SeqNum
+  /-- What the timestamp generator gives, when timestamps are on. -/
+  tsval : UInt32 := 0
+
+namespace Context
+
+/-- smoltcp's `InterfaceInner::get_source_address_ipv4`: the first address
+on the destination's subnet, or else the first address. -/
+def sourceAddress (cx : Context) (dst : IPv4Addr) : Option IPv4Addr :=
+  match cx.addresses.find? (·.containsAddr dst) with
+  | some c => some c.address
+  | none => cx.addresses.head?.map (·.address)
+
+/-- smoltcp's `has_ip_addr`. -/
+def hasIpAddr (cx : Context) (a : IPv4Addr) : Bool := cx.addresses.any (·.address == a)
+
+end Context
+
+/-- A segment to send, with its IP header's fields. -/
+structure Packet where
+  src : IPv4Addr
+  dst : IPv4Addr
+  hopLimit : UInt8
+  segment : TcpRepr
+  deriving DecidableEq, Inhabited
+
+/-! ## Socket state -/
+
+/-- RFC 793 connection states. -/
+inductive State where
+  | closed
+  | listen
+  | synSent
+  | synReceived
+  | established
+  | finWait1
+  | finWait2
+  | closeWait
+  | closing
+  | lastAck
+  | timeWait
+  deriving DecidableEq, Repr, Inhabited
+
+/-- The delayed-ACK timer. -/
+inductive AckDelayTimer where
+  | idle
+  | waiting (when : Instant)
+  | immediate
+  deriving DecidableEq, Repr, Inhabited
+
+/-- Which congestion control a socket uses: smoltcp's `CongestionControl`. -/
+inductive CongestionControl where
+  | none
+  | reno
+  deriving DecidableEq, Repr, Inhabited
+
+inductive ListenError where
+  | invalidState
+  | unaddressable
+  deriving DecidableEq, Repr
+
+inductive ConnectError where
+  | invalidState
+  | unaddressable
+  deriving DecidableEq, Repr
+
+inductive SendError where
+  | invalidState
+  deriving DecidableEq, Repr
+
+inductive RecvError where
+  | invalidState
+  | finished
+  deriving DecidableEq, Repr
+
+def ackDelayDefault : Duration := .ofMillis 10
+
+/-- The MSS assumed until the peer sends one. -/
+def defaultMss : Nat := 536
+
+/-- The smallest MSS accepted from the peer, as Linux's `TCP_MIN_SND_MSS`. -/
+def minRemoteMss : Nat := 48
+
+/-- smoltcp's default build tracks at most 4 out-of-order ranges. -/
+def assemblerContigs : Nat := 4
+
+/-- IPv4 and TCP header lengths without options. -/
+def ipv4HeaderLen : Nat := 20
+def tcpHeaderLen : Nat := 20
+
+/-- A TCP socket: smoltcp's `socket::tcp::Socket`, field for field. -/
+structure Socket where
+  state : State
+  timer : Timer
+  rtte : RttEstimator
+  assembler : Assembler
+  rxBuffer : RingBuffer
+  rxFinReceived : Bool
+  txBuffer : RingBuffer
+  /-- Abort the connection after this long without hearing from the peer. -/
+  timeout : Option Duration
+  /-- Send keep-alives at this interval. -/
+  keepAlive : Option Duration
+  hopLimit : Option UInt8
+  listenEndpoint : ListenEndpoint
+  tuple : Option Tuple
+  /-- SND.UNA: the sequence number of the first byte of `txBuffer`. -/
+  localSeqNo : SeqNum
+  /-- RCV.NXT, less what is queued in `rxBuffer`: the sequence number of its
+  first byte. -/
+  remoteSeqNo : SeqNum
+  /-- SND.NXT. -/
+  remoteLastSeq : SeqNum
+  /-- The last ACK number sent. -/
+  remoteLastAck : Option SeqNum
+  /-- The last window sent, as it went on the wire. -/
+  remoteLastWin : UInt16
+  /-- Our window scale. -/
+  remoteWinShift : UInt8
+  /-- The peer's window, scaled, in bytes from `localSeqNo`. -/
+  remoteWinLen : Nat
+  /-- The peer's window scale, if it offered one. -/
+  remoteWinScale : Option UInt8
+  remoteHasSack : Bool
+  remoteMss : Nat
+  /-- When the peer was last heard from. -/
+  remoteLastTs : Option Instant
+  localRxLastSeq : Option SeqNum
+  localRxLastAck : Option SeqNum
+  localRxDupAcks : UInt8
+  pendingFastRetransmit : Bool
+  ackDelay : Option Duration
+  ackDelayTimer : AckDelayTimer
+  /-- No challenge ACK is sent before this. -/
+  challengeAckTimer : Instant
+  nagle : Bool
+  congestion : Congestion
+  /-- smoltcp's `tsval_generator.is_some()`. -/
+  timestampsEnabled : Bool
+  lastRemoteTsval : UInt32
+  deriving Inhabited
+
+namespace Socket
+
+/-- The number of bits in `n`: smoltcp's `usize::BITS - n.leading_zeros()`. -/
+def bitLength (n : Nat) : Nat := if n = 0 then 0 else Nat.log2 n + 1
+
+/-- The window scale a receive buffer of this capacity needs. -/
+def winShiftFor (rxCapacity : Nat) : UInt8 := (bitLength rxCapacity - 16).toUInt8
+
+/-- A closed socket with buffers of the given capacities. smoltcp panics when
+`rxCapacity` exceeds 2³⁰; callers keep within it. -/
+def new (rxCapacity txCapacity : Nat) : Socket where
+  state := .closed
+  timer := Timer.new
+  rtte := {}
+  assembler := Assembler.new assemblerContigs
+  rxBuffer := RingBuffer.new rxCapacity
+  rxFinReceived := false
+  txBuffer := RingBuffer.new txCapacity
+  timeout := none
+  keepAlive := none
+  hopLimit := none
+  listenEndpoint := {}
+  tuple := none
+  localSeqNo := ⟨0⟩
+  remoteSeqNo := ⟨0⟩
+  remoteLastSeq := ⟨0⟩
+  remoteLastAck := none
+  remoteLastWin := 0
+  remoteWinShift := winShiftFor rxCapacity
+  remoteWinLen := 0
+  remoteWinScale := none
+  remoteHasSack := false
+  remoteMss := defaultMss
+  remoteLastTs := none
+  localRxLastSeq := none
+  localRxLastAck := none
+  localRxDupAcks := 0
+  pendingFastRetransmit := false
+  ackDelay := some ackDelayDefault
+  ackDelayTimer := .idle
+  challengeAckTimer := ⟨0⟩
+  nagle := true
+  congestion := .reno {}
+  timestampsEnabled := false
+  lastRemoteTsval := 0
+
+/-! ## Queries -/
+
+def isListening (s : Socket) : Bool := s.state == .listen
+
+def isOpen (s : Socket) : Bool :=
+  match s.state with
+  | .closed | .timeWait => false
+  | _ => true
+
+def isActive (s : Socket) : Bool :=
+  match s.state with
+  | .closed | .timeWait | .listen => false
+  | _ => true
+
+def maySend (s : Socket) : Bool :=
+  match s.state with
+  | .established | .closeWait => true
+  | _ => false
+
+def canRecv (s : Socket) : Bool := !s.rxBuffer.isEmpty
+
+def mayRecv (s : Socket) : Bool :=
+  match s.state with
+  | .established | .finWait1 | .finWait2 => true
+  | _ => s.canRecv
+
+def canSend (s : Socket) : Bool := s.maySend && !s.txBuffer.isFull
+
+def sendQueue (s : Socket) : Nat := s.txBuffer.len
+
+def recvQueue (s : Socket) : Nat := s.rxBuffer.len
+
+def timestampEnabled (s : Socket) : Bool := s.timestampsEnabled
+
+def congestionControl (s : Socket) : CongestionControl :=
+  match s.congestion with
+  | .none => .none
+  | .reno _ => .reno
+
+def localEndpoint (s : Socket) : Option Endpoint := s.tuple.map (·.localEp)
+
+def remoteEndpoint (s : Socket) : Option Endpoint := s.tuple.map (·.remoteEp)
+
+/-! ## Windows and sequence space -/
+
+/-- Saturate to 16 bits: `u16::try_from(n).unwrap_or(u16::MAX)`. -/
+def sat16 (n : Nat) : UInt16 := if n ≤ 0xFFFF then n.toUInt16 else 0xFFFF
+
+/-- The receive window to advertise, scaled. -/
+def scaledWindow (s : Socket) : UInt16 := sat16 (s.rxBuffer.window >>> s.remoteWinShift.toNat)
+
+/-- The window last advertised, as it stands now that `RCV.NXT` may have
+moved: smoltcp's `last_scaled_window`. smoltcp subtracts sequence numbers
+here unguarded, and so assumes the last advertised right edge is not behind
+`RCV.NXT`. -/
+def lastScaledWindow (s : Socket) : Option UInt16 := do
+  let lastAck ← s.remoteLastAck
+  let nextAck := s.remoteSeqNo.add s.rxBuffer.len
+  let lastWin := s.remoteLastWin.toNat <<< s.remoteWinShift.toNat
+  let adjusted := (lastAck.add lastWin).diff nextAck
+  return sat16 (adjusted >>> s.remoteWinShift.toNat)
+
+/-- Bytes sent and not yet acknowledged. smoltcp relies on `SND.UNA ≤ SND.NXT`. -/
+def flightSize (s : Socket) : Nat := s.remoteLastSeq.diff s.localSeqNo
+
+/-- What the congestion window still allows. -/
+def cwndRemaining (s : Socket) : Nat := s.congestion.window - s.flightSize
+
+/-- The MSS for data: the smaller of ours and the peer's, less options. -/
+def effectiveMss (s : Socket) (cx : Context) (optionsLen : Nat) : Nat :=
+  -- smoltcp's `ip_mtu - ip_header_len - TCP_HEADER_LEN`, which an MTU of
+  -- at least 40 keeps from underflowing.
+  let localMss := cx.ipMtu - ipv4HeaderLen - tcpHeaderLen
+  min localMss s.remoteMss - optionsLen
+
+/-! ## Changing state -/
+
+/-- smoltcp's private `reset`: back to CLOSED, forgetting the connection but
+keeping the options (timeout, keep-alive, hop limit, delayed ACK, Nagle,
+congestion control and timestamps) and the duplicate-ACK tracking. -/
+def reset (s : Socket) : Socket :=
+  { s with
+    state := .closed
+    timer := Timer.new
+    rtte := {}
+    assembler := s.assembler.clear
+    txBuffer := s.txBuffer.clear
+    rxBuffer := s.rxBuffer.clear
+    rxFinReceived := false
+    listenEndpoint := {}
+    tuple := none
+    localSeqNo := ⟨0⟩
+    remoteSeqNo := ⟨0⟩
+    remoteLastSeq := ⟨0⟩
+    remoteLastAck := none
+    remoteLastWin := 0
+    remoteWinLen := 0
+    remoteWinScale := none
+    remoteWinShift := winShiftFor s.rxBuffer.capacity
+    remoteMss := defaultMss
+    remoteLastTs := none
+    ackDelayTimer := .idle
+    challengeAckTimer := ⟨0⟩ }
+
+/-- Listen for a connection on `ep`. Listening again on the same endpoint
+succeeds and changes nothing. -/
+def listen (s : Socket) (ep : ListenEndpoint) : Except ListenError Socket :=
+  if ep.port == 0 then .error .unaddressable
+  else if s.isOpen then
+    if s.state == .listen && s.listenEndpoint == ep then .ok s else .error .invalidState
+  else .ok { s.reset with listenEndpoint := ep, tuple := none, state := .listen }
+
+/-- Connect to `remote` from `localEp`, choosing the local address when it
+is not given. -/
+def connect (s : Socket) (cx : Context) (remote : Endpoint) (localEp : ListenEndpoint) :
+    Except ConnectError Socket := do
+  if s.isOpen then throw .invalidState
+  if remote.port == 0 || isUnspecified remote.addr then throw .unaddressable
+  if localEp.port == 0 then throw .unaddressable
+  let addr ← match localEp.addr with
+    | some a => if isUnspecified a then throw .unaddressable else pure a
+    | none => match cx.sourceAddress remote.addr with
+      | some a => pure a
+      | none => throw .unaddressable
+  return { s.reset with
+    tuple := some { localEp := { addr, port := localEp.port }, remoteEp := remote }
+    state := .synSent
+    localSeqNo := cx.isn
+    remoteLastSeq := cx.isn }
+
+/-- Close the transmit half: send a FIN once the queued data is sent. -/
+def close (s : Socket) : Socket :=
+  match s.state with
+  | .listen | .synSent => { s with state := .closed }
+  | .synReceived | .established => { s with state := .finWait1 }
+  | .closeWait => { s with state := .lastAck }
+  | _ => s
+
+/-- Abort: the next dispatch sends an RST. -/
+def abort (s : Socket) : Socket := { s with state := .closed }
+
+/-- Queue `data` to send, returning how much fit. -/
+def sendSlice (s : Socket) (data : ByteArray) : Except SendError (Socket × Nat) :=
+  if !s.maySend then .error .invalidState
+  else
+    let (tx, size) := s.txBuffer.enqueueSlice data
+    let s' := { s with txBuffer := tx }
+    if size == 0 then .ok (s', size)
+    else
+      -- An idle connection's last-heard time would be stale: start the
+      -- timeout from the first transmission instead.
+      let s' := if s.txBuffer.len == 0 then { s' with remoteLastTs := none } else s'
+      -- Data waiting on a zero window: start probing. smoltcp has no time
+      -- here and uses instant 0, so the first probe goes at once.
+      let s' :=
+        if s'.remoteWinLen == 0 && s'.timer.isIdle then
+          { s' with timer := Timer.setForZeroWindowProbe ⟨0⟩ s'.rtte.retransmissionTimeout }
+        else s'
+      .ok (s', size)
+
+def recvErrorCheck (s : Socket) : Except RecvError Unit :=
+  if !s.mayRecv then
+    if s.rxFinReceived then .error .finished else .error .invalidState
+  else .ok ()
+
+/-- smoltcp's `recv`: `f` is offered the received bytes that are contiguous in
+the buffer and answers how many it takes, and a result. -/
+def recv {α : Type} (s : Socket) (f : ByteArray → Nat × α) : Except RecvError (Socket × α) := do
+  s.recvErrorCheck
+  let (size, result) := f s.rxBuffer.offered
+  let (rx, taken) := s.rxBuffer.dequeueMany size
+  return ({ s with rxBuffer := rx, remoteSeqNo := s.remoteSeqNo.add taken.size }, result)
+
+/-- Dequeue up to `n` received bytes. -/
+def recvSlice (s : Socket) (n : Nat) : Except RecvError (Socket × ByteArray) := do
+  s.recvErrorCheck
+  let (rx, data) := s.rxBuffer.dequeueSlice n
+  return ({ s with rxBuffer := rx, remoteSeqNo := s.remoteSeqNo.add data.size }, data)
+
+/-- Up to `n` received bytes that are contiguous in the buffer, left queued. -/
+def peek (s : Socket) (n : Nat) : Except RecvError ByteArray := do
+  s.recvErrorCheck
+  return s.rxBuffer.getAllocated 0 n
+
+/-- Up to `n` received bytes, left queued. Unlike `peek`, smoltcp does not
+check the state here, so this never fails. -/
+def peekSlice (s : Socket) (n : Nat) : Except RecvError ByteArray :=
+  .ok (s.rxBuffer.readAllocated 0 n)
+
+/-! ## Options -/
+
+def setTimeout (s : Socket) (d : Option Duration) : Socket := { s with timeout := d }
+
+def setAckDelay (s : Socket) (d : Option Duration) : Socket := { s with ackDelay := d }
+
+def setNagleEnabled (s : Socket) (enabled : Bool) : Socket := { s with nagle := enabled }
+
+/-- Setting an interval on an idle connection starts the keep-alive timer
+at instant 0, so the first keep-alive goes at the next dispatch. -/
+def setKeepAlive (s : Socket) (interval : Option Duration) : Socket :=
+  let s := { s with keepAlive := interval }
+  if interval.isSome then { s with timer := s.timer.setKeepAlive } else s
+
+/-- smoltcp panics on a hop limit of 0. Here it is refused and the socket
+left as it was. -/
+def setHopLimit (s : Socket) (hopLimit : Option UInt8) : Socket :=
+  if hopLimit == some 0 then s else { s with hopLimit }
+
+/-- Switch congestion control, starting the new one afresh. -/
+def setCongestionControl (s : Socket) (c : CongestionControl) : Socket :=
+  match c with
+  | .none => { s with congestion := .none }
+  | .reno => { s with congestion := .reno {} }
+
+/-- smoltcp's `set_tsval_generator`, given or not given a generator. -/
+def setTimestamps (s : Socket) (enabled : Bool) : Socket := { s with timestampsEnabled := enabled }
+
+end Socket
+
+end Smollet.TCP

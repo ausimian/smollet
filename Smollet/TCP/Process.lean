@@ -1,0 +1,397 @@
+import Smollet.TCP.Socket
+
+/-!
+# Processing an arriving segment
+
+smoltcp 0.14.0's `Socket::accepts` and `Socket::process`, with the replies
+they build (`reply`, `rst_reply`, `ack_reply` and `challenge_ack_reply`).
+
+`process` is split into the phases smoltcp's comments mark. Each phase
+either continues with the socket as changed so far, or ends processing with
+the socket and the reply to send, as smoltcp's early `return`s do. A phase
+that ends processing keeps every change made before it.
+
+Two flags are read in two forms, as smoltcp does. The checks on the ACK and
+the window scale see the segment's control as it arrived, so PSH is distinct
+from none there. The state transitions see it with PSH removed, and with a
+FIN that follows a hole in the received data removed too.
+-/
+
+namespace Smollet.TCP
+
+open Smollet.Storage Smollet.Wire
+open Std.Net (IPv4Addr)
+
+/-- smoltcp's `TcpControl::quash_psh`. -/
+def _root_.Smollet.Wire.Control.quashPsh : Control → Control
+  | .psh => .none
+  | c => c
+
+/-- smoltcp's `Repr::is_empty`: no data, and no flag but PSH. -/
+def _root_.Smollet.Wire.TcpRepr.isEmpty (r : TcpRepr) : Bool :=
+  r.payload.isEmpty && (r.control == .none || r.control == .psh)
+
+namespace Socket
+
+/-- How processing a segment ends: the socket, and the reply to send. -/
+abbrev Outcome := Socket × Option Packet
+
+/-- The skeleton of a reply to `repr`, which arrived from `src` to `dst`. -/
+def reply (src dst : IPv4Addr) (repr : TcpRepr) : Packet :=
+  { src := dst, dst := src, hopLimit := 64,
+    segment := { srcPort := repr.dstPort, dstPort := repr.srcPort, control := .none,
+                 seqNumber := ⟨0⟩, ackNumber := none, windowLen := 0, windowScale := none,
+                 maxSegSize := none, sackPermitted := false, sackRanges := [],
+                 timestamp := none, payload := .empty } }
+
+/-- An RST answering `repr`: RST|ACK to a bare SYN, a plain RST otherwise. -/
+def rstReply (src dst : IPv4Addr) (repr : TcpRepr) : Packet :=
+  let p := reply src dst repr
+  let ack := if repr.control == .syn && repr.ackNumber.isNone then
+      some (repr.seqNumber.add repr.segmentLen)
+    else none
+  { p with segment := { p.segment with control := .rst,
+                                       seqNumber := repr.ackNumber.getD ⟨0⟩,
+                                       ackNumber := ack } }
+
+/-- The SACK block to report: the received range holding the last segment's
+start, or else the lowest range. smoltcp reports one block. -/
+def sackBlock (s : Socket) (ack : SeqNum) : List (UInt32 × UInt32) :=
+  let ranges := s.assembler.ranges.map fun (l, r) => (ack.add l, ack.add r)
+  let containing := s.localRxLastSeq.bind fun last =>
+    ranges.find? fun (l, r) => SeqNum.sle l last && SeqNum.sge r last
+  (containing <|> ranges.head?).toList.map fun (l, r) => (l.val, r.val)
+
+/-- An ACK of everything received, sent at once in answer to `repr`. It
+records the ACK and window it advertises. -/
+def ackReply (s : Socket) (cx : Context) (src dst : IPv4Addr) (repr : TcpRepr) : Outcome :=
+  let p := reply src dst repr
+  let ack := s.remoteSeqNo.add s.rxBuffer.len
+  let win := s.scaledWindow
+  let ts := repr.timestamp.bind fun t =>
+    if s.timestampsEnabled then some { tsval := cx.tsval, tsecr := t.tsval } else none
+  let sack := if s.remoteHasSack then s.sackBlock ack else []
+  ({ s with remoteLastAck := some ack, remoteLastWin := win },
+   some { p with segment := { p.segment with seqNumber := s.remoteLastSeq, ackNumber := some ack,
+                                             windowLen := win, sackRanges := sack,
+                                             timestamp := ts } })
+
+/-- An ACK sent to challenge a suspicious segment, at most one a second. -/
+def challengeAckReply (s : Socket) (cx : Context) (src dst : IPv4Addr) (repr : TcpRepr) :
+    Outcome :=
+  if cx.now < s.challengeAckTimer then (s, none)
+  else
+    let s := { s with challengeAckTimer := cx.now + Duration.ofMillis 1000 }
+    s.ackReply cx src dst repr
+
+/-- Whether a segment from `src` to `dst` is for this socket. -/
+def accepts (s : Socket) (src dst : IPv4Addr) (repr : TcpRepr) : Bool :=
+  if s.state == .closed then false
+  -- A listening socket takes only SYNs; another may own the rest.
+  else if s.state == .listen && (repr.ackNumber.isSome || repr.control == .rst) then false
+  else match s.tuple with
+    | some t =>
+      dst == t.localEp.addr && repr.dstPort == t.localEp.port &&
+        src == t.remoteEp.addr && repr.srcPort == t.remoteEp.port
+    | none =>
+      let addrOk := match s.listenEndpoint.addr with
+        | some a => dst == a
+        | none => true
+      addrOk && repr.dstPort != 0 && repr.dstPort == s.listenEndpoint.port
+
+/-! ## The phases of `process` -/
+
+/-- Whether a SYN and a FIN of ours are in flight in this state. -/
+def sentFlags : State → Bool × Bool
+  | .synSent | .synReceived => (true, false)
+  | .finWait1 | .lastAck | .closing => (false, true)
+  | _ => (false, false)
+
+/-- Reject unacceptable acknowledgements. -/
+def checkAck (s : Socket) (cx : Context) (src dst : IPv4Addr) (repr : TcpRepr) :
+    Except Outcome Unit :=
+  let (sentSyn, sentFin) := sentFlags s.state
+  let synAck := s.localSeqNo.add 1
+  match s.state, repr.control, repr.ackNumber with
+  -- An RST answering our SYN must acknowledge it.
+  | .synSent, .rst, none => throw (s, none)
+  | .synSent, .rst, some a => if a != synAck then throw (s, none) else pure ()
+  -- Any other RST need only be in the window.
+  | _, .rst, _ => pure ()
+  | .listen, _, none => pure ()
+  -- `accepts` rules this out; smoltcp has `unreachable!()` here.
+  | .listen, _, some _ => throw (s, none)
+  | .synSent, .syn, some a => if a != synAck then throw (s, some (rstReply src dst repr)) else pure ()
+  -- Simultaneous open.
+  | .synSent, .syn, none => pure ()
+  -- A bare ACK of our SYN is ignored, as Linux does; any other ACK is reset.
+  | .synSent, .none, some a =>
+    if a == synAck then throw (s, none) else throw (s, some (rstReply src dst repr))
+  | .synSent, _, _ => throw (s, none)
+  -- Everything after the first SYN must carry an ACK.
+  | _, _, none => throw (s, none)
+  | .synReceived, _, some a =>
+    if a != synAck then throw (s, some (rstReply src dst repr)) else pure ()
+  -- An ACK must be for something sent, between SND.UNA (past our SYN) and
+  -- SND.UNA plus everything queued and our FIN.
+  | _, _, some a =>
+    let controlLen := (if sentSyn then 1 else 0) + (if sentFin then 1 else 0)
+    let ackMin := if sentSyn then s.localSeqNo.add 1 else s.localSeqNo
+    let ackMax := s.localSeqNo.add (s.txBuffer.len + controlLen)
+    if SeqNum.slt a ackMin then throw (s, none)
+    else if SeqNum.sgt a ackMax then throw (s.challengeAckReply cx src dst repr)
+    else pure ()
+
+/-- The receive window: from what has been queued to the right edge last
+advertised. -/
+def receiveWindow (s : Socket) : SeqNum × SeqNum :=
+  let start := s.remoteSeqNo.add s.rxBuffer.len
+  match s.remoteLastAck with
+  | some lastAck => (start, lastAck.add (s.remoteLastWin.toNat <<< s.remoteWinShift.toNat))
+  | none => (start, start)
+
+/-- RFC 9293's segment acceptability test, as smoltcp orders its cases. -/
+def segmentInWindow (segStart segEnd winStart winEnd : SeqNum) : Bool :=
+  if segStart == segEnd then
+    if segEnd == winStart.sub 1 then false
+    else if winStart == winEnd then winStart == segStart
+    else SeqNum.sle winStart segStart && SeqNum.slt segStart winEnd
+  else if winStart == winEnd then false
+  else (SeqNum.sle winStart segStart && SeqNum.slt segStart winEnd) ||
+    (SeqNum.slt winStart segEnd && SeqNum.sle segEnd winEnd)
+
+/-- Trim the payload to the receive window. Returns the part to keep and its
+offset from the window's start. Out-of-window segments end processing,
+answered with an ACK or a challenge ACK, or dropped if they are RSTs. -/
+def trimToWindow (s : Socket) (cx : Context) (src dst : IPv4Addr) (repr : TcpRepr) :
+    Except Outcome (Socket × ByteArray × Nat) := do
+  match s.state with
+  -- Not yet synchronized: nothing is received.
+  | .listen | .synSent => return (s, .empty, 0)
+  | _ =>
+    let (winStart, winEnd) := s.receiveWindow
+    let segStart := repr.seqNumber
+    let segEnd := repr.seqNumber.add repr.payload.size
+    if segmentInWindow segStart segEnd winStart winEnd then
+      let overlapStart := winStart.max segStart
+      let overlapEnd := winEnd.min segEnd
+      let s := { s with localRxLastSeq := some repr.seqNumber }
+      -- The acceptability test puts the overlap inside the segment.
+      return (s, repr.payload.extract (overlapStart.diff segStart) (overlapEnd.diff segStart),
+        overlapStart.diff winStart)
+    else
+      -- RFC 9293 and RFC 5961: an out-of-window RST is dropped silently.
+      if repr.control == .rst then throw (s, none)
+      -- The peer may not know we closed: restart TIME-WAIT.
+      let s := if s.state == .timeWait then { s with timer := Timer.setForClose cx.now } else s
+      -- Data (and FIN) is answered with an ACK, without rate limiting.
+      if !repr.payload.isEmpty && (repr.control == .none || repr.control == .psh ||
+          repr.control == .fin) then
+        throw (s.ackReply cx src dst repr)
+      throw (s.challengeAckReply cx src dst repr)
+
+/-- How much of our data the segment acknowledges, whether it acknowledges
+our FIN, and whether it acknowledges everything sent. -/
+def ackedBy (s : Socket) (repr : TcpRepr) : Nat × Bool × Bool :=
+  let (sentSyn, sentFin) := sentFlags s.state
+  match repr.control, repr.ackNumber with
+  | .rst, _ | _, none => (0, false, false)
+  | _, some a =>
+    -- Our SYN occupies the sequence number before the first byte of data.
+    let txStart := s.localSeqNo.add (if sentSyn then 1 else 0)
+    if SeqNum.sge a txStart then
+      let len := a.diff txStart
+      -- The FIN counts only once all the data before it is acknowledged.
+      let (len, ofFin) := if sentFin && s.txBuffer.len + 1 == len then (len - 1, true)
+        else (len, false)
+      (len, ofFin, SeqNum.sle s.remoteLastSeq a)
+    else (0, false, false)
+
+/-- Take the peer's MSS option. A zero MSS counts as absent, as Linux does. -/
+def takeMss (s : Socket) (repr : TcpRepr) : Socket :=
+  match repr.maxSegSize with
+  | some m =>
+    if m == 0 then s
+    else
+      let mss := max m.toNat minRemoteMss
+      { s with remoteMss := mss, congestion := s.congestion.setMss mss }
+  | none => s
+
+/-- Take the peer's SYN options: SACK, window scaling and timestamps. Without
+window scaling from the peer we scale nothing, and without timestamps from
+it we send none. -/
+def takeSynOptions (s : Socket) (repr : TcpRepr) : Socket :=
+  { s with
+    remoteHasSack := repr.sackPermitted
+    remoteWinScale := repr.windowScale
+    remoteWinShift := if repr.windowScale.isNone then 0 else s.remoteWinShift
+    timestampsEnabled := if repr.timestamp.isNone then false else s.timestampsEnabled }
+
+/-- Validate the segment against the state and make the transition. -/
+def transition (s : Socket) (cx : Context) (src dst : IPv4Addr) (repr : TcpRepr)
+    (control : Control) (ackLen : Nat) (ackOfFin : Bool) : Except Outcome Socket :=
+  let finReceived (s : Socket) : Socket :=
+    { s with remoteSeqNo := s.remoteSeqNo.add 1, rxFinReceived := true }
+  let timeWait (s : Socket) : Socket :=
+    { s with state := .timeWait, timer := Timer.setForClose cx.now }
+  match s.state, control with
+  | .listen, .rst => throw (s, none)
+  -- An RST in SYN-RECEIVED goes back to LISTEN, if that is where we came from
+  -- and not from a simultaneous open.
+  | .synReceived, .rst =>
+    if s.listenEndpoint.port != 0 then throw ({ s with tuple := none, state := .listen }, none)
+    else throw ({ s with state := .closed, tuple := none }, none)
+  | _, .rst => throw ({ s with state := .closed, tuple := none }, none)
+  | .listen, .syn =>
+    let s := (s.takeMss repr).takeSynOptions repr
+    pure { s with
+      tuple := some { localEp := { addr := dst, port := repr.dstPort },
+                      remoteEp := { addr := src, port := repr.srcPort } }
+      localSeqNo := cx.isn
+      remoteSeqNo := repr.seqNumber.add 1
+      remoteLastSeq := cx.isn
+      state := .synReceived
+      timer := Timer.setForIdle cx.now s.keepAlive }
+  | .synReceived, .none => pure { s with state := .established }
+  -- RFC 793's "SEGMENT ARRIVES" steps 7 and 8 allow a FIN here.
+  | .synReceived, .fin => pure { finReceived s with state := .closeWait }
+  -- SYN|ACK completes our open; a bare SYN is a simultaneous open.
+  | .synSent, .syn =>
+    let s := (s.takeMss repr).takeSynOptions repr
+    pure { s with
+      remoteSeqNo := repr.seqNumber.add 1
+      remoteLastSeq := s.localSeqNo.add 1
+      remoteLastAck := some repr.seqNumber
+      state := if repr.ackNumber.isSome then .established else .synReceived }
+  | .established, .none => pure s
+  | .established, .fin => pure { finReceived s with state := .closeWait }
+  | .finWait1, .none => pure (if ackOfFin then { s with state := .finWait2 } else s)
+  | .finWait1, .fin =>
+    let s := finReceived s
+    pure (if ackOfFin then timeWait s else { s with state := .closing })
+  | .finWait2, .none => pure s
+  | .finWait2, .fin => pure (timeWait (finReceived s))
+  | .closing, .none => pure (if ackOfFin then timeWait s else s)
+  | .closeWait, .none => pure s
+  | .lastAck, .none =>
+    -- Forget the peer once our FIN is acknowledged, or we would send it an RST.
+    if ackOfFin then pure { s with state := .closed, tuple := none }
+    -- A duplicate ACK: RFC 9293 asks for a challenge ACK.
+    else if ackLen == 0 then throw (s.challengeAckReply cx src dst repr)
+    -- A partial ACK advances SND.UNA as usual.
+    else pure s
+  | _, _ => throw (s, none)
+
+/-- Take the peer's window and acknowledgement: free acknowledged data, count
+duplicate ACKs, feed the RTT estimator and congestion control, and advance
+SND.UNA. -/
+def takeAck (s : Socket) (cx : Context) (repr : TcpRepr) (ackLen : Nat) : Socket := Id.run do
+  let mut s := { s with remoteLastTs := some cx.now }
+  -- RFC 1323: every window but a SYN's is scaled.
+  let scale := if repr.control == .syn then 0 else (s.remoteWinScale.getD 0).toNat
+  let newWin := repr.windowLen.toNat <<< scale
+  let isWindowUpdate := newWin != s.remoteWinLen
+  s := { s with remoteWinLen := newWin, congestion := s.congestion.setRemoteWindow newWin }
+  if ackLen > 0 then
+    s := { s with txBuffer := s.txBuffer.dequeueAllocated ackLen }
+  if let some a := repr.ackNumber then
+    let duplicate := match s.localRxLastAck with
+      | some last => repr.payload.isEmpty && last == a && SeqNum.slt a s.remoteLastSeq &&
+          !isWindowUpdate
+      | none => false
+    if duplicate then
+      let dups := if s.localRxDupAcks == 255 then 255 else s.localRxDupAcks + 1
+      s := { s with localRxDupAcks := dups }
+      if dups == 3 then
+        s := { s with timer := Timer.setForFastRetransmit }
+      s := { s with congestion := s.congestion.onDupAck s.remoteMss }
+    else
+      s := { s with localRxDupAcks := 0, localRxLastAck := some a,
+                    rtte := s.rtte.onAck cx.now a, congestion := s.congestion.onAck ackLen }
+    s := { s with localSeqNo := a }
+    -- A retransmission can be overtaken by an ACK of later data, which is
+    -- gone from the buffer: never send it again.
+    if SeqNum.slt s.remoteLastSeq s.localSeqNo then
+      s := { s with remoteLastSeq := s.localSeqNo }
+  return s
+
+/-- Update the timers after an acceptable segment. -/
+def updateTimers (s : Socket) (cx : Context) (repr : TcpRepr) (ackLen : Nat) (ackAll : Bool) :
+    Socket := Id.run do
+  let mut s := s
+  if let some t := repr.timestamp then
+    s := { s with lastRemoteTsval := t.tsval }
+  match s.timer with
+  | .retransmit _ | .fastRetransmit =>
+    -- RFC 6298 (5.2) and (5.3).
+    if ackAll then s := { s with timer := Timer.setForIdle cx.now s.keepAlive }
+    else if ackLen > 0 then
+      s := { s with timer := s.timer.setForRetransmit cx.now s.rtte.retransmissionTimeout }
+  | .idle _ => s := { s with timer := Timer.setForIdle cx.now s.keepAlive }
+  | _ => pure ()
+  if s.remoteWinLen == 0 && !s.txBuffer.isEmpty && (s.timer.isIdle || ackLen > 0) then
+    s := { s with timer := Timer.setForZeroWindowProbe cx.now s.rtte.retransmissionTimeout }
+  if s.remoteWinLen != 0 && s.timer.isZeroWindowProbe then
+    s := { s with timer := Timer.setForIdle cx.now s.keepAlive }
+  return s
+
+/-- Whether an ACK is owed: data has been queued since the last ACK sent. -/
+def ackToTransmit (s : Socket) : Bool :=
+  match s.remoteLastAck with
+  | some last => SeqNum.slt last (s.remoteSeqNo.add s.rxBuffer.len)
+  | none => false
+
+/-- Whether more than an MSS has been queued since the last ACK sent. -/
+def immediateAckToTransmit (s : Socket) : Bool :=
+  match s.remoteLastAck with
+  | some last => SeqNum.slt (last.add s.remoteMss) (s.remoteSeqNo.add s.rxBuffer.len)
+  | none => false
+
+/-- Store the payload, queue what is now contiguous, start or force the
+delayed ACK, and ACK at once around out-of-order data (RFC 5681). -/
+def receive (s : Socket) (cx : Context) (src dst : IPv4Addr) (repr : TcpRepr)
+    (payload : ByteArray) (offset : Nat) : Outcome :=
+  if payload.size == 0 then (s, none)
+  else
+    let assemblerWasEmpty := s.assembler.isEmpty
+    match s.assembler.addThenRemoveFront offset payload.size with
+    -- Too many holes: drop the data, keeping the ACK processing.
+    | .error _ => (s, none)
+    | .ok (assembler, contigLen) =>
+      let (rx, _) := s.rxBuffer.writeUnallocated offset payload
+      let rx := if contigLen != 0 then rx.enqueueUnallocated contigLen else rx
+      let s := { s with assembler, rxBuffer := rx }
+      let s := match s.ackDelay with
+        | some delay =>
+          if s.ackToTransmit then
+            { s with ackDelayTimer := match s.ackDelayTimer with
+              | .idle => .waiting (cx.now + delay)
+              | .waiting t => if s.immediateAckToTransmit then .immediate else .waiting t
+              | .immediate => .immediate }
+          else s
+        | none => s
+      if !s.assembler.isEmpty || !assemblerWasEmpty then s.ackReply cx src dst repr
+      else (s, none)
+
+/-- Process a segment from `src` to `dst` that the socket `accepts`,
+returning the new socket and the reply to send at once, if any. -/
+def process (s : Socket) (cx : Context) (src dst : IPv4Addr) (repr : TcpRepr) : Outcome :=
+  let run : Except Outcome Outcome := do
+    s.checkAck cx src dst repr
+    let (s, payload, offset) ← s.trimToWindow cx src dst repr
+    let (ackLen, ackOfFin, ackAll) := s.ackedBy repr
+    let (winStart, _) := s.receiveWindow
+    -- PSH is not acted on, and a FIN after a hole is ignored until the hole
+    -- is filled.
+    let control := repr.control.quashPsh
+    let control := if control == .fin && SeqNum.slt winStart repr.seqNumber then .none
+      else control
+    let s ← s.transition cx src dst repr control ackLen ackOfFin
+    let s := (s.takeAck cx repr ackLen).updateTimers cx repr ackLen ackAll
+    return s.receive cx src dst repr payload offset
+  match run with
+  | .ok o | .error o => o
+
+end Socket
+
+end Smollet.TCP
