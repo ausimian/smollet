@@ -87,7 +87,10 @@ structure Config where
   /-- The receive buffer of each connection the socket API makes, in
   bytes. At most 1 GiB, as smoltcp requires. -/
   rxCapacity : Nat := 65536
-  /-- The send buffer of each connection the socket API makes, in bytes. -/
+  /-- The send buffer of each connection the socket API makes, in bytes.
+  At most 1 GiB, like the receive buffer: smoltcp asks for no limit, but
+  the proof that the sequence numbers sent stay consistent
+  (`Step.sendSequence`) needs one under 2³¹. -/
   txCapacity : Nat := 65536
   /-- The user timeout of each connection the socket API makes: a
   connection that hears nothing from its peer for this long while it has
@@ -319,6 +322,8 @@ def new (link : Link) (cfg : Config) : IO Stack := do
   -- a precondition.
   if cfg.rxCapacity > 1 <<< 30 then
     throw (.userError "smollet: a receive buffer is limited to 1 GiB")
+  if cfg.txCapacity > 1 <<< 30 then
+    throw (.userError "smollet: a send buffer is limited to 1 GiB")
   let isnSecret ← match cfg.isnSecret with
     | some k => pure k
     | none => randomIsnSecret

@@ -61,9 +61,9 @@
 - Socket failures raise the `IO.Error` Lean's own sockets raise, with the
   host's errno in `osCode`: a reset, a refused connection, a timeout, an
   address in use, a closed socket, and so on.
-- `Stack.Config` sets the buffer sizes of the socket API's connections and
-  an optional user timeout, after which a connection whose peer is silent
-  fails with a timeout.
+- `Stack.Config` sets the buffer sizes of the socket API's connections, each
+  at most 1 GiB, and an optional user timeout, after which a connection
+  whose peer is silent fails with a timeout.
 - A throughput benchmark, `lake exe bench`, that moves data between two
   stacks over the in-memory link pair with buffers from 64 KiB to 4 MiB.
 
