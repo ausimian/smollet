@@ -92,6 +92,9 @@ the old one.
   as smoltcp does: the first departure from smoltcp
 - 0011: text after the peer's FIN, ignored as RFC 9293 asks rather than
   queued as smoltcp does
+- 0012 (proposed, #42): TCP over IPv6 before M4, after a change that makes
+  the core neutral to the address family; ports smoltcp's IPv6 layer for
+  an IP medium
 
 ## Porting from smoltcp
 
