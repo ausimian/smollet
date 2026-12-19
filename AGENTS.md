@@ -135,6 +135,13 @@ the old one.
   - Unfold a well-founded definition with `rw [f.eq_def]`.
   - State parser lemmas over cons-normal lists (`a :: b :: rest`), which is
     the form `simp` leaves `[a, b] ++ rest` in.
+  - `prepare` runs its timers in `runTimers`, which is irreducible so that
+    `vcgen [prepare]` leaves it whole: use its frame lemmas
+    (`runTimers_rxBuffer` and so on) in the `simp` that closes the goals.
+  - An `exact` or `apply` that fails on a `SeqNum.dist` goal can unfold it
+    to `UInt32` arithmetic and time out. Over hundreds of `vcgen` goals, try
+    lemmas with `with_reducible exact`, and prefer `simp only` to
+    `simp_all`, which rewrites every let-bound hypothesis.
 
 ## Performance
 
