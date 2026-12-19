@@ -56,6 +56,16 @@ smoltcp sends it in its SYN; `Smollet.Stack` accepts that capacity too.
 made. Not reported upstream; still on smoltcp's `main` as of 2026-12-19:
 [#27](https://github.com/ausimian/smollet/issues/27).
 
+**Segments as an IPv4 packet carries them.** A `process` step takes a
+segment that is `received`: its window scale at most 14 and its payload at
+most 65,535 bytes. Both hold of every segment parsed from an IPv4 packet's
+payload (`Ipv4Repr.parse_payload_size`, `TcpRepr.received_of_parse`), which
+is all `Smollet.Interface` hands to a socket. The payload bound keeps a
+segment's end within 2³¹ of its start, as smoltcp needs too: its
+`SeqNumber + usize` panics past 2³¹ − 1. `Step.receiveSequence` relies on
+it, and so the step invariants say nothing of a socket fed a longer
+segment directly.
+
 **Left out on purpose.** ADR 0003's example `SND.NXT ≤ SND.UNA + SND.WND` is
 not an invariant of smoltcp: the peer may shrink its window below what has
 been sent. `sendsQueuedData` states the part that holds, that new data is
