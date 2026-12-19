@@ -32,7 +32,7 @@ Every declaration depends only on Lean's standard axioms (`propext`,
 
 ```sh
 lake build            # the library
-lake test             # wire-format fixtures from smoltcp's own tests
+lake test             # smoltcp's wire fixtures, and its TCP tests as replayable vectors
 lake build Checks     # the axioms check
 ```
 
@@ -47,6 +47,7 @@ The design decisions are recorded in [`docs/adr`](docs/adr):
 3. [What is proved, and proof hygiene](docs/adr/0003-proofs.md)
 4. [Socket API compatible with Std.Async.TCP](docs/adr/0004-socket-api.md)
 5. [Milestones, toolchain, versioning and workflow](docs/adr/0005-project-conventions.md)
+6. [Recording the oracle inside smoltcp](docs/adr/0006-recording-the-oracle.md)
 
 ## Licence
 

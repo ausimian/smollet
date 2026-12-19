@@ -2,7 +2,8 @@
 
 ## Status
 
-Accepted.
+Accepted. ADR 0006 supersedes the **Test vectors** decision and corrects
+the test count: pristine smoltcp 0.14.0 has 195 socket tests, not 238.
 
 ## Context
 
