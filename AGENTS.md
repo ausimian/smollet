@@ -6,14 +6,15 @@ with kernel-checked proofs about its TCP implementation.
 ## Status
 
 M0 is merged: IPv4 and TCP wire formats, the Internet checksum and sequence
-numbers, with round-trip and checksum proofs. M1 is in progress: `oracle/`
+numbers, with round-trip and checksum proofs. M1 is merged: `oracle/`
 records smoltcp 0.14.0's 195 `tcp.rs` socket tests as JSON vectors (191 of
-them; see `oracle/README.md`), and `lake test` replays them. The engine's
-building blocks are ported (`Smollet.Storage`, `Smollet.Time` and
-`Smollet.TCP`'s RTT estimator, timer and congestion control), and so is the
-socket state machine (`Smollet.TCP.Socket`, `Process` and `Dispatch`), which
-replays all 242 recorded sockets exactly. Next are M1's step invariants,
-checked at runtime. Update this section when a milestone merges.
+them; see `oracle/README.md`), and `lake test` replays them against the pure
+engine (`Smollet.Storage`, `Smollet.Time`, and `Smollet.TCP`'s `Socket`,
+`Process` and `Dispatch` with their building blocks), which reproduces all
+242 recorded sockets exactly. The step invariants
+(`Smollet.TCP.Invariants`) are checked around every replayed step and listed
+in `PROOF_DEBT.md`. Next is M2: the shell, socket API, links and benchmark.
+Update this section when a milestone merges.
 
 ## Design
 

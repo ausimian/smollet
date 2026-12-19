@@ -91,6 +91,8 @@ structure Sent where
   packet : Packet
   isZeroWindowProbe : Bool
   isKeepAlive : Bool
+  /-- A fast retransmission, which ignores the peer's window. -/
+  isFastRetransmit : Bool
 
 /-- Run the timers, decide whether to send, and build the segment. -/
 def prepare (s : Socket) (cx : Context) : Socket × Option Sent := Id.run do
@@ -133,6 +135,7 @@ def prepare (s : Socket) (cx : Context) : Socket × Option Sent := Id.run do
       else none,
     payload := .empty }
   let mut isZeroWindowProbe := false
+  let mut isFastRetransmit := false
   match s.state with
   -- Aborted: send an RST.
   | .closed => repr := { repr with control := .rst }
@@ -154,6 +157,7 @@ def prepare (s : Socket) (cx : Context) : Socket × Option Sent := Id.run do
       let size := min effectiveMss s.txBuffer.len
       repr := { repr with seqNumber := s.localSeqNo, payload := s.txBuffer.getAllocated 0 size }
       s := { s with pendingFastRetransmit := false }
+      isFastRetransmit := true
     else
       -- What the peer's window allows. It can have shrunk below what was
       -- already sent, which RFCs discourage but peers do.
@@ -188,7 +192,7 @@ def prepare (s : Socket) (cx : Context) : Socket × Option Sent := Id.run do
     repr := { repr with maxSegSize := some (cx.ipMtu - ipv4HeaderLen - tcpHeaderLen).toUInt16 }
   let packet := { src := tuple.localEp.addr, dst := tuple.remoteEp.addr,
                   hopLimit := s.hopLimit.getD 64, segment := repr }
-  return (s, some { packet, isZeroWindowProbe, isKeepAlive })
+  return (s, some { packet, isZeroWindowProbe, isKeepAlive, isFastRetransmit })
 
 /-- Record that the segment `prepare` built has been sent. -/
 def afterSend (s : Socket) (cx : Context) (sent : Sent) : Socket := Id.run do

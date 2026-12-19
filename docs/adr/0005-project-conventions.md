@@ -11,7 +11,7 @@ Accepted.
 | Milestone | Contents |
 |---|---|
 | M0 | Skeleton, CI, ADRs, sequence numbers, IPv4 and TCP wire format, round-trip and checksum proofs |
-| M1 | Pure engine passing the upstream test vectors, step invariants checked at runtime |
+| M1 | Pure engine passing the upstream test vectors, step invariants checked on every replayed step |
 | M2 | Shell, socket API, links and benchmark: the v0.1.0 release |
 | M3 | Step invariants proved |
 | M4 | Refinement against RFC 9293 |

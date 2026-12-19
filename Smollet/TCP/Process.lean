@@ -145,7 +145,14 @@ def checkAck (s : Socket) (cx : Context) (src dst : IPv4Addr) (repr : TcpRepr) :
     else pure ()
 
 /-- The receive window: from what has been queued to the right edge last
-advertised. -/
+advertised.
+
+smoltcp quirk: the last window advertised is scaled here even when it went
+out in a SYN, which is never scaled, so until the next ACK the edge is up to
+`2 ^ remoteWinShift` times too far. Data accepted beyond the buffer's free
+space is then recorded by the assembler but not written, and delivered
+stale once the gap fills (`Socket.advertisedFitsBuffer`, and upstream
+smoltcp-rs/smoltcp#1227). -/
 def receiveWindow (s : Socket) : SeqNum × SeqNum :=
   let start := s.remoteSeqNo.add s.rxBuffer.len
   match s.remoteLastAck with

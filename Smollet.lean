@@ -13,3 +13,4 @@ import Smollet.Wire.TCPRoundTrip
 import Smollet.TCP.Socket
 import Smollet.TCP.Process
 import Smollet.TCP.Dispatch
+import Smollet.TCP.Invariants
