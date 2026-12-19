@@ -52,4 +52,5 @@ elab "#check_smollet_axioms " headlines:ident* : command => do
   Smollet.SeqNum.sgt_iff
   Smollet.SeqNum.sge_iff
   Smollet.Wire.Ipv4Repr.parse_emit
+  Smollet.Wire.Icmpv4Repr.parse_emit
   Smollet.Wire.TcpRepr.parse_emit

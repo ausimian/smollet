@@ -2,6 +2,9 @@
 
 - IPv4 packet parsing and emission, mirroring smoltcp 0.14.0, with a proof
   that parsing an emitted packet recovers it.
+- ICMPv4 message parsing and emission (echo, destination unreachable and
+  time exceeded), mirroring smoltcp 0.14.0, with a proof that parsing an
+  emitted message recovers it.
 - TCP segment parsing and emission, including the MSS, window scale,
   SACK-permitted, SACK and timestamp options, with a proof that parsing an
   emitted well-formed segment recovers it.

@@ -145,55 +145,81 @@ theorem rdAddr_eq {b : ByteArray} {i : Nat} {a : IPv4Addr}
   match k, hk with
   | 0, _ | 1, _ | 2, _ | 3, _ => rfl
 
+theorem bytes_emit (r : Ipv4Repr) (payload : ByteArray) :
+    (r.emit payload).bytes = r.headerBytes ++ payload.bytes := by
+  simp [emit]
+
+theorem size_emit (r : Ipv4Repr) (payload : ByteArray) :
+    (r.emit payload).size = 20 + payload.size := by
+  simp [emit, length_headerBytes]
+
+theorem rd8_emit (r : Ipv4Repr) (payload : ByteArray) (i : Nat) (hi : i < 20) :
+    rd8 (r.emit payload) i = r.headerBytes.getD i 0 := by
+  rw [rd8_eq_getD, bytes_emit, List.getD_eq_getElem?_getD, List.getD_eq_getElem?_getD,
+    List.getElem?_append_left (by simp [length_headerBytes]; omega)]
+
+/-! The fields of an emitted header, as `parse` reads them. -/
+
+theorem emit_verIhl (r : Ipv4Repr) (payload : ByteArray) : rd8 (r.emit payload) 0 = 0x45 := by
+  rw [rd8_emit _ _ _ (by omega), headerBytes_eq]; rfl
+
+theorem emit_totalLen (r : Ipv4Repr) (payload : ByteArray) (hwf : r.WellFormed) :
+    (rd16 (r.emit payload) 2).toNat = 20 + r.payloadLen := by
+  unfold WellFormed headerLen at hwf
+  have tot : (UInt16.ofNat (headerLen + r.payloadLen)).toNat = 20 + r.payloadLen := by
+    simp [UInt16.toNat_ofNat', headerLen]; omega
+  simp only [rd16, rd8_emit _ _ _ (by omega : 2 < 20), rd8_emit _ _ _ (by omega : 2 + 1 < 20),
+    headerBytes_eq]
+  simp only [List.getD_eq_getElem?_getD, List.getElem?_cons_succ, List.getElem?_cons_zero,
+    Option.getD_some, toNat_be16, toNat_hi8, toNat_lo8, tot]
+  omega
+
+theorem emit_flags (r : Ipv4Repr) (payload : ByteArray) :
+    (rd16 (r.emit payload) 6).toNat = 16384 := by
+  simp only [rd16, rd8_emit _ _ _ (by omega : 6 < 20), rd8_emit _ _ _ (by omega : 6 + 1 < 20),
+    headerBytes_eq]
+  simp only [List.getD_eq_getElem?_getD, List.getElem?_cons_succ, List.getElem?_cons_zero,
+    Option.getD_some, toNat_be16]
+  decide
+
+theorem emit_hopLimit (r : Ipv4Repr) (payload : ByteArray) :
+    rd8 (r.emit payload) 8 = r.hopLimit := by
+  rw [rd8_emit _ _ _ (by omega), headerBytes_eq]; rfl
+
+theorem emit_protocol (r : Ipv4Repr) (payload : ByteArray) :
+    rd8 (r.emit payload) 9 = r.protocol.val := by
+  rw [rd8_emit _ _ _ (by omega), headerBytes_eq]; rfl
+
+theorem emit_src (r : Ipv4Repr) (payload : ByteArray) : rdAddr (r.emit payload) 12 = r.src := by
+  apply rdAddr_eq <;> (rw [rd8_emit _ _ _ (by omega), headerBytes_eq]; rfl)
+
+theorem emit_dst (r : Ipv4Repr) (payload : ByteArray) : rdAddr (r.emit payload) 16 = r.dst := by
+  apply rdAddr_eq <;> (rw [rd8_emit _ _ _ (by omega), headerBytes_eq]; rfl)
+
+theorem emit_payload (r : Ipv4Repr) (payload : ByteArray) :
+    (r.emit payload).extract 20 (20 + payload.size) = payload := by
+  apply ByteArray.eq_of_bytes
+  rw [ByteArray.bytes_extract, bytes_emit, List.take_of_length_le (by simp [length_headerBytes]),
+    List.drop_append_of_le_length (by simp [length_headerBytes]),
+    List.drop_of_length_le (by simp [length_headerBytes]), List.nil_append]
+
 theorem parse_emit (r : Ipv4Repr) (payload : ByteArray) (hwf : r.WellFormed)
     (hlen : r.payloadLen = payload.size) :
     parse (r.emit payload) = .ok (r, payload) := by
-  unfold WellFormed headerLen at hwf
-  have hbytes : (r.emit payload).bytes = r.headerBytes ++ payload.bytes := by
-    simp [emit]
-  have hsize : (r.emit payload).size = 20 + payload.size := by
-    simp [emit, length_headerBytes]
-  have rd : ∀ i, i < 20 → rd8 (r.emit payload) i = r.headerBytes.getD i 0 := by
-    intro i hi
-    rw [rd8_eq_getD, hbytes, List.getD_eq_getElem?_getD, List.getD_eq_getElem?_getD,
-      List.getElem?_append_left (by simp [length_headerBytes]; omega)]
-  have tot : (UInt16.ofNat (headerLen + r.payloadLen)).toNat = 20 + payload.size := by
-    simp [UInt16.toNat_ofNat', headerLen]; omega
-  have h0 : rd8 (r.emit payload) 0 = 0x45 := by rw [rd _ (by omega), headerBytes_eq]; rfl
-  have h2 : (rd16 (r.emit payload) 2).toNat = 20 + payload.size := by
-    simp only [rd16, rd _ (by omega : 2 < 20), rd _ (by omega : 2 + 1 < 20), headerBytes_eq]
-    simp only [List.getD_eq_getElem?_getD, List.getElem?_cons_succ, List.getElem?_cons_zero,
-      Option.getD_some, toNat_be16, toNat_hi8, toNat_lo8, tot]
-    omega
-  have h6 : (rd16 (r.emit payload) 6).toNat = 16384 := by
-    simp only [rd16, rd _ (by omega : 6 < 20), rd _ (by omega : 6 + 1 < 20), headerBytes_eq]
-    simp only [List.getD_eq_getElem?_getD, List.getElem?_cons_succ, List.getElem?_cons_zero,
-      Option.getD_some, toNat_be16]
-    decide
-  have h8 : rd8 (r.emit payload) 8 = r.hopLimit := by
-    rw [rd _ (by omega), headerBytes_eq]; rfl
-  have h9 : rd8 (r.emit payload) 9 = r.protocol.val := by
-    rw [rd _ (by omega), headerBytes_eq]; rfl
-  have hsrc : rdAddr (r.emit payload) 12 = r.src := by
-    apply rdAddr_eq <;> (rw [rd _ (by omega), headerBytes_eq]; rfl)
-  have hdst : rdAddr (r.emit payload) 16 = r.dst := by
-    apply rdAddr_eq <;> (rw [rd _ (by omega), headerBytes_eq]; rfl)
   have hcs : Checksum.data (r.emit payload) 20 = 0xFFFF := by
     apply UInt16.toNat_inj.mp
-    rw [Checksum.toNat_data, hbytes,
+    rw [Checksum.toNat_data, bytes_emit,
       List.take_append_of_le_length (by simp [length_headerBytes])]
     rw [List.take_of_length_le (by simp [length_headerBytes])]
     have hpre : r.preChecksum.length % 2 = 0 := by simp [preChecksum, u16Bytes]
     simpa [headerBytes, headerChecksum] using
       Checksum.verify_fill r.preChecksum r.postChecksum hpre
-  have hpay : (r.emit payload).extract 20 (20 + payload.size) = payload := by
-    apply ByteArray.eq_of_bytes
-    rw [ByteArray.bytes_extract, hbytes, List.take_of_length_le (by simp [length_headerBytes]),
-      List.drop_append_of_le_length (by simp [length_headerBytes]),
-      List.drop_of_length_le (by simp [length_headerBytes]), List.nil_append]
-  simp only [parse, hsize, h0, h2, h6, h8, h9, hsrc, hdst]
+  have h2 := emit_totalLen r payload hwf
+  rw [hlen] at h2
+  simp only [parse, size_emit, emit_verIhl, h2, emit_flags, emit_hopLimit, emit_protocol,
+    emit_src, emit_dst]
   have e1 : ((0x45 : UInt8).toNat % 16) * 4 = 20 := by decide
-  simp only [e1, hcs, hpay]
+  simp only [e1, hcs, emit_payload]
   simp (config := { decide := true }) only [show ¬ (20 + payload.size < 20) by omega,
     show ¬ (20 + payload.size < 20 + payload.size) by omega, ↓reduceIte]
   rcases r with ⟨src, dst, ⟨proto⟩, plen, hop⟩
