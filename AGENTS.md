@@ -83,6 +83,8 @@ the old one.
   silent: errors raised once, the user timeout, `close`, selectors
 - 0010: the receive window's right edge, recorded rather than worked out
   as smoltcp does: the first departure from smoltcp
+- 0011: text after the peer's FIN, ignored as RFC 9293 asks rather than
+  queued as smoltcp does
 
 ## Porting from smoltcp
 

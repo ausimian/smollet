@@ -43,7 +43,8 @@ def assemblerWellFormed (s : Socket) : Bool := s.assembler.wellFormed
 /-- The out-of-order data fits in the receive buffer's free space, so
 writing it never truncates. smoltcp asserts as much when it writes a
 segment's payload (`len_written == payload_len`), and breaks it after a SYN
-(see `advertisedFitsBuffer`). -/
+(see `advertisedFitsBuffer`) and after the peer's FIN at the window's edge,
+where it takes text from past the end of the peer's stream (ADR 0011). -/
 def assemblerFitsWindow (s : Socket) : Bool :=
   (s.assembler.contigs.map Contig.total).sum ≤ s.rxBuffer.window
 

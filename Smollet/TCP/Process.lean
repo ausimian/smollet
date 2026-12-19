@@ -180,7 +180,15 @@ def segmentInWindow (segStart segEnd winStart winEnd : SeqNum) : Bool :=
 
 /-- Trim the payload to the receive window. Returns the part to keep and its
 offset from the window's start. Out-of-window segments end processing,
-answered with an ACK or a challenge ACK, or dropped if they are RSTs. -/
+answered with an ACK or a challenge ACK, or dropped if they are RSTs.
+
+Once the peer's FIN is received, nothing is kept: RFC 9293 has the segment
+text ignored in CLOSE-WAIT, CLOSING, LAST-ACK and TIME-WAIT. smoltcp keeps it,
+queuing bytes after the end of the peer's stream. After a FIN at the window's
+edge, RCV.NXT is one past the edge, and smoltcp's window test then accepts a
+segment about 2³¹ on, whose bytes the assembler records but the buffer has no
+room for: smoltcp 0.14.0 fails `len_written == payload_len` in debug builds,
+and records bytes it never received in release ones (ADR 0011). -/
 def trimToWindow (s : Socket) (cx : Context) (src dst : IPv4Addr) (repr : TcpRepr) :
     Except Outcome (Socket × ByteArray × Nat) := do
   match s.state with
@@ -194,9 +202,11 @@ def trimToWindow (s : Socket) (cx : Context) (src dst : IPv4Addr) (repr : TcpRep
       let overlapStart := winStart.max segStart
       let overlapEnd := winEnd.min segEnd
       let s := { s with localRxLastSeq := some repr.seqNumber }
-      -- The acceptability test puts the overlap inside the segment.
-      return (s, repr.payload.extract (overlapStart.diff segStart) (overlapEnd.diff segStart),
-        overlapStart.diff winStart)
+      -- The acceptability test puts the overlap inside the segment. Nothing
+      -- follows the peer's FIN: ignore the text (ADR 0011).
+      let payload := if s.rxFinReceived then .empty
+        else repr.payload.extract (overlapStart.diff segStart) (overlapEnd.diff segStart)
+      return (s, payload, overlapStart.diff winStart)
     else
       -- RFC 9293 and RFC 5961: an out-of-window RST is dropped silently.
       if repr.control == .rst then throw (s, none)
