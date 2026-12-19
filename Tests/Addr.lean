@@ -1,0 +1,160 @@
+import Smollet
+import Tests.Harness
+
+/-!
+# Address families
+
+The core takes `IPAddr` and looks at the family in three places only (ADR
+0012, #42): the IP header's length in the MSS, the checksum's
+pseudo-header, and the bytes the initial sequence number hashes. No vector
+reaches an IPv6 address yet, so these checks pin each place for IPv6
+against values worked out independently of the code, and for IPv4 against
+what smollet computed before the core took `IPAddr`. They also check the
+address helpers and that a pair of addresses of two families is refused.
+-/
+
+namespace Smollet.Tests.Addr
+
+open Smollet Smollet.Wire Smollet.TCP
+open Std.Net (IPAddr IPv6Addr)
+
+instance : Repr IPAddr := ⟨fun a _ => toString a⟩
+
+def v4 (a b c d : UInt8) : IPAddr := .v4 ⟨#v[a, b, c, d]⟩
+
+def v6 (a b c d e f g h : UInt16) : IPAddr := .v6 (IPv6Addr.ofParts a b c d e f g h)
+
+/-- `fe80::1` and `fe80::2`, smoltcp's IPv6 test addresses. -/
+def ll1 : IPAddr := v6 0xfe80 0 0 0 0 0 0 1
+def ll2 : IPAddr := v6 0xfe80 0 0 0 0 0 0 2
+
+def here : IPAddr := v4 192 168 1 1
+def peer : IPAddr := v4 192 168 1 2
+
+/-! ## Helpers -/
+
+def helpers : TestM Unit := do
+  checkEq "bytes: IPv4" (ipBytes peer) [192, 168, 1, 2]
+  checkEq "bytes: IPv6, segments high byte first" (ipBytes (v6 0xfe80 0 0 0 0 0 0x1234 0xab01))
+    [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x12, 0x34, 0xab, 0x01]
+  checkEq "header lengths" (ipHeaderLen here, ipHeaderLen ll1) (20, 40)
+  checkEq "unspecified"
+    ([v4 0 0 0 0, v4 0 0 0 1, v6 0 0 0 0 0 0 0 0, v6 0 0 0 0 0 0 0 1].map isUnspecified)
+    [true, false, true, false]
+  checkEq "unicast"
+    ([here, v4 255 255 255 255, v4 224 0 0 1, v4 0 0 0 0, ll1, v6 0xff02 0 0 0 0 0 0 1,
+      v6 0 0 0 0 0 0 0 0].map isUnicast)
+    [true, false, false, false, true, false, false]
+  checkEq "prefix lengths"
+    ([(here, 32), (here, 33), (ll1, 128), (ll1, 129)].map fun (a, n) => (Cidr.new? a n).isSome)
+    [true, false, true, false]
+  let ll64 : Cidr := { address := ll1, prefixLen := 64 }
+  let ll10 : Cidr := { address := v6 0xfe80 0 0 0 0 0 0 0, prefixLen := 10 }
+  let all6 : Cidr := { address := v6 0 0 0 0 0 0 0 0, prefixLen := 0 }
+  let net24 : Cidr := { address := here, prefixLen := 24 }
+  checkEq "subnets"
+    [ll64.containsAddr ll2, ll64.containsAddr (v6 0xfe80 0 0 1 0 0 0 2),
+      ll10.containsAddr (v6 0xfebf 0 0 0 0 0 0 1), ll10.containsAddr (v6 0xfec0 0 0 0 0 0 0 1),
+      all6.containsAddr (v6 0x2001 0xdb8 0 0 0 0 0 1), ll64.containsAddr here,
+      net24.containsAddr peer, net24.containsAddr ll1]
+    [true, false, true, false, true, false, true, false]
+  -- smoltcp's `get_source_address`: for IPv4, the first IPv4 address on the
+  -- subnet or else the first IPv4 address; none yet for IPv6.
+  let cx : Context := { now := ⟨0⟩, addresses := [ll64, net24], isn := ⟨0⟩ }
+  checkEq "source address" ([peer, v4 10 0 0 1, ll2].map cx.sourceAddress) [some here, some here, none]
+
+/-! ## The checksum's pseudo-header -/
+
+/-- An ACK|PSH with three bytes, odd so the last word is padded. -/
+def segment : TcpRepr :=
+  { srcPort := 49500, dstPort := 80, control := .psh, seqNumber := ⟨1000⟩,
+    ackNumber := some ⟨500⟩, windowLen := 1024, windowScale := none, maxSegSize := none,
+    sackPermitted := false, sackRanges := [], timestamp := none, payload := ⟨#[1, 2, 3]⟩ }
+
+def isParsed (r : Except ParseError TcpRepr) : Bool :=
+  match r with
+  | .ok r => decide (r = segment)
+  | .error _ => false
+
+def checksums : TestM Unit := do
+  -- Worked out with RFC 8200 §8.1's layout: a 32-bit length, then three
+  -- zero bytes and the next header.
+  checkEq "IPv6 checksum" (segment.checksum ll2 ll1) 0xe33a
+  -- What smollet computed before the core took `IPAddr`, and RFC 9293's
+  -- pseudo-header gives.
+  checkEq "IPv4 checksum" (segment.checksum peer here) 0x5ceb
+  check "IPv6 round trip" (isParsed (TcpRepr.parse ll2 ll1 (segment.emit ll2 ll1)))
+  check "IPv6 checksum checks the addresses"
+    (!isParsed (TcpRepr.parse ll2 (v6 0xfe80 0 0 0 0 0 0 3) (segment.emit ll2 ll1)))
+
+/-! ## The MSS -/
+
+/-- The MSS our SYN announces, connecting from `localAddr` to `remote` at the
+default MTU of 1500. -/
+def synMss (localAddr remote : IPAddr) : Option (Option UInt16) :=
+  let cx : Context := { now := ⟨0⟩, addresses := [{ address := localAddr, prefixLen := 0 }],
+                        isn := ⟨10000⟩ }
+  match (Socket.new 1024 1024).connect cx { addr := remote, port := 80 }
+      { addr := some localAddr, port := 49500 } with
+  | .ok s => (s.prepare cx).2.map (·.packet.segment.maxSegSize)
+  | .error _ => none
+
+def mss : TestM Unit := do
+  -- smoltcp's base MSS in its TCP tests: 1460 over IPv4, 1440 over IPv6.
+  checkEq "SYN's MSS: IPv4" (synMss here peer) (some (some 1460))
+  checkEq "SYN's MSS: IPv6" (synMss ll1 ll2) (some (some 1440))
+  let cx : Context := { now := ⟨0⟩, addresses := [], isn := ⟨0⟩ }
+  let s := { Socket.new 64 64 with remoteMss := 65535 }
+  checkEq "effective MSS" (s.effectiveMss cx here 12, s.effectiveMss cx ll1 12) (1448, 1428)
+
+/-! ## Initial sequence numbers -/
+
+def isn : TestM Unit := do
+  let k : IsnSecret := { k0 := 0x0706050403020100, k1 := 0x0f0e0d0c0b0a0908 }
+  -- What smollet gave before the core took `IPAddr`.
+  checkEq "IPv4 ISNs"
+    ((isnFor k ⟨0⟩ { addr := here, port := 80 } { addr := peer, port := 4000 }).val,
+     (isnFor k ⟨400⟩ { addr := peer, port := 4000 } { addr := here, port := 80 }).val)
+    (1269423179, 2933320359)
+  -- The four-tuple in network order: 36 bytes.
+  let msg := ByteArray.mk #[0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 80,
+    0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0x0f, 0xa0]
+  checkEq "IPv6 ISN"
+    (isnFor k ⟨400⟩ { addr := ll1, port := 80 } { addr := ll2, port := 4000 })
+    ⟨100 + (sipHash24 k.k0 k.k1 msg).toUInt32⟩
+
+/-! ## Mixed families -/
+
+def syn : TcpRepr :=
+  { srcPort := 49500, dstPort := 80, control := .syn, seqNumber := ⟨1000⟩, ackNumber := none,
+    windowLen := 1024, windowScale := none, maxSegSize := none, sackPermitted := false,
+    sackRanges := [], timestamp := none, payload := .empty }
+
+def mixed : TestM Unit := do
+  let .ok l := (Socket.new 64 64).listen { port := 80 } | check "listen" false
+  checkEq "a listener takes a SYN between addresses of one family"
+    ([(peer, here), (ll2, ll1), (peer, ll1), (ll2, here)].map fun (src, dst) => l.accepts src dst syn)
+    [true, true, false, false]
+  let cx : Context :=
+    { now := ⟨0⟩, addresses := [{ address := here, prefixLen := 24 }, { address := ll1, prefixLen := 64 }],
+      isn := ⟨10000⟩ }
+  checkEq "connect across families"
+    ([(ll2, here), (peer, ll1)].map fun (remote, localAddr) =>
+      match (Socket.new 64 64).connect cx { addr := remote, port := 80 } { addr := some localAddr, port := 49500 } with
+      | .error e => some e
+      | .ok _ => none)
+    [some .unaddressable, some .unaddressable]
+  -- The interface sends IPv4 only, until it has an IPv6 layer.
+  let packet (src dst : IPAddr) : TCP.Packet := { src, dst, hopLimit := 64, segment := syn }
+  checkEq "interface sends IPv4 only"
+    ([(here, peer), (ll1, ll2), (here, ll2)].map fun (s, d) => (IpPacket.ofTcp (packet s d)).isSome)
+    [true, false, false]
+
+def suite : TestM Unit := do
+  helpers
+  checksums
+  mss
+  isn
+  mixed
+
+end Smollet.Tests.Addr
