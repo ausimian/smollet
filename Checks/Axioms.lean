@@ -66,6 +66,7 @@ elab "#check_smollet_axioms " headlines:ident* : command => do
   Smollet.TCP.Socket.Step.assemblerWellFormed
   Smollet.TCP.Socket.Step.receiveSequence
   Smollet.TCP.Socket.Step.sendSequence
+  Smollet.TCP.Socket.prepare_sendsQueuedData
   Smollet.TCP.Socket.new_buffersWellFormed
   Smollet.TCP.Socket.new_windowScalesInRange
   Smollet.TCP.Socket.new_remoteMssInRange

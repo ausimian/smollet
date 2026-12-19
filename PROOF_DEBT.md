@@ -24,14 +24,15 @@ under 2³⁰ bytes: see below), `remoteMssInRange` (`Step.remoteMssInRange`,
 #13), `tupleMatchesState` (`Step.tupleMatchesState`, #14),
 `finMatchesState` (`Step.finMatchesState`, #15), `receiveSequence`
 (`Step.receiveSequence`, #11) and `sendSequence` (`Step.sendSequence`,
-#10, for a transmit buffer of at most 2³⁰ bytes: see below). The rest are
-not proved yet.
+#10, for a transmit buffer of at most 2³⁰ bytes: see below). So is
+`sendsQueuedData`, a property of each segment `prepare` builds rather than
+of a step (`prepare_sendsQueuedData`, #16), for a transmit buffer of at most
+2³⁰ bytes while both buffers are well formed. The rest are not proved yet.
 
 | Invariant | What it rules out | Issue |
 |---|---|---|
 | `assemblerFitsWindow` | Out-of-order data beyond the receive buffer's free space (smoltcp asserts `len_written == payload_len`). smoltcp breaks it; smollet does not since ADR 0010: see below | [#9](https://github.com/ausimian/smollet/issues/9) |
 | `advertisedFitsBuffer` | A window advertised beyond the receive buffer's free space, which is what keeps `assemblerFitsWindow` | [#9](https://github.com/ausimian/smollet/issues/9) |
-| `sendsQueuedData` | A data segment that is not the queued bytes at its sequence number, or that is outside the peer's window (but for zero-window probes and fast retransmissions) | [#16](https://github.com/ausimian/smollet/issues/16) |
 
 **smoltcp's SYN window overreach, fixed.** smoltcp 0.14.0 works the receive
 window's right edge out from the last ACK and window sent, scaling the

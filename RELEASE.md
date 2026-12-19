@@ -40,6 +40,10 @@
   and the SYN and FIN the state allows (for transmit buffers of at most
   2³⁰ bytes, while both buffers are well formed). A receive buffer of exactly 2³⁰ bytes gets window scale 15,
   as in smoltcp.
+- A proof that every data segment the engine sends is the queued data at
+  its sequence number, inside the peer's window but for zero-window probes
+  and fast retransmissions (for transmit buffers of at most 2³⁰ bytes,
+  while both buffers are well formed).
 - The interface, ported from smoltcp 0.14.0 for IPv4 and TCP over an IP
   link: arriving packets are checked and demultiplexed to their
   connections, answered with an RST when no socket takes them, and echo

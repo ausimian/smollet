@@ -227,6 +227,29 @@ theorem size_getAllocated (b : RingBuffer) (offset size : Nat) :
   · simp only [ByteArray.size_extract]
     omega
 
+/-- The bytes `getAllocated` returns are those `readAllocated` reads for as
+many: the first contiguous piece is all of them. -/
+theorem readAllocated_getAllocated (b : RingBuffer) (offset size : Nat) :
+    b.readAllocated offset (b.getAllocated offset size).size = b.getAllocated offset size := by
+  have hidx := b.getIdx_le offset
+  unfold readAllocated
+  generalize hd : b.getAllocated offset size = d
+  have hk : b.getAllocated offset d.size = d := by
+    subst hd
+    simp only [getAllocated, capacity] at hidx ⊢
+    split
+    · simp
+    · simp only [ByteArray.size_extract]
+      congr 2
+      omega
+  have he : b.getAllocated (offset + d.size) 0 = .empty := by
+    simp only [getAllocated]
+    split
+    · rfl
+    · apply ByteArray.ext
+      simp
+  simp only [hk, Nat.sub_self, he, ByteArray.append_empty]
+
 end RingBuffer
 
 end Smollet.Storage
