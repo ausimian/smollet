@@ -10,9 +10,10 @@ for OS sockets can run over a smollet stack. The application supplies the
 link, which carries raw IP packets: a TUN device, a tunnel, or an in-memory
 pair for tests and simulations.
 
-**Status: early (milestone M0).** The IPv4 and TCP wire formats, the Internet
+**Status: early (milestone M1).** The IPv4 and TCP wire formats, the Internet
 checksum and TCP sequence-number arithmetic are implemented and proved. The
-TCP engine, the stack and the socket API are not written yet.
+pure TCP engine, ported from smoltcp 0.14.0, passes smoltcp's own socket
+tests. The stack and the socket API are not written yet.
 
 ## What is proved so far
 
@@ -32,7 +33,7 @@ Every declaration depends only on Lean's standard axioms (`propext`,
 
 ```sh
 lake build            # the library
-lake test             # smoltcp's wire fixtures, and its TCP tests as replayable vectors
+lake test             # smoltcp's wire fixtures and unit tests, and its TCP tests replayed against the engine
 lake build Checks     # the axioms check
 ```
 

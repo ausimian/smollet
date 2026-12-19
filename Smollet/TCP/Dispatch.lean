@@ -1,0 +1,223 @@
+import Smollet.TCP.Process
+
+/-!
+# Transmitting
+
+smoltcp 0.14.0's `Socket::dispatch` and `Socket::poll_at`, with the tests
+they share (`seq_to_transmit`, `window_to_update` and the rest).
+
+`dispatch` is split in two. `prepare` runs the timers, decides whether to
+send and builds the segment. `afterSend` records that the segment went out.
+smoltcp skips the second part when its `emit` callback fails, so a shell
+whose link can refuse a packet keeps the socket `prepare` returned and drops
+the one `afterSend` would give.
+-/
+
+namespace Smollet.TCP
+
+open Smollet.Storage Smollet.Wire
+open Std.Net (IPv4Addr)
+
+namespace Socket
+
+/-- Whether the peer has been silent past the user timeout. -/
+def timedOut (s : Socket) (now : Instant) : Bool :=
+  match s.remoteLastTs, s.timeout with
+  | some last, some timeout => decide (last + timeout ≤ now)
+  | _, _ => false
+
+/-- Whether there is data, a SYN or a FIN to send now. smoltcp unwraps the
+tuple here; callers only ask with one. -/
+def seqToTransmit (s : Socket) (cx : Context) : Bool := Id.run do
+  -- A fast retransmission goes whatever the windows say.
+  if s.pendingFastRetransmit && !s.txBuffer.isEmpty then return true
+  let optionsLen := if s.timestampsEnabled then 12 else 0
+  let effectiveMss := s.effectiveMss cx optionsLen
+  let dataInFlight := s.remoteLastSeq != s.localSeqNo
+  -- Our SYN has not gone yet.
+  if (s.state == .synSent || s.state == .synReceived) && !dataInFlight then return true
+  let maxSendSeq := s.localSeqNo.add (min s.remoteWinLen s.txBuffer.len)
+  let cappedSend :=
+    if SeqNum.sge maxSendSeq s.remoteLastSeq then maxSendSeq.diff s.remoteLastSeq else 0
+  let maxSend := min cappedSend s.cwndRemaining
+  let mut canSend := maxSend != 0
+  let canSendFull := maxSend ≥ effectiveMss
+  let wantFin := match s.state with
+    | .finWait1 | .closing | .lastAck => true
+    | _ => false
+  -- Nagle: hold a small segment while data is in flight, unless closing.
+  if s.nagle && dataInFlight && !canSendFull && !wantFin then canSend := false
+  -- The FIN can go once everything before it has.
+  let canFin := wantFin && s.remoteLastSeq == s.localSeqNo.add s.txBuffer.len
+  return canSend || canFin
+
+def delayedAckExpired (s : Socket) (now : Instant) : Bool :=
+  match s.ackDelayTimer with
+  | .idle | .immediate => true
+  | .waiting t => decide (t ≤ now)
+
+/-- Whether the receive window has opened enough to be worth announcing:
+to at least twice what was last advertised. -/
+def windowToUpdate (s : Socket) : Bool :=
+  match s.state with
+  | .synSent | .synReceived | .established | .finWait1 | .finWait2 =>
+    let newWin := s.scaledWindow
+    match s.lastScaledWindow with
+    | some lastWin => newWin > 0 && newWin / 2 ≥ lastWin
+    | none => false
+  | _ => false
+
+/-- When the socket next needs `dispatch`: mirrors the start of `dispatch`. -/
+def pollAt (s : Socket) (cx : Context) : PollAt :=
+  if s.tuple.isNone then .ingress
+  -- It has just started talking and needs a time to count the timeout from.
+  else if s.remoteLastTs.isNone then .now
+  -- Aborted: an RST is due.
+  else if s.state == .closed then .now
+  else if s.seqToTransmit cx then .now
+  else if s.windowToUpdate then .now
+  else
+    let delayedAck := if !s.ackToTransmit then .ingress
+      else match s.ackDelayTimer with
+        | .idle | .immediate => .now
+        | .waiting t => .time t
+    let timeout := match s.remoteLastTs, s.timeout with
+      | some last, some timeout => .time (last + timeout)
+      | _, _ => .ingress
+    (s.timer.pollAt.min timeout).min delayedAck
+
+/-- What `afterSend` needs to know about the segment `prepare` built. -/
+structure Sent where
+  packet : Packet
+  isZeroWindowProbe : Bool
+  isKeepAlive : Bool
+
+/-- Run the timers, decide whether to send, and build the segment. -/
+def prepare (s : Socket) (cx : Context) : Socket × Option Sent := Id.run do
+  let some tuple := s.tuple | return (s, none)
+  -- Our address has gone from the interface: forget the connection without
+  -- sending anything from it.
+  if !cx.hasIpAddr tuple.localEp.addr then return (s.reset, none)
+  let now := cx.now
+  let mut s := s
+  -- The socket has just started talking: count the timeout from now.
+  if s.remoteLastTs.isNone then s := { s with remoteLastTs := some now }
+  if s.timedOut now then
+    s := { s with state := .closed }
+  else if s.timer.shouldRetransmit now then
+    match s.timer with
+    | .retransmit _ =>
+      -- Resend everything unacknowledged, from slow start.
+      s := { s with congestion := s.congestion.onRto s.flightSize,
+                    remoteLastSeq := s.localSeqNo, rtte := s.rtte.onRto }
+    | _ =>
+      -- Resend the first unacknowledged segment, entering fast recovery.
+      s := { s with congestion := s.congestion.onLoss s.flightSize,
+                    pendingFastRetransmit := true }
+    -- Clear the timer even if nothing can be sent, or `poll_at` would keep
+    -- answering now.
+    s := { s with timer := Timer.setForIdle now s.keepAlive, rtte := s.rtte.onRetransmit }
+  let send :=
+    s.seqToTransmit cx || (s.ackToTransmit && s.delayedAckExpired now) || s.windowToUpdate ||
+      s.state == .closed || s.timer.shouldKeepAlive now || s.timer.shouldZeroWindowProbe now
+  if !send then
+    -- TIME-WAIT is over.
+    if s.timer.shouldClose now then return (s.reset, none)
+    return (s, none)
+  let mut repr : TcpRepr := {
+    srcPort := tuple.localEp.port, dstPort := tuple.remoteEp.port, control := .none,
+    seqNumber := s.remoteLastSeq, ackNumber := some (s.remoteSeqNo.add s.rxBuffer.len),
+    windowLen := s.scaledWindow, windowScale := none, maxSegSize := none,
+    sackPermitted := false, sackRanges := [],
+    timestamp := if s.timestampsEnabled then some { tsval := cx.tsval, tsecr := s.lastRemoteTsval }
+      else none,
+    payload := .empty }
+  let mut isZeroWindowProbe := false
+  match s.state with
+  -- Aborted: send an RST.
+  | .closed => repr := { repr with control := .rst }
+  | .listen => return (s, none)
+  | .synSent | .synReceived =>
+    -- A SYN's window is never scaled.
+    repr := { repr with control := .syn, seqNumber := s.localSeqNo,
+                        windowLen := sat16 s.rxBuffer.window }
+    if s.state == .synSent then
+      repr := { repr with ackNumber := none, windowScale := some s.remoteWinShift,
+                          sackPermitted := true }
+    else
+      repr := { repr with sackPermitted := s.remoteHasSack,
+                          windowScale := s.remoteWinScale.map fun _ => s.remoteWinShift }
+  | .established | .finWait1 | .closing | .closeWait | .lastAck =>
+    let effectiveMss := s.effectiveMss cx (repr.headerLen - tcpHeaderLen)
+    let mut offset := 0
+    if s.pendingFastRetransmit then
+      let size := min effectiveMss s.txBuffer.len
+      repr := { repr with seqNumber := s.localSeqNo, payload := s.txBuffer.getAllocated 0 size }
+      s := { s with pendingFastRetransmit := false }
+    else
+      -- What the peer's window allows. It can have shrunk below what was
+      -- already sent, which RFCs discourage but peers do.
+      let winRightEdge := s.localSeqNo.add s.remoteWinLen
+      let mut winLimit :=
+        if SeqNum.sge winRightEdge s.remoteLastSeq then winRightEdge.diff s.remoteLastSeq else 0
+      if winLimit == 0 && s.timer.shouldZeroWindowProbe now then
+        winLimit := 1
+        isZeroWindowProbe := true
+      -- A zero-window probe ignores the congestion window: it goes exactly
+      -- when nothing else can.
+      let size := if isZeroWindowProbe then min winLimit effectiveMss
+        else min (min winLimit effectiveMss) s.cwndRemaining
+      offset := s.flightSize
+      repr := { repr with payload := s.txBuffer.getAllocated offset size }
+    -- Everything queued is going: follow it with FIN, or PSH while open.
+    if offset + repr.payload.size == s.txBuffer.len then
+      match s.state with
+      | .finWait1 | .lastAck | .closing => repr := { repr with control := .fin }
+      | .established | .closeWait =>
+        if !repr.payload.isEmpty then repr := { repr with control := .psh }
+      | _ => pure ()
+  -- Only ACKs for what arrives.
+  | .finWait2 | .timeWait => pure ()
+  -- A keep-alive is needed only if nothing else would draw an ACK. RFC 1122
+  -- has it carry one garbage byte, from before SND.NXT.
+  let isKeepAlive := s.timer.shouldKeepAlive now && repr.isEmpty
+  if isKeepAlive then
+    repr := { repr with seqNumber := repr.seqNumber.sub 1, payload := ⟨#[0]⟩ }
+  -- RFC 6691. smoltcp truncates the MSS to 16 bits.
+  if repr.control == .syn then
+    repr := { repr with maxSegSize := some (cx.ipMtu - ipv4HeaderLen - tcpHeaderLen).toUInt16 }
+  let packet := { src := tuple.localEp.addr, dst := tuple.remoteEp.addr,
+                  hopLimit := s.hopLimit.getD 64, segment := repr }
+  return (s, some { packet, isZeroWindowProbe, isKeepAlive })
+
+/-- Record that the segment `prepare` built has been sent. -/
+def afterSend (s : Socket) (cx : Context) (sent : Sent) : Socket := Id.run do
+  let now := cx.now
+  let repr := sent.packet.segment
+  let mut s := { s with timer := s.timer.rewindKeepAlive now s.keepAlive, ackDelayTimer := .idle }
+  -- Probes and keep-alives leave the rest alone: a keep-alive's sequence
+  -- number is not a real one.
+  if sent.isZeroWindowProbe then
+    return { s with timer := s.timer.rewindZeroWindowProbe now }
+  if sent.isKeepAlive then return s
+  -- `max`, so a fast retransmission does not rewind SND.NXT.
+  s := { s with remoteLastSeq := s.remoteLastSeq.max (repr.seqNumber.add repr.segmentLen),
+                remoteLastAck := repr.ackNumber, remoteLastWin := repr.windowLen }
+  if repr.segmentLen > 0 then
+    s := { s with rtte := s.rtte.onSend now (repr.seqNumber.add repr.segmentLen) }
+    -- RFC 6298 (5.1).
+    if !s.timer.isRetransmit then
+      s := { s with timer := s.timer.setForRetransmit now s.rtte.retransmissionTimeout }
+  -- After the one RST of an abort, forget the peer.
+  if s.state == .closed then s := { s with tuple := none }
+  return s
+
+/-- Ask the socket for a segment to send, assuming it is sent. -/
+def dispatch (s : Socket) (cx : Context) : Socket × Option Packet :=
+  match s.prepare cx with
+  | (s, some sent) => (s.afterSend cx sent, some sent.packet)
+  | (s, none) => (s, none)
+
+end Socket
+
+end Smollet.TCP

@@ -13,3 +13,8 @@
   its unit tests: the byte ring buffer and out-of-order assembler, the
   RFC 6298 round-trip time estimator, the socket timer, and Reno congestion
   control.
+- The TCP socket state machine, ported from smoltcp 0.14.0 as a pure
+  engine: connection setup and teardown, segment acceptance, retransmission,
+  fast retransmit, zero-window probes, keep-alives, delayed and challenge
+  ACKs, SACK, window scaling and timestamps. It reproduces smoltcp's own
+  socket tests exactly, segment for segment and field for field.
