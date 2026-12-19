@@ -206,6 +206,17 @@ def stopping : TestM Unit := do
   | .error _ => check "stop: later call fails" true
   | .ok _ => check "stop: later call fails" false
 
+/-- Buffers are limited to 1 GiB, checked before anything is allocated. -/
+def capacityLimits : TestM Unit := do
+  let addresses := [{ address := addr 10 0 0 1, prefixLen := 24 }]
+  for (name, cfg) in [("receive", { addresses, rxCapacity := (1 <<< 30) + 1 : Stack.Config }),
+      ("send", { addresses, txCapacity := (1 <<< 30) + 1 })] do
+    match ← (Stack.new Link.discard cfg).toBaseIO with
+    | .error _ => check s!"limits: a {name} buffer over 1 GiB is refused" true
+    | .ok s =>
+      s.stop
+      check s!"limits: a {name} buffer over 1 GiB is refused" false
+
 def suite : TestM Unit := do
   loopback
   pair "pair" {} {} 200_000 5_000
@@ -214,5 +225,6 @@ def suite : TestM Unit := do
   lostSyn
   waiting
   stopping
+  capacityLimits
 
 end Smollet.Tests.Stack
