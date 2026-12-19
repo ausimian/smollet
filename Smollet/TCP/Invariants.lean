@@ -102,10 +102,15 @@ whose window scale is `n` accepts data up to `2ⁿ` times further than its
 buffer has room for, and smoltcp 0.14.0 either panics or delivers bytes it
 never received (smoltcp-rs/smoltcp#1227). smollet records the edge as the
 peer reads it (`Socket.advertisedEdge`, ADR 0010) and keeps this;
-`Tests/Invariants.lean` pins the case. -/
+`Tests/Invariants.lean` pins the case.
+
+In SYN-SENT nothing has been acknowledged yet, and the window last advertised
+is the one our SYN carried, `remoteLastWin`: the peer's SYN|ACK makes it the
+window's edge, so it must fit too. -/
 def advertisedFitsBuffer (s : Socket) : Bool :=
-  let (start, edge) := s.receiveWindow
-  !SeqNum.slt start edge || edge.diff start ≤ s.rxBuffer.window
+  (s.state != .synSent || s.remoteLastWin.toNat ≤ s.rxBuffer.window) &&
+    let (start, edge) := s.receiveWindow
+    (!SeqNum.slt start edge || edge.diff start ≤ s.rxBuffer.window)
 
 /-! ## Connection state -/
 
