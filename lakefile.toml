@@ -18,3 +18,7 @@ root = "Tests.Main"
 
 [[lean_lib]]
 name = "Checks"
+
+[[lean_exe]]
+name = "bench"
+root = "Bench"

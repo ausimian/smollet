@@ -11,15 +11,23 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      # Builds the library, the tests and the axioms check (Checks), failing on
-      # any warning, then runs `lake test`. The Checks library fails to build if
-      # any Smollet declaration uses an axiom other than propext, Quot.sound and
-      # Classical.choice (ADR 0003). leanchecker then re-checks the library's
-      # proofs with an independent kernel replay.
+      # Builds the library, the tests, the axioms check (Checks) and the
+      # benchmark, failing on any warning, then runs `lake test`. The Checks
+      # library fails to build if any Smollet declaration uses an axiom other
+      # than propext, Quot.sound and Classical.choice (ADR 0003). leanchecker
+      # then re-checks the library's proofs with an independent kernel replay.
       - uses: leanprover/lean-action@v1
         with:
           auto-config: false
           build: true
-          build-args: "Smollet Tests Checks --wfail"
+          build-args: "Smollet Tests Checks bench --wfail"
           test: true
           leanchecker: true
+      # The throughput benchmark (ADR 0005) reports in the job summary and never
+      # fails the build: a failure or a hang shows as a failed step only.
+      - name: Benchmark
+        continue-on-error: true
+        timeout-minutes: 10
+        run: |
+          set -o pipefail
+          lake exe bench | tee -a "$GITHUB_STEP_SUMMARY"
