@@ -17,14 +17,15 @@ smoltcp's 195 socket tests that are recorded as vectors, and its step
 invariants are checked around every replayed step. The interface, the
 stack, the socket API and the throughput benchmark are written (milestone
 M2). All ten step invariants are proved for every engine step (milestone
-M3). TCP over IPv6 is next (ADR 0012), then refinement against RFC 9293
-(milestone M4).
+M3). TCP over IPv6 is under way (ADR 0012): the TCP core now takes
+addresses of either family, while the interface and the socket API carry
+IPv4 only. Refinement against RFC 9293 (milestone M4) follows.
 
 ## What is proved so far
 
 | Theorem | Statement |
 |---|---|
-| `Smollet.Wire.TcpRepr.parse_emit` | Parsing an emitted TCP segment (checksum verified) recovers it, for any well-formed segment |
+| `Smollet.Wire.TcpRepr.parse_emit` | Parsing an emitted TCP segment (checksum verified) recovers it, for any well-formed segment between IPv4 or IPv6 addresses |
 | `Smollet.Wire.Ipv4Repr.parse_emit` | Parsing an emitted IPv4 packet recovers its header and payload |
 | `Smollet.Wire.Icmpv4Repr.parse_emit` | Parsing an emitted ICMPv4 message recovers it: any echo, and any error message quoting a complete packet |
 | `Smollet.Checksum.verify_fill`, `verify_fill_pseudo` | Filling a zeroed checksum field makes verification pass, with or without a pseudo-header |
