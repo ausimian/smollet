@@ -157,11 +157,23 @@ def synWindowOverreach : TestM Unit := do
   checkEq "overreach: the four bytes sent as `X` are delivered stale"
     (got.size, (got.extract 200000 200004).toList) (200004, [65, 65, 65, 65])
 
+/-- smoltcp's window scale for a receive buffer of exactly 2³⁰ bytes, the
+largest `Socket::new` accepts, is 15, past RFC 7323's 14, so
+`windowScalesInRange` is proved only for smaller buffers. The scale is
+computed here rather than from a socket, which would allocate 1 GiB.
+Issue #27. -/
+def windowScaleAt2To30 : TestM Unit := do
+  checkEq "window scale: 2³⁰ - 1 bytes need scale 14" (Socket.winShiftFor ((1 <<< 30) - 1)) 14
+  checkEq "window scale: 2³⁰ bytes get scale 15" (Socket.winShiftFor (1 <<< 30)) 15
+  let s := { Socket.new 64 64 with remoteWinShift := Socket.winShiftFor (1 <<< 30) }
+  checkEq "window scale: scale 15 breaks the invariant" s.broken ["window scales in range"]
+
 def suite : TestM Unit := do
   check "a new socket satisfies the invariants" (Socket.new 64 64).broken.isEmpty
     s!"breaks {(Socket.new 64 64).broken}"
   eachInvariantBites
   synWindowOverreach
+  windowScaleAt2To30
   let mut t : Tally := {}
   for entry in (← loadIndex).filter (·.vector) do
     let v ← loadVector entry.test

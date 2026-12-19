@@ -10,13 +10,13 @@ for OS sockets can run over a smollet stack. The application supplies the
 link, which carries raw IP packets: a TUN device, a tunnel, or an in-memory
 pair for tests and simulations.
 
-**Status: early (milestone M2).** The IPv4 and TCP wire formats, the Internet
+**Status: early (milestone M3).** The IPv4 and TCP wire formats, the Internet
 checksum and TCP sequence-number arithmetic are implemented and proved. The
 pure TCP engine, ported from smoltcp 0.14.0, replays the 191 of smoltcp's
 195 socket tests that are recorded as vectors, and its step invariants are
-checked around every replayed step (proofs are milestone 3). Milestone M2
-is under way: the interface, the stack, the socket API and the throughput
-benchmark are written.
+checked around every replayed step. The interface, the stack, the socket
+API and the throughput benchmark are written (milestone M2). Milestone M3,
+proving the step invariants, is under way: three of them are proved.
 
 ## What is proved so far
 
@@ -28,6 +28,11 @@ benchmark are written.
 | `Smollet.Checksum.verify_fill`, `verify_fill_pseudo` | Filling a zeroed checksum field makes verification pass, with or without a pseudo-header |
 | `Smollet.Checksum.sumFrom_eq` | The executable checksum loop computes the specified sum |
 | `Smollet.SeqNum.slt_iff_dist`, `slt_trans`, `sle_trans` | Wrapping sequence-number comparison, characterised by forward distance, and transitivity within 2³¹ |
+| `Smollet.TCP.Socket.Step.buffersWellFormed` | Every engine step keeps both ring buffers well formed: what is queued fits the storage, and the read position is in it |
+| `Smollet.TCP.Socket.Step.rxBuffer_capacity` | No engine step changes the receive buffer's capacity |
+| `Smollet.TCP.Socket.Step.windowScalesInRange` | Every engine step keeps both window scales within RFC 7323's 14, for a receive buffer under 2³⁰ bytes |
+| `Smollet.TCP.Socket.Step.remoteMssInRange` | Every engine step keeps the peer's MSS at least 48 |
+| `Smollet.Wire.TcpRepr.received_of_parse` | Every segment `parse` returns has a window scale within 14 |
 
 Every declaration depends only on Lean's standard axioms (`propext`,
 `Quot.sound`, `Classical.choice`): no `sorry`, `native_decide` or

@@ -14,18 +14,20 @@ every engine step of every replayed test vector (`Tests/Invariants.lean`):
 851 steps start from a state satisfying all of them, and must end in one.
 The other 146 start from a state a test wrote directly that breaks one (a
 peer MSS below 48, CLOSE-WAIT without the peer's FIN), and must keep the
-rest. Each invariant also flags a socket built to break it. None is proved
-yet.
+rest. Each invariant also flags a socket built to break it.
+
+Three are proved, for every step `Smollet.TCP.Socket.Step` lists, and are no
+longer debt: `buffersWellFormed` (`Step.buffersWellFormed`, closing #7),
+`windowScalesInRange` (`Step.windowScalesInRange`, #12, for a receive buffer
+under 2³⁰ bytes: see below) and `remoteMssInRange`
+(`Step.remoteMssInRange`, #13). The rest are not proved yet.
 
 | Invariant | What it rules out | Issue |
 |---|---|---|
-| `buffersWellFormed` | A ring buffer longer than its storage, or reading outside it | [#7](https://github.com/ausimian/smollet/issues/7) |
 | `assemblerWellFormed` | More contigs than the assembler holds, empty ones, or ones not after a hole | [#8](https://github.com/ausimian/smollet/issues/8) |
 | `assemblerFitsWindow` | Out-of-order data beyond the receive buffer's free space (smoltcp asserts `len_written == payload_len`). **smoltcp breaks it**: see below | [#9](https://github.com/ausimian/smollet/issues/9) |
 | `sendSequence` | With a peer, SND.NXT behind SND.UNA, or more in flight than queued data, SYN and FIN (`flight_size` subtracts unguarded) | [#10](https://github.com/ausimian/smollet/issues/10) |
 | `receiveSequence` | An ACK beyond RCV.NXT, or RCV.NXT past the advertised edge but for the peer's FIN (`last_scaled_window` subtracts unguarded) | [#11](https://github.com/ausimian/smollet/issues/11) |
-| `windowScalesInRange` | A window scale above RFC 7323's 14 | [#12](https://github.com/ausimian/smollet/issues/12) |
-| `remoteMssInRange` | A peer MSS below 48, too small to carry data after options | [#13](https://github.com/ausimian/smollet/issues/13) |
 | `tupleMatchesState` | A listening socket with a peer, or a connection without one | [#14](https://github.com/ausimian/smollet/issues/14) |
 | `finMatchesState` | A state after the peer's FIN without it, or one before with it | [#15](https://github.com/ausimian/smollet/issues/15) |
 | `sendsQueuedData` | A data segment that is not the queued bytes at its sequence number, or that is outside the peer's window (but for zero-window probes and fast retransmissions) | [#16](https://github.com/ausimian/smollet/issues/16) |
@@ -49,6 +51,16 @@ delivers the stale bytes too. This is reported upstream as
 the engine while it keeps smoltcp's behaviour. `advertisedFitsBuffer` is
 therefore not in `invariants`, and `Tests/Invariants.lean` pins the case.
 Fixing it means departing from smoltcp, which needs an ADR: [#6](https://github.com/ausimian/smollet/issues/6).
+
+**smoltcp's window scale of 15.** Our window scale is the one the receive
+buffer's capacity needs, and smoltcp's `Socket::new` panics only above 2³⁰
+bytes. A buffer of exactly 2³⁰ bytes gets scale 15, past RFC 7323's 14, and
+smoltcp sends it in its SYN; `Smollet.Stack` accepts that capacity too.
+`Step.windowScalesInRange` therefore assumes a buffer under 2³⁰ bytes, and
+`Tests/Invariants.lean` pins the case. No step changes the capacity
+(`Step.rxBuffer_capacity`), so the assumption is about how the socket was
+made. Not reported upstream; still on smoltcp's `main` as of 2026-12-19:
+[#27](https://github.com/ausimian/smollet/issues/27).
 
 **Left out on purpose.** ADR 0003's example `SND.NXT ≤ SND.UNA + SND.WND` is
 not an invariant of smoltcp: the peer may shrink its window below what has

@@ -94,7 +94,20 @@ the old one.
   README's table.
 - Record claims that are not yet proved (runtime-checked invariants, proofs
   in progress) in `PROOF_DEBT.md`, each with its issue.
+- Take apart `Id.run do` and `Except` code (`prepare`, `afterSend`,
+  `takeAck`, `process`) with Std's `vcgen`
+  (`set_option experimental.vcgen true`): apply `Id.of_run_eq_wp`,
+  `Except.of_eq_wp` or `Socket.process_of_wp`, then `vcgen [defs]`. Close
+  the goals with `simp +zetaDelta only [...]`, using the lemmas in
+  `Smollet.TCP.Frame` for the phases left whole; `simp_all` times out on
+  goals this large.
 - Gotchas:
+  - `vcgen` cannot take apart a triple from a function it does not
+    unfold, whether by `let (a, b, c) := e`, `←` or `match` ("unexpected
+    kernel projection"). Pairs are fine, and so are triples from functions
+    passed to `vcgen`; otherwise return a structure.
+  - Inside `theorem Step.foo` the `Step` namespace is open, so `reset`,
+    `close` and `listen` name its constructors: write `Socket.reset`.
   - `omega` ignores let-bound variables: run `clear_value` first.
   - Unfold a well-founded definition with `rw [f.eq_def]`.
   - State parser lemmas over cons-normal lists (`a :: b :: rest`), which is

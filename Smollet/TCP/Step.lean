@@ -1,0 +1,145 @@
+import Smollet.TCP.Dispatch
+import Std.WP
+
+/-!
+# Engine steps
+
+The step invariants (`Smollet.TCP.Invariants`) are properties every engine
+step preserves. `Socket.Step s s'` says what a step is: `s'` is what one of
+these makes of `s`:
+
+- `process`, given a segment the socket `accepts` that `TcpRepr.parse`
+  could have returned (`TcpRepr.received`);
+- `prepare` alone, which is what the interface keeps when it has no room to
+  send the segment, and `dispatch`, which is `prepare` then `afterSend`;
+- each call of the socket API that changes the socket.
+
+- `bind`, which `Smollet.Async.TCP.Server.bind` does to a listener's
+  template before it listens.
+
+By inspection, those and `Socket.new` are the only ways `Smollet.Interface`
+and `Smollet.Async.TCP` make or change a socket. The replayed test vectors
+also call `reset`, which smoltcp keeps private, and so it is a step too;
+their `set` steps, which write fields directly, are not.
+
+The proofs that each invariant is preserved use Std's `vcgen` to take apart
+the `do` blocks of `prepare`, `afterSend` and `process`. It is
+experimental, hence `experimental.vcgen`.
+-/
+
+set_option experimental.vcgen true
+
+open Std.WP
+
+/-! ## What a segment brings -/
+
+namespace Smollet.Wire.TcpRepr
+
+/-- What every segment `parse` returns satisfies, as far as the step
+invariants need: a window scale within RFC 7323's 14, to which `parse`
+clamps it (`received_of_parse`). -/
+def received (r : TcpRepr) : Bool := r.windowScale.all (· ≤ 14)
+
+theorem step_windowScale {acc acc' : OptionSummary} {o : TcpOption}
+    (hacc : acc.windowScale.all (· ≤ 14)) (h : acc.step o = some acc') :
+    acc'.windowScale.all (· ≤ 14) := by
+  cases o <;> simp only [OptionSummary.step, Option.some.injEq, reduceCtorEq] at h <;> subst h <;>
+    first
+    | exact hacc
+    | (simp only [Option.all_some, decide_eq_true_eq]
+       split <;> simp_all [UInt8.le_iff_toNat_le, UInt8.lt_iff_toNat_lt] <;> omega)
+
+theorem parseOptions_windowScale (l : List UInt8) (acc r : OptionSummary)
+    (hacc : acc.windowScale.all (· ≤ 14)) (h : parseOptions l acc = .ok r) :
+    r.windowScale.all (· ≤ 14) := by
+  fun_induction parseOptions l acc
+  · cases h; exact hacc
+  · cases h
+  · cases h; exact hacc
+  · rename_i hs ih; exact ih (step_windowScale hacc hs) h
+
+theorem parseOptions_spec (l : List UInt8) (acc : OptionSummary)
+    (hacc : acc.windowScale.all (· ≤ 14)) :
+    ⦃ True ⦄ parseOptions l acc
+      ⦃ fun r => r.windowScale.all (· ≤ 14) = true; fun _ => True ⦄ := by
+  constructor
+  intro _
+  rw [Except.wp_apply_eq]
+  cases h : parseOptions l acc with
+  | error e => trivial
+  | ok r => exact parseOptions_windowScale l acc r hacc h
+
+/-- Every segment `parse` returns is `received`. -/
+theorem received_of_parse {src dst b} {r : TcpRepr} (h : parse src dst b = .ok r) :
+    r.received := by
+  apply Except.of_eq_wp h (fun x => ∀ r, x = .ok r → r.windowScale.all (· ≤ 14)) _ r rfl
+  have hacc : ({} : OptionSummary).windowScale.all (· ≤ 14) = true := rfl
+  vcgen [parse, parseOptions_spec _ _ hacc]
+  all_goals (try simp_all)
+  all_goals (rename_i ha heq; subst heq; exact ha)
+
+end Smollet.Wire.TcpRepr
+
+namespace Smollet.TCP
+
+open Smollet.Wire
+open Std.Net (IPv4Addr)
+
+namespace Socket
+
+/-! ## Steps -/
+
+/-- `s'` is what one engine step makes of `s`. -/
+inductive Step : Socket → Socket → Prop where
+  | process {s : Socket} {cx : Context} {src dst : IPv4Addr} {repr : TcpRepr} :
+      s.accepts src dst repr → repr.received → Step s (s.process cx src dst repr).1
+  | prepare {s : Socket} {cx : Context} : Step s (s.prepare cx).1
+  | dispatch {s : Socket} {cx : Context} : Step s (s.dispatch cx).1
+  | listen {s s' : Socket} {ep : ListenEndpoint} : s.listen ep = .ok s' → Step s s'
+  | connect {s s' : Socket} {cx : Context} {remote : Endpoint} {localEp : ListenEndpoint} :
+      s.connect cx remote localEp = .ok s' → Step s s'
+  /-- smoltcp's `reset` is private, but its tests call it, and so do the
+  replayed vectors. -/
+  | reset {s : Socket} : Step s s.reset
+  | close {s : Socket} : Step s s.close
+  | abort {s : Socket} : Step s s.abort
+  | sendSlice {s s' : Socket} {data : ByteArray} {n : Nat} :
+      s.sendSlice data = .ok (s', n) → Step s s'
+  | recv {α : Type} {s s' : Socket} {f : ByteArray → Nat × α} {a : α} :
+      s.recv f = .ok (s', a) → Step s s'
+  | recvSlice {s s' : Socket} {n : Nat} {data : ByteArray} :
+      s.recvSlice n = .ok (s', data) → Step s s'
+  | setTimeout {s : Socket} {d : Option Duration} : Step s (s.setTimeout d)
+  | setAckDelay {s : Socket} {d : Option Duration} : Step s (s.setAckDelay d)
+  | setNagleEnabled {s : Socket} {enabled : Bool} : Step s (s.setNagleEnabled enabled)
+  | setKeepAlive {s : Socket} {interval : Option Duration} : Step s (s.setKeepAlive interval)
+  | setHopLimit {s : Socket} {hopLimit : Option UInt8} : Step s (s.setHopLimit hopLimit)
+  | setCongestionControl {s : Socket} {c : CongestionControl} :
+      Step s (s.setCongestionControl c)
+  | setTimestamps {s : Socket} {enabled : Bool} : Step s (s.setTimestamps enabled)
+  /-- Set the endpoint a socket that is not listening will listen on, as
+  `Smollet.Async.TCP.Server.bind` does to a listener's template. smoltcp has
+  no such call: its `listen` takes the endpoint. -/
+  | bind {s : Socket} {ep : ListenEndpoint} :
+      s.state ≠ .listen → Step s { s with listenEndpoint := ep }
+
+/-- `P` holds of every socket a step makes from one where it holds. -/
+def Preserves (P : Socket → Prop) : Prop := ∀ {s s' : Socket}, Step s s' → P s → P s'
+
+/-! ## Taking `process` apart -/
+
+/-- `process` ends with the outcome its phases return or throw, so a
+property of every such outcome is one of `process`'s. -/
+theorem process_of_wp {s : Socket} {cx : Context} {src dst : IPv4Addr} {repr : TcpRepr}
+    (P : Outcome → Prop) (hwp : wp (s.processPhases cx src dst repr) P P) :
+    P (s.process cx src dst repr) := by
+  have := Except.of_eq_wp (rfl : s.processPhases cx src dst repr = _)
+    (fun r => P (match r with | .ok o | .error o => o)) hwp
+  unfold process
+  revert this
+  generalize s.processPhases cx src dst repr = r
+  cases r <;> exact id
+
+end Socket
+
+end Smollet.TCP

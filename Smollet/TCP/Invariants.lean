@@ -7,7 +7,9 @@ Properties every engine step preserves (ADR 0003): if a socket satisfies
 them, so does the socket `process`, `dispatch` or any user call returns.
 They are executable predicates. Milestone 1 checks them before and after
 every step of every replayed test vector (`Tests/Invariants.lean`), and
-milestone 3 proves them; until then each is listed in `PROOF_DEBT.md`.
+milestone 3 proves them, for every step `Socket.Step` lists; until then
+each is listed in `PROOF_DEBT.md`. The proofs so far are in
+`Smollet.TCP.Invariants.Buffers`, `.WindowScale` and `.RemoteMss`.
 
 The engine never calls them: they cost a running stack nothing.
 
@@ -27,14 +29,9 @@ namespace Socket
 
 /-! ## Buffers -/
 
-/-- A ring buffer's length fits its storage and its read position is in
-range. -/
-def ringWellFormed (b : RingBuffer) : Bool :=
-  b.length ≤ b.capacity && (if b.capacity = 0 then b.readAt == 0 else b.readAt < b.capacity)
-
-/-- Both buffers are well formed. -/
+/-- Both buffers are well formed (`RingBuffer.wellFormed`). -/
 def buffersWellFormed (s : Socket) : Bool :=
-  ringWellFormed s.rxBuffer && ringWellFormed s.txBuffer
+  s.rxBuffer.wellFormed && s.txBuffer.wellFormed
 
 /-- The contigs are as the socket leaves them: no more than the assembler's
 capacity, none empty, and each after a hole. The first has one too: data at
@@ -120,7 +117,9 @@ def advertisedFitsBuffer (s : Socket) : Bool :=
 
 /-! ## Connection state -/
 
-/-- RFC 7323 caps window scaling at 14. -/
+/-- RFC 7323 caps window scaling at 14. smoltcp breaks this for a receive
+buffer of exactly 2³⁰ bytes, whose scale is 15
+(`Smollet.TCP.Socket.Step.windowScalesInRange`). -/
 def windowScalesInRange (s : Socket) : Bool :=
   s.remoteWinShift ≤ 14 && s.remoteWinScale.all (· ≤ 14)
 
