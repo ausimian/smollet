@@ -40,7 +40,9 @@
   and the SYN and FIN the state allows (for transmit buffers of at most
   2³⁰ bytes, while both buffers are well formed), and the window last
   advertised, and the out-of-order data held, fit the receive buffer's
-  free space. A receive buffer of exactly 2³⁰ bytes gets window scale 15,
+  free space (with window scales within 14, the peer's FIN received in
+  exactly the states after it, and RCV.NXT between the last ACK sent and
+  the edge). A receive buffer of exactly 2³⁰ bytes gets window scale 15,
   as in smoltcp.
 - A proof that every data segment the engine sends is the queued data at
   its sequence number, inside the peer's window but for zero-window probes
