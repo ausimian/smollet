@@ -10,9 +10,10 @@ numbers, with round-trip and checksum proofs. M1 is in progress: `oracle/`
 records smoltcp 0.14.0's 195 `tcp.rs` socket tests as JSON vectors (191 of
 them; see `oracle/README.md`), and `lake test` replays them. The engine's
 building blocks are ported (`Smollet.Storage`, `Smollet.Time` and
-`Smollet.TCP`'s RTT estimator, timer and congestion control). Next is the
-socket state machine that passes the vectors. Update this section when a
-milestone merges.
+`Smollet.TCP`'s RTT estimator, timer and congestion control), and so is the
+socket state machine (`Smollet.TCP.Socket`, `Process` and `Dispatch`), which
+replays all 242 recorded sockets exactly. Next are M1's step invariants,
+checked at runtime. Update this section when a milestone merges.
 
 ## Design
 
