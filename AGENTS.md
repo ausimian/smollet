@@ -42,8 +42,7 @@ M3 (the step invariants proved) has merged, in five slices, each its own
 PR: all ten invariants are proved for every step. `Smollet.TCP.Socket.Step`
 lists what a step is; each invariant's proof is in
 `Smollet/TCP/Invariants/`, and `PROOF_DEBT.md` lists what the proofs
-assume. TCP over IPv6 (ADR 0012, #42) is next, then M4 (refinement
-against RFC 9293, ADR 0005).
+assume.
 
 1. Merged: `buffersWellFormed`, `windowScalesInRange` (for receive buffers
    under 2³⁰ bytes, #27) and `remoteMssInRange`, with `Socket.Step`, the
@@ -69,6 +68,24 @@ against RFC 9293, ADR 0005).
    without which `assemblerFitsWindow` was false of it, and
    `advertisedFitsBuffer` now also asks that our SYN's window fit the
    buffer in SYN-SENT.
+
+TCP over IPv6 (ADR 0012, #42) is under way, in six slices, each its own
+PR. M4 (refinement against RFC 9293, ADR 0005) follows it.
+
+1. Merged: ADR 0012.
+2. Merged: a family-neutral core, with no change in behaviour. The core
+   takes `Std.Net.IPAddr` where it took `IPv4Addr`: `Endpoint`,
+   `ListenEndpoint`, `Cidr` (whose prefix fits its family), `Context`,
+   `Packet`, every phase of `process`, `Dispatch` and `Wire.TCP`. The
+   address helpers are in `Smollet.Addr`. The engine looks at the family
+   only for the IP header's length in the MSS, the checksum's
+   pseudo-header (both families) and the bytes `isnFor` hashes. `accepts`
+   and `connect` refuse a pair of addresses of two families. The interface
+   still carries IPv4 only: `Stack.new` refuses an IPv6 address, and
+   `IpPacket.ofTcp` drops a segment between IPv6 addresses.
+
+Next: the IPv6 wire format, the IPv6 vectors, the interface's IPv6 layer,
+and the socket API and stack.
 
 Update this section when a slice or milestone merges.
 
@@ -111,6 +128,11 @@ the old one.
   there is one (#35). Where smoltcp panics (`assert!`), the engine
   stays total, by clamping for example, and says so. Fixing the bug departs
   from smoltcp and needs an ADR.
+- The TCP core is neutral to the address family (ADR 0012): it takes
+  `IPAddr`, and looks at the family only where smoltcp does, for the IP
+  header's length, the pseudo-header and the bytes `isnFor` hashes. Keep
+  family-specific code in `Smollet.Addr`, the wire formats and the
+  interface.
 - Map Rust's sequence-number operators one to one: `<` to `slt`, `<=` to
   `sle`, `>` to `sgt`, `>=` to `sge`. At exactly 2³¹ apart `sgt a b` and
   `slt b a` disagree, so each operator needs its own function.

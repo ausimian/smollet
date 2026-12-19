@@ -7,7 +7,8 @@
   emitted message recovers it.
 - TCP segment parsing and emission, including the MSS, window scale,
   SACK-permitted, SACK and timestamp options, with a proof that parsing an
-  emitted well-formed segment recovers it.
+  emitted well-formed segment recovers it. The checksum's pseudo-header is
+  IPv4's or IPv6's, as the addresses' family gives it.
 - The Internet checksum, with proofs that the executable loop computes the
   specified sum and that a filled checksum verifies.
 - TCP sequence numbers with wrapping comparison, and lemmas for reasoning
@@ -48,6 +49,11 @@
   its sequence number, inside the peer's window but for zero-window probes
   and fast retransmissions (for transmit buffers of at most 2³⁰ bytes,
   while both buffers are well formed).
+- The TCP engine takes `Std.Net.IPAddr` addresses of either family, as
+  smoltcp's takes `IpAddress`: a connection's endpoints, a listener's
+  endpoint, and the interface's addresses (`Cidr`, whose prefix length must
+  fit its family). The MSS, the checksum and the initial sequence number
+  follow the family, and a connection's two endpoints must share one.
 - The interface, ported from smoltcp 0.14.0 for IPv4 and TCP over an IP
   link: arriving packets are checked and demultiplexed to their
   connections, answered with an RST when no socket takes them, and echo
@@ -74,7 +80,9 @@
   address in use, a closed socket, and so on.
 - `Stack.Config` sets the buffer sizes of the socket API's connections, each
   at most 1 GiB, and an optional user timeout, after which a connection
-  whose peer is silent fails with a timeout.
+  whose peer is silent fails with a timeout. Its addresses are IPv4 for
+  now: `Stack.new` refuses an IPv6 address, and the socket API raises
+  `EAFNOSUPPORT` for an IPv6 socket address.
 - A throughput benchmark, `lake exe bench`, that moves data between two
   stacks over the in-memory link pair with buffers from 64 KiB to 4 MiB.
 - An example, `examples/tun`, that runs a stack on a macOS utun or Linux
