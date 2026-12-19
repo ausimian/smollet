@@ -71,8 +71,24 @@ theorem parseOptions_spec (l : List UInt8) (acc : OptionSummary)
   | error e => trivial
   | ok r => exact parseOptions_windowScale l acc r hacc h
 
+/-- The payload `Ipv4Repr.parse` returns, which `Interface.processIpv4`
+hands to `parse`, is at most 65,535 bytes: it ends at the header's 16-bit
+total length. -/
+theorem _root_.Smollet.Wire.Ipv4Repr.parse_payload_size {b : ByteArray} {ip : Ipv4Repr}
+    {payload : ByteArray} (h : Ipv4Repr.parse b = .ok (ip, payload)) :
+    payload.size ≤ 0xFFFF := by
+  have := (rd16 b 2).toNat_lt
+  apply Except.of_eq_wp h (fun x => ∀ r, x = .ok r → r.2.size ≤ 0xFFFF) _ (ip, payload) rfl
+  vcgen [Ipv4Repr.parse]
+  all_goals (try simp_all)
+  all_goals
+    rename_i heq
+    obtain ⟨-, rfl⟩ := heq
+    simp +zetaDelta only [ByteArray.size_extract]
+    omega
+
 /-- Every segment `parse` returns from an IPv4 packet's payload is
-`received`. -/
+`received` (`Ipv4Repr.parse_payload_size`). -/
 theorem received_of_parse {src dst b} {r : TcpRepr} (hb : b.size ≤ 0xFFFF)
     (h : parse src dst b = .ok r) : r.received := by
   have hacc : ({} : OptionSummary).windowScale.all (· ≤ 14) = true := rfl

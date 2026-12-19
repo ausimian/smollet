@@ -34,7 +34,8 @@
   MSS stays at least 48, a listening socket has an endpoint and no peer
   while a connection has a peer, the peer's FIN is received in exactly
   the states after it, and RCV.NXT stays between the last ACK sent and the
-  right edge of the window last advertised. A receive buffer of exactly 2³⁰ bytes gets window
+  right edge of the window last advertised (with window scales within 14,
+  and the peer's FIN received in exactly the states after it). A receive buffer of exactly 2³⁰ bytes gets window
   scale 15, as in smoltcp.
 - The interface, ported from smoltcp 0.14.0 for IPv4 and TCP over an IP
   link: arriving packets are checked and demultiplexed to their
