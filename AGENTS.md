@@ -13,8 +13,24 @@ engine (`Smollet.Storage`, `Smollet.Time`, and `Smollet.TCP`'s `Socket`,
 `Process` and `Dispatch` with their building blocks), which reproduces all
 242 recorded sockets exactly. The step invariants
 (`Smollet.TCP.Invariants`) are checked around every replayed step and listed
-in `PROOF_DEBT.md`. Next is M2: the shell, socket API, links and benchmark.
-Update this section when a milestone merges.
+in `PROOF_DEBT.md`.
+
+M2 (the shell, socket API, links and benchmark: v0.1.0) is in progress, in
+four slices, each its own PR:
+
+1. Merged: the pure interface. `Smollet.Wire.ICMPv4` with its round-trip
+   proof, and `Smollet.Interface`, smoltcp's interface for `medium-ip`,
+   `proto-ipv4`, `socket-tcp` and `auto-icmp-echo-reply`, with ADR 0004's
+   listeners and backlog, RFC 6528 initial sequence numbers
+   (`Smollet.TCP.Isn`) and ephemeral ports.
+2. Next: links (loopback and a lossy in-memory pair) and the shell (`Stack`
+   with its mutex, promises and timer task). It needs `ingress` and
+   `egress` to report which sockets and listeners changed, and a decision
+   on whether a link can report capacity before sending.
+3. The socket API of ADR 0004, raising the errors of ADR 0007.
+4. The throughput benchmark in CI, reporting without failing the build.
+
+Update this section when a slice or milestone merges.
 
 ## Design
 
@@ -71,6 +87,15 @@ the old one.
   - Unfold a well-founded definition with `rw [f.eq_def]`.
   - State parser lemmas over cons-normal lists (`a :: b :: rest`), which is
     the form `simp` leaves `[a, b] ++ rest` in.
+
+## Performance
+
+- Stream buffers are `ByteArray`s updated in place, which needs them to be
+  uniquely referenced. Take a socket out of the interface before changing
+  it (`Interface.withSlot`), never read it with `socket?` and write it back.
+  A copy shows as time per byte growing with buffer capacity.
+- The shell's `IO` code (`Std.Mutex`, `IO.Promise`, `partial` loops) passes
+  the axioms check, so it lives in `Smollet` with the engine.
 
 ## Before committing
 
