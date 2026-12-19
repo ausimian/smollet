@@ -1,0 +1,20 @@
+name = "smollet"
+version = "0.1.0"
+defaultTargets = ["Smollet"]
+testDriver = "tests"
+
+[leanOptions]
+autoImplicit = false
+
+[[lean_lib]]
+name = "Smollet"
+
+[[lean_lib]]
+name = "Tests"
+
+[[lean_exe]]
+name = "tests"
+root = "Tests.Main"
+
+[[lean_lib]]
+name = "Checks"

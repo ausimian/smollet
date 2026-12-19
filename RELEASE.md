@@ -1,0 +1,11 @@
+### Added
+
+- IPv4 packet parsing and emission, mirroring smoltcp 0.14.0, with a proof
+  that parsing an emitted packet recovers it.
+- TCP segment parsing and emission, including the MSS, window scale,
+  SACK-permitted, SACK and timestamp options, with a proof that parsing an
+  emitted well-formed segment recovers it.
+- The Internet checksum, with proofs that the executable loop computes the
+  specified sum and that a filled checksum verifies.
+- TCP sequence numbers with wrapping comparison, and lemmas for reasoning
+  about them within 2³¹.

@@ -1,0 +1,55 @@
+import Smollet
+import Lean.Elab.Command
+import Lean.Util.CollectAxioms
+
+/-!
+# Axioms check
+
+Fails the build if any declaration in the `Smollet` library depends on an
+axiom other than `propext`, `Quot.sound` and `Classical.choice`. That rules
+out `sorry` (`sorryAx`), `native_decide` and `bv_decide` (`Lean.ofReduceBool`
+and per-proof native axioms) and any `axiom` declared in the project.
+
+Every declaration is checked, not only the headline theorems, so nothing can
+slip in through a helper lemma. The headline theorems are also listed by name,
+so that renaming or deleting one breaks this check rather than going unnoticed.
+-/
+
+open Lean Elab Command
+
+private def standardAxioms : List Name := [``propext, ``Quot.sound, ``Classical.choice]
+
+/-- Check every declaration from a `Smollet.*` module, and that each named
+headline theorem exists. -/
+elab "#check_smollet_axioms " headlines:ident* : command => do
+  let env ← getEnv
+  let mut checked : Nat := 0
+  let mut failures : Array MessageData := #[]
+  for (name, _) in env.constants.toList do
+    let some modIdx := env.getModuleIdxFor? name | continue
+    let modName := env.header.moduleNames[modIdx.toNat]!
+    unless (`Smollet).isPrefixOf modName do continue
+    let axioms ← liftCoreM <| collectAxioms name
+    checked := checked + 1
+    let bad := axioms.filter (· ∉ standardAxioms)
+    unless bad.isEmpty do
+      failures := failures.push m!"{name} depends on {bad.toList}"
+  for h in headlines do
+    let n ← liftCoreM <| realizeGlobalConstNoOverloadWithInfo h
+    let axioms ← liftCoreM <| collectAxioms n
+    logInfo m!"{n}: {axioms.toList}"
+  unless failures.isEmpty do
+    throwError m!"non-standard axioms:{indentD (MessageData.joinSep failures.toList "\n")}"
+  logInfo m!"checked {checked} declarations: only standard axioms"
+
+#check_smollet_axioms
+  Smollet.Checksum.verify_fill
+  Smollet.Checksum.verify_fill_pseudo
+  Smollet.Checksum.sumFrom_eq
+  Smollet.SeqNum.slt_iff_dist
+  Smollet.SeqNum.slt_trans
+  Smollet.SeqNum.sle_trans
+  Smollet.SeqNum.sgt_iff
+  Smollet.SeqNum.sge_iff
+  Smollet.Wire.Ipv4Repr.parse_emit
+  Smollet.Wire.TcpRepr.parse_emit
