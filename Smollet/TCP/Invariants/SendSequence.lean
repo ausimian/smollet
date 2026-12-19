@@ -1,0 +1,719 @@
+import Smollet.TCP.Invariants.Buffers
+import Smollet.TCP.Invariants.ReceiveSequence
+
+/-!
+# Send sequence numbers stay consistent
+
+Every step keeps SND.NXT no further from SND.UNA than the queued data, our
+SYN and our FIN (`sendSequence`), for a transmit buffer of at most 2³⁰
+bytes, which `Smollet.Stack` enforces.
+
+Measured from SND.UNA, the invariant is one inequality (`SendBound`). An
+acceptable ACK lies between SND.UNA and the end of what may have been sent
+(`checkAck`), so taking it frees no more than was queued (`takeAck`), and
+what stays in flight shrinks by what was freed. A segment `prepare` builds
+ends no further out than the queued data and the SYN and FIN the state
+allows, or where SND.NXT already is, so `afterSend` keeps the bound.
+-/
+
+set_option experimental.vcgen true
+
+namespace Smollet.TCP.Socket
+
+open Smollet.Storage Smollet.Wire Std.WP SeqNum
+open Std.Net (IPv4Addr)
+
+/-- What our SYN and FIN may add to the flight in a state. -/
+def controlAllowance (st : State) : Nat :=
+  (if mayHaveSynInFlight st then 1 else 0) + (if mayHaveFinSent st then 1 else 0)
+
+/-- `sendSequence` measured from SND.UNA. -/
+def SendBound (s : Socket) : Prop :=
+  s.tuple = none ∨
+    dist s.localSeqNo s.remoteLastSeq ≤ s.txBuffer.len + controlAllowance s.state
+
+theorem controlAllowance_le (st : State) : controlAllowance st ≤ 2 := by
+  unfold controlAllowance; split <;> split <;> omega
+
+/-- With at most 2³⁰ bytes queued, `sendSequence` is `SendBound`. -/
+theorem sendSequence_iff {s : Socket} (hL : s.txBuffer.len ≤ 2 ^ 30) :
+    s.sendSequence ↔ SendBound s := by
+  have := controlAllowance_le s.state
+  unfold controlAllowance at this
+  simp only [sendSequence, SendBound, flightSize, diff, controlAllowance, Bool.or_eq_true,
+    Option.isNone_iff_eq_none, Bool.and_eq_true, sle_iff_dist]
+  constructor
+  · rintro (h | ⟨-, h⟩)
+    · exact Or.inl h
+    · have h := of_decide_eq_true h
+      exact Or.inr (by omega)
+  · rintro (h | h)
+    · exact Or.inl h
+    · exact Or.inr ⟨by omega, decide_eq_true (by omega)⟩
+
+/-- A socket whose send side is `s`'s keeps the bound. -/
+theorem SendBound.congr {s t : Socket} (h : SendBound s) (ht : t.tuple = s.tuple)
+    (hs : t.state = s.state) (hu : t.localSeqNo = s.localSeqNo)
+    (hn : t.remoteLastSeq = s.remoteLastSeq) (hl : t.txBuffer.len = s.txBuffer.len) :
+    SendBound t := by
+  unfold SendBound at h ⊢
+  rw [ht, hs, hu, hn, hl]
+  exact h
+
+/-! ## Replies -/
+
+section
+variable {s : Socket} {cx : Context} {src dst : IPv4Addr} {repr : TcpRepr}
+
+theorem ackReply_sendBound (h : SendBound s) : SendBound (s.ackReply cx src dst repr).1 :=
+  h.congr rfl rfl rfl rfl rfl
+
+theorem challengeAckReply_sendBound (h : SendBound s) :
+    SendBound (s.challengeAckReply cx src dst repr).1 := by
+  rw [challengeAckReply_fst]
+  split
+  · exact h
+  · exact h.congr rfl rfl rfl rfl rfl
+
+end
+
+/-! ## Taking an ACK -/
+
+section
+variable (s : Socket) (cx : Context) (repr : TcpRepr) (n : Nat)
+
+theorem takeAck_none (h : repr.ackNumber = none) :
+    (s.takeAck cx repr n).localSeqNo = s.localSeqNo ∧
+      (s.takeAck cx repr n).remoteLastSeq = s.remoteLastSeq := by
+  generalize hr : s.takeAck cx repr n = r
+  apply Id.of_run_eq_wp hr
+  vcgen [takeAck] <;> simp_all +zetaDelta
+
+theorem takeAck_some {a : SeqNum} (h : repr.ackNumber = some a) :
+    (s.takeAck cx repr n).localSeqNo = a ∧
+      (s.takeAck cx repr n).remoteLastSeq =
+        if slt s.remoteLastSeq a then a else s.remoteLastSeq := by
+  generalize hr : s.takeAck cx repr n = r
+  apply Id.of_run_eq_wp hr
+  vcgen [takeAck] <;> simp_all +zetaDelta
+
+theorem takeAck_len : (s.takeAck cx repr n).txBuffer.len = s.txBuffer.len - n := by
+  rw [takeAck_txBuffer]
+  split
+  · exact RingBuffer.len_dequeueAllocated ..
+  · omega
+
+end
+
+/-! ## Acceptable ACKs -/
+
+/-- What `checkAck` lets through, measured from SND.UNA: an RST, a SYN or
+nothing ACKed before we are synchronized, our SYN ACKed in SYN-RECEIVED,
+and afterwards an ACK of no more than the queued data and a FIN sent. -/
+def CheckOk (s : Socket) (repr : TcpRepr) : Prop :=
+  repr.control = .rst ∨
+  (s.state = .listen ∧ repr.ackNumber = none) ∨
+  (s.state = .synSent ∧
+    (repr.ackNumber = none ∨ repr.ackNumber = some (s.localSeqNo.add 1))) ∨
+  (s.state = .synReceived ∧ repr.ackNumber = some (s.localSeqNo.add 1)) ∨
+  (s.state ≠ .listen ∧ s.state ≠ .synSent ∧ s.state ≠ .synReceived ∧ ∃ a,
+    repr.ackNumber = some a ∧
+    dist s.localSeqNo a ≤ s.txBuffer.len + (if (sentFlags s.state).2 then 1 else 0))
+
+theorem checkAck_ok {s : Socket} {cx : Context} {src dst : IPv4Addr} {repr : TcpRepr}
+    (hL : s.txBuffer.len ≤ 2 ^ 30) (h : s.checkAck cx src dst repr = .ok ()) :
+    CheckOk s repr := by
+  unfold checkAck at h
+  dsimp only at h
+  repeat' split at h
+  all_goals try simp only [throw, throwThe, MonadExceptOf.throw, reduceCtorEq] at h
+  all_goals unfold CheckOk
+  all_goals first | (simp_all; done) | skip
+  all_goals
+    rename_i a ha hlis hss hsr _ _ _ _ hfst hmin hfin hmax
+    have hd := dist_lt s.localSeqNo a
+    have e := add_dist s.localSeqNo a
+    generalize dist s.localSeqNo a = d at hd e ⊢
+    subst e
+  -- Our SYN is in flight only before we are synchronized.
+  all_goals first
+    | (exfalso
+       revert hfst hlis hss hsr
+       cases s.state <;> simp [sentFlags]
+       done)
+    | skip
+  all_goals
+    refine Or.inr (Or.inr (Or.inr (Or.inr ⟨hlis, hss, hsr, _, ha, ?_⟩)))
+    simp only [hfin, ite_true, ite_false, Bool.false_eq_true, dist_self_add,
+      Nat.mod_eq_of_lt hd]
+    simp only [slt_eq, sgt_eq, dist_add_add, dist_self_add, Nat.mod_eq_of_lt hd,
+      decide_eq_true_eq] at hmin hmax
+    omega
+
+/-! ## What an ACK frees -/
+
+theorem ackedBy_none {s : Socket} {repr : TcpRepr} (h : repr.ackNumber = none) :
+    (s.ackedBy repr).len = 0 := by
+  unfold ackedBy
+  dsimp only
+  split <;> simp_all
+
+/-- An ACK of our SYN alone frees nothing. -/
+theorem ackedBy_syn {s : Socket} {repr : TcpRepr} (hsyn : (sentFlags s.state).1 = true)
+    (hfin : (sentFlags s.state).2 = false) (h : repr.ackNumber = some (s.localSeqNo.add 1)) :
+    (s.ackedBy repr).len = 0 ∧ (s.ackedBy repr).ofFin = false := by
+  unfold ackedBy
+  dsimp only
+  split
+  · exact ⟨rfl, rfl⟩
+  · simp_all
+  · rename_i a ha _
+    simp only [h, Option.some.injEq] at ha
+    subst ha
+    simp [hsyn, hfin, sge_eq, dist_self, diff]
+
+/-- Once synchronized, an ACK frees what it covers, less the FIN. -/
+theorem ackedBy_some {s : Socket} {repr : TcpRepr} {a : SeqNum}
+    (hsyn : (sentFlags s.state).1 = false) (hc : repr.control ≠ .rst)
+    (h : repr.ackNumber = some a) (hd : dist s.localSeqNo a < 2 ^ 31) :
+    (s.ackedBy repr).len = (if (sentFlags s.state).2 && s.txBuffer.len + 1 == dist s.localSeqNo a
+      then dist s.localSeqNo a - 1 else dist s.localSeqNo a) ∧
+    (s.ackedBy repr).ofFin =
+      ((sentFlags s.state).2 && s.txBuffer.len + 1 == dist s.localSeqNo a) := by
+  unfold ackedBy
+  dsimp only
+  split
+  · exact absurd ‹_› hc
+  · simp_all
+  · rename_i a' ha _
+    simp only [h, Option.some.injEq] at ha
+    subst ha
+    simp only [hsyn, Bool.false_eq_true, ite_false, add_zero, sge_eq, decide_eq_true_eq, diff,
+      hd, ite_true]
+    split <;> simp_all
+
+/-! ## Transitions -/
+
+/-- SND.NXT after taking an ACK `d` past SND.UNA, from `n` past it: the ACK
+itself, if it is further, which leaves nothing in flight. -/
+theorem flight_after_ack (U : SeqNum) {n m d : Nat} (hn : n ≤ m) (hm : m < 2 ^ 31)
+    (hd : d < 2 ^ 31) :
+    dist (U.add d) (if slt (U.add n) (U.add d) then U.add d else U.add n) ≤ m - d := by
+  split
+  · simp [dist_self]
+  · rename_i h
+    simp only [slt_eq, dist_add_add, decide_eq_true_eq, Nat.mod_eq_of_lt (show n < 2 ^ 32 by omega),
+      Nat.mod_eq_of_lt (show d < 2 ^ 32 by omega)] at h ⊢
+    omega
+
+theorem takeMss_send (s : Socket) (repr : TcpRepr) :
+    (s.takeMss repr).localSeqNo = s.localSeqNo ∧ (s.takeMss repr).remoteLastSeq = s.remoteLastSeq := by
+  unfold takeMss
+  split <;> (try split) <;> exact ⟨rfl, rfl⟩
+
+/-- Once synchronized, taking an acceptable ACK keeps the bound, in any state
+whose allowance for our FIN is no smaller, or once the peer is forgotten. -/
+theorem sendBound_takeAck {s t : Socket} {cx : Context} {repr : TcpRepr} {a : SeqNum}
+    {sf : Bool} (hL : s.txBuffer.len ≤ 2 ^ 30) (hb : SendBound s)
+    (ha : repr.ackNumber = some a)
+    (hd : dist s.localSeqNo a ≤ s.txBuffer.len + (if sf then 1 else 0))
+    (hs : controlAllowance s.state ≤ 1)
+    (hn : t.remoteLastSeq = s.remoteLastSeq) (hl : t.txBuffer.len = s.txBuffer.len)
+    (ht : t.tuple = none ∨
+      t.tuple = s.tuple ∧ controlAllowance s.state ≤ controlAllowance t.state) :
+    SendBound (t.takeAck cx repr
+      (if (sf && s.txBuffer.len + 1 == dist s.localSeqNo a) = true then dist s.localSeqNo a - 1
+        else dist s.localSeqNo a)) := by
+  obtain ⟨hu', hn'⟩ := takeAck_some t cx repr _ ha
+  unfold SendBound at hb ⊢
+  rw [takeAck_len, hu', hn', takeAck_tuple, takeAck_state, hn, hl]
+  rcases ht with ht | ⟨ht, hst⟩
+  · exact Or.inl ht
+  rw [ht]
+  rcases hb with hb | hb
+  · exact Or.inl hb
+  right
+  have := flight_after_ack s.localSeqNo (n := dist s.localSeqNo s.remoteLastSeq)
+    (m := s.txBuffer.len + controlAllowance s.state) (d := dist s.localSeqNo a) hb
+    (by omega) (by split at hd <;> omega)
+  rw [add_dist, add_dist] at this
+  have h1 : (if sf then 1 else 0) ≤ 1 := by split <;> omega
+  split
+  · simp [dist_self]
+  · rename_i hc
+    simp only [hc, Bool.false_eq_true, ite_false] at this
+    split
+    · rename_i hf
+      simp only [Bool.and_eq_true, beq_iff_eq] at hf
+      omega
+    · rename_i hf
+      cases sf <;> simp only [Bool.false_and, Bool.true_and, beq_iff_eq, Bool.false_eq_true,
+        ite_false, ite_true] at hd hf <;> omega
+
+/-- What `transition` must keep, with the ACK taken after it. -/
+def TransSend (cx : Context) (repr : TcpRepr) (n : Nat) : Except Outcome Socket → Prop
+  | .ok t => SendBound (t.takeAck cx repr n)
+  | .error o => SendBound o.1
+
+theorem transition_send {s : Socket} {cx : Context} {src dst : IPv4Addr} {repr : TcpRepr}
+    {c : Control} (hL : s.txBuffer.len ≤ 2 ^ 30) (hb : SendBound s) (hc : CheckOk s repr)
+    (hrst : repr.control = .rst → c = .rst) :
+    TransSend cx repr (s.ackedBy repr).len
+      (s.transition cx src dst repr c (s.ackedBy repr).len (s.ackedBy repr).ofFin) := by
+  rcases hc with hr | ⟨hs, ha⟩ | ⟨hs, ha⟩ | ⟨hs, ha⟩ | ⟨hs₁, hs₂, hs₃, a, ha, hd⟩
+  -- An RST never gets past `transition`.
+  · rw [hrst hr]
+    unfold transition
+    split
+    all_goals simp only [pure, Except.pure, throw, throwThe, MonadExceptOf.throw]
+    all_goals (repeat' split)
+    all_goals (try simp only [TransSend])
+    all_goals first | exact hb | exact Or.inl rfl | contradiction
+  -- LISTEN: a SYN starts a connection with nothing in flight.
+  · rw [ackedBy_none ha]
+    cases c
+    all_goals simp only [transition, hs, TransSend, pure, Except.pure, throw, throwThe,
+      MonadExceptOf.throw]
+    all_goals first | exact hb | skip
+    right
+    obtain ⟨hu, hn⟩ := takeAck_none _ cx repr 0 ha
+    rw [hu, hn]
+    simp [dist_self]
+  -- SYN-SENT: the peer's SYN, and our SYN ACKed with it or not.
+  · have h0 : (s.ackedBy repr).len = 0 := by
+      rcases ha with ha | ha
+      · exact ackedBy_none ha
+      · exact (ackedBy_syn (by simp [hs, sentFlags]) (by simp [hs, sentFlags]) ha).1
+    rw [h0]
+    cases c
+    all_goals simp only [transition, hs, TransSend, pure, Except.pure, throw, throwThe,
+      MonadExceptOf.throw]
+    all_goals first | exact hb | exact Or.inl rfl | skip
+    right
+    obtain ⟨hu, -⟩ := takeMss_send s repr
+    rw [takeAck_len]
+    rcases ha with ha | ha
+    · obtain ⟨hu', hn'⟩ := takeAck_none _ cx repr 0 ha
+      rw [hu', hn']
+      simp [ha, takeSynOptions, hu, controlAllowance, mayHaveSynInFlight, mayHaveFinSent,
+        dist_self_add]
+    · obtain ⟨hu', hn'⟩ := takeAck_some _ cx repr 0 ha
+      rw [hu', hn']
+      simp [ha, takeSynOptions, hu, slt_irrefl, dist_self]
+  -- SYN-RECEIVED: the ACK of our SYN, which frees nothing.
+  · obtain ⟨h0, hf0⟩ := ackedBy_syn (s := s) (by simp [hs, sentFlags]) (by simp [hs, sentFlags]) ha
+    rw [h0, hf0]
+    have hb' : s.tuple = none ∨ dist s.localSeqNo s.remoteLastSeq ≤ s.txBuffer.len + 1 := by
+      simpa [SendBound, hs, controlAllowance, mayHaveSynInFlight, mayHaveFinSent] using hb
+    cases c
+    all_goals simp only [transition, hs, pure, Except.pure, throw, throwThe, MonadExceptOf.throw]
+    all_goals (repeat' split)
+    all_goals simp only [TransSend]
+    all_goals first | exact hb | exact Or.inl rfl | skip
+    all_goals
+      obtain ⟨hu', hn'⟩ := takeAck_some _ cx repr 0 ha
+      unfold SendBound
+      rw [takeAck_len, hu', hn', takeAck_tuple, takeAck_state]
+      dsimp only
+      rcases hb' with hb' | hb'
+      · exact Or.inl hb'
+      · right
+        have := flight_after_ack s.localSeqNo (n := dist s.localSeqNo s.remoteLastSeq)
+          (m := s.txBuffer.len + 1) (d := 1) hb' (by omega) (by omega)
+        rw [add_dist] at this
+        simp only [controlAllowance, mayHaveSynInFlight, mayHaveFinSent, Bool.false_eq_true,
+          ite_false]
+        omega
+  -- Synchronized: the ACK is within what may have been sent.
+  · have hd' : dist s.localSeqNo a < 2 ^ 31 := by split at hd <;> omega
+    have hlen : ∀ (_ : repr.control ≠ .rst), (s.ackedBy repr).len =
+        if ((sentFlags s.state).2 && s.txBuffer.len + 1 == dist s.localSeqNo a) = true then
+          dist s.localSeqNo a - 1 else dist s.localSeqNo a := fun hcr =>
+      (ackedBy_some (by revert hs₂ hs₃; cases s.state <;> simp [sentFlags]) hcr ha hd').1
+    generalize (s.ackedBy repr).len = n at hlen ⊢
+    generalize (s.ackedBy repr).ofFin = f
+    have hcr : c ≠ .rst → repr.control ≠ .rst := fun hc hr => hc (hrst hr)
+    cases hst : s.state
+    all_goals first
+      | exact absurd hst hs₁
+      | exact absurd hst hs₂
+      | exact absurd hst hs₃
+      | skip
+    all_goals rw [hst] at hd hlen
+    all_goals cases c
+    all_goals simp only [transition, hst, pure, Except.pure, throw, throwThe, MonadExceptOf.throw]
+    all_goals (repeat' split)
+    all_goals simp only [TransSend]
+    all_goals first
+      | exact hb
+      | exact Or.inl rfl
+      | exact challengeAckReply_sendBound hb
+      | (rw [hlen (hcr (by decide))]
+         exact sendBound_takeAck hL hb ha hd
+           (by simp [hst, controlAllowance, mayHaveSynInFlight, mayHaveFinSent]) rfl rfl
+           (by first
+             | exact Or.inl rfl
+             | exact Or.inr ⟨rfl, by simp [hst, controlAllowance, mayHaveSynInFlight,
+                 mayHaveFinSent]⟩))
+      | skip
+
+/-! ## `process` -/
+
+theorem updateTimers_sendBound {s : Socket} {cx : Context} {repr : TcpRepr} {n : Nat}
+    {all : Bool} (h : SendBound s) : SendBound (s.updateTimers cx repr n all) := by
+  have : (s.updateTimers cx repr n all).localSeqNo = s.localSeqNo ∧
+      (s.updateTimers cx repr n all).remoteLastSeq = s.remoteLastSeq := by
+    generalize hr : s.updateTimers cx repr n all = r
+    apply Id.of_run_eq_wp hr
+    vcgen [updateTimers] <;> simp_all +zetaDelta
+  exact h.congr (by simp) (by simp) this.1 this.2 (by simp)
+
+theorem receive_sendBound {s : Socket} {cx : Context} {src dst : IPv4Addr} {repr : TcpRepr}
+    {payload : ByteArray} {offset : Nat} (h : SendBound s) :
+    SendBound (s.receive cx src dst repr payload offset).1 := by
+  have : (s.receive cx src dst repr payload offset).1.localSeqNo = s.localSeqNo ∧
+      (s.receive cx src dst repr payload offset).1.remoteLastSeq = s.remoteLastSeq := by
+    simp only [receive]
+    repeat' split
+    all_goals simp_all [ackReply]
+  exact h.congr (receive_connection ..).2.1 (receive_connection ..).1 this.1 this.2 (by simp)
+
+/-- What `checkAck` must keep, if it ends processing. -/
+def CheckSend : Except Outcome Unit → Prop
+  | .ok _ => True
+  | .error o => SendBound o.1
+
+theorem checkAck_send {s : Socket} {cx : Context} {src dst : IPv4Addr} {repr : TcpRepr}
+    (h : SendBound s) : CheckSend (s.checkAck cx src dst repr) := by
+  unfold checkAck
+  dsimp only
+  repeat' split
+  all_goals simp only [CheckSend, throw, throwThe, MonadExceptOf.throw, pure, Except.pure]
+  all_goals first
+    | trivial
+    | exact h
+    | exact challengeAckReply_sendBound h
+
+/-- What `trimToWindow` must keep, if it ends processing, and otherwise
+leaves of the send side. -/
+def TrimSend (s : Socket) (seq : SeqNum) : Except Outcome (Socket × ByteArray × Nat) → Prop
+  | .ok (s', _, _) => s' = s ∨ s' = { s with localRxLastSeq := some seq }
+  | .error o => SendBound o.1
+
+theorem trimToWindow_send {s : Socket} {cx : Context} {src dst : IPv4Addr} {repr : TcpRepr}
+    (h : SendBound s) : TrimSend s repr.seqNumber (s.trimToWindow cx src dst repr) := by
+  unfold trimToWindow
+  split
+  · exact Or.inl rfl
+  · exact Or.inl rfl
+  dsimp only
+  split
+  · simp [TrimSend, pure, Except.pure]
+  · repeat' split
+    all_goals simp only [TrimSend, throw, throwThe, MonadExceptOf.throw, bind, Except.bind]
+    all_goals first
+      | exact h
+      | exact challengeAckReply_sendBound h
+      | exact challengeAckReply_sendBound (h.congr rfl rfl rfl rfl rfl)
+      | exact ackReply_sendBound h
+      | exact ackReply_sendBound (h.congr rfl rfl rfl rfl rfl)
+
+theorem process_sendBound {s : Socket} {cx : Context} {src dst : IPv4Addr} {repr : TcpRepr}
+    (hL : s.txBuffer.len ≤ 2 ^ 30) (h : SendBound s) :
+    SendBound (s.process cx src dst repr).1 := by
+  have hc := checkAck_send (cx := cx) (src := src) (dst := dst) (repr := repr) h
+  have hok : s.checkAck cx src dst repr = .ok () → CheckOk s repr := checkAck_ok hL
+  have ht := trimToWindow_send (cx := cx) (src := src) (dst := dst) (repr := repr) h
+  unfold process processPhases
+  revert hc ht hok
+  cases s.checkAck cx src dst repr with
+  | error o => intro hc _ _; exact hc
+  | ok u =>
+    intro _ hok ht
+    have hck := hok rfl
+    revert ht
+    cases s.trimToWindow cx src dst repr with
+    | error o => intro ht; exact ht
+    | ok r =>
+      obtain ⟨s', p, off⟩ := r
+      intro ht
+      have hkeep : SendBound s' ∧ CheckOk s' repr ∧ s'.txBuffer.len ≤ 2 ^ 30 := by
+        rcases ht with rfl | rfl
+        · exact ⟨h, hck, hL⟩
+        · exact ⟨h, hck, hL⟩
+      clear ht hck hok
+      obtain ⟨h', hck', hL'⟩ := hkeep
+      have key : ∀ c T, (repr.control = .rst → c = .rst) →
+          s'.transition cx src dst repr c (s'.ackedBy repr).len (s'.ackedBy repr).ofFin = T →
+          TransSend cx repr (s'.ackedBy repr).len T := by
+        intro c T hr hT
+        subst hT
+        exact transition_send hL' h' hck' hr
+      simp only [bind, Except.bind, pure, Except.pure]
+      split
+      all_goals
+        rename_i heq
+        split at heq
+        all_goals
+          rename_i htr
+          have hk := key _ _ (by intro hr; simp [hr, Control.quashPsh]) htr
+          cases heq
+      all_goals simp only [TransSend] at hk
+      all_goals first
+        | exact hk
+        | exact receive_sendBound (updateTimers_sendBound hk)
+
+/-! ## Sending -/
+
+theorem keepAliveByte_size : ({ data := #[0] } : ByteArray).size = 1 := rfl
+
+theorem sub_one_add_succ (a : SeqNum) (k : Nat) : (a.sub 1).add (k + 1) = a.add k := by
+  rw [sub_one, add_add]
+  cases a
+  simp only [add, SeqNum.mk.injEq]
+  apply UInt32.toNat_inj.mp
+  simp only [UInt32.toNat_add, UInt32.toNat_ofNat']
+  omega
+
+theorem sub_one_add_one (a : SeqNum) : (a.sub 1).add 1 = a := by
+  have := sub_one_add_succ a 0
+  rw [Nat.zero_add] at this
+  rw [this]
+  cases a
+  simp only [add, SeqNum.mk.injEq]
+  apply UInt32.toNat_inj.mp
+  simp
+
+section SegEnd
+variable {t : Socket} {sz : Nat} {st : State}
+
+private theorem dist_self_add_le (a : SeqNum) (k : Nat) : dist a (a.add k) ≤ k := by
+  rw [dist_self_add]; exact Nat.mod_le _ _
+
+/-- SND.NXT, with the data after it. -/
+theorem end_data0 (hL : t.txBuffer.len ≤ 2 ^ 30) :
+    dist t.localSeqNo (t.remoteLastSeq.add (t.txBuffer.getAllocated t.flightSize sz).size) ≤
+      max (dist t.localSeqNo t.remoteLastSeq) (t.txBuffer.len + controlAllowance t.state) := by
+  have hP := RingBuffer.size_getAllocated t.txBuffer t.flightSize sz
+  have hF : t.flightSize = dist t.localSeqNo t.remoteLastSeq := rfl
+  by_cases h0 : (t.txBuffer.getAllocated t.flightSize sz).size = 0
+  · rw [h0, SeqNum.add_zero]; exact Nat.le_max_left _ _
+  · rw [dist_add_right _ _ (by omega)]
+    exact Nat.le_trans (by omega) (Nat.le_max_right _ _)
+
+/-- SND.NXT, with the data after it and a FIN. -/
+theorem end_data1 (hL : t.txBuffer.len ≤ 2 ^ 30)
+    (h : (t.flightSize + (t.txBuffer.getAllocated t.flightSize sz).size == t.txBuffer.len) = true)
+    (hs : t.state = st) (hA : 1 ≤ controlAllowance st) :
+    dist t.localSeqNo (t.remoteLastSeq.add ((t.txBuffer.getAllocated t.flightSize sz).size + 1)) ≤
+      max (dist t.localSeqNo t.remoteLastSeq) (t.txBuffer.len + controlAllowance t.state) := by
+  have hF : t.flightSize = dist t.localSeqNo t.remoteLastSeq := rfl
+  rw [beq_iff_eq] at h
+  subst hs
+  rw [dist_add_right _ _ (by omega)]
+  exact Nat.le_trans (by omega) (Nat.le_max_right _ _)
+
+/-- A keep-alive after SND.NXT with a FIN. -/
+theorem end_keepAliveFin (hL : t.txBuffer.len ≤ 2 ^ 30)
+    (h : (t.flightSize + (t.txBuffer.getAllocated t.flightSize sz).size == t.txBuffer.len) = true)
+    (hs : t.state = st) (hA : 1 ≤ controlAllowance st) :
+    dist t.localSeqNo (t.remoteLastSeq.add 1) ≤
+      max (dist t.localSeqNo t.remoteLastSeq) (t.txBuffer.len + controlAllowance t.state) := by
+  have hF : t.flightSize = dist t.localSeqNo t.remoteLastSeq := rfl
+  rw [beq_iff_eq] at h
+  subst hs
+  rw [dist_add_right _ _ (by omega)]
+  exact Nat.le_trans (by omega) (Nat.le_max_right _ _)
+
+/-- A fast retransmission from SND.UNA. -/
+theorem end_retx0 :
+    dist t.localSeqNo (t.localSeqNo.add (t.txBuffer.getAllocated 0 sz).size) ≤
+      max (dist t.localSeqNo t.remoteLastSeq) (t.txBuffer.len + controlAllowance t.state) := by
+  have hP := RingBuffer.size_getAllocated t.txBuffer 0 sz
+  exact Nat.le_trans (dist_self_add_le _ _) (Nat.le_trans (by omega) (Nat.le_max_right _ _))
+
+/-- A fast retransmission from SND.UNA, with a FIN. -/
+theorem end_retx1
+    (h : (0 + (t.txBuffer.getAllocated 0 sz).size == t.txBuffer.len) = true)
+    (hs : t.state = st) (hA : 1 ≤ controlAllowance st) :
+    dist t.localSeqNo (t.localSeqNo.add ((t.txBuffer.getAllocated 0 sz).size + 1)) ≤
+      max (dist t.localSeqNo t.remoteLastSeq) (t.txBuffer.len + controlAllowance t.state) := by
+  rw [beq_iff_eq] at h
+  subst hs
+  exact Nat.le_trans (dist_self_add_le _ _) (Nat.le_trans (by omega) (Nat.le_max_right _ _))
+
+/-- A SYN, or a keep-alive before SND.UNA with a FIN. -/
+theorem end_one (hs : t.state = st) (hA : 1 ≤ controlAllowance st) :
+    dist t.localSeqNo (t.localSeqNo.add 1) ≤
+      max (dist t.localSeqNo t.remoteLastSeq) (t.txBuffer.len + controlAllowance t.state) := by
+  subst hs
+  exact Nat.le_trans (dist_self_add_le _ _) (Nat.le_trans (by omega) (Nat.le_max_right _ _))
+
+end SegEnd
+
+/-- A segment `prepare` builds ends no further from SND.UNA than SND.NXT
+does, or than the queued data and the SYN and FIN the state allows. -/
+theorem prepare_segEnd (s : Socket) (cx : Context) (hL : s.txBuffer.len ≤ 2 ^ 30) :
+    ∀ sent, (s.prepare cx).2 = some sent →
+      dist (s.prepare cx).1.localSeqNo
+          (sent.packet.segment.seqNumber.add sent.packet.segment.segmentLen) ≤
+        max (dist (s.prepare cx).1.localSeqNo (s.prepare cx).1.remoteLastSeq)
+          ((s.prepare cx).1.txBuffer.len + controlAllowance (s.prepare cx).1.state) := by
+  replace hL : (s.runTimers cx.now).txBuffer.len ≤ 2 ^ 30 := by rwa [runTimers_txBuffer]
+  generalize hr : s.prepare cx = r
+  apply Id.of_run_eq_wp hr
+  vcgen [prepare]
+  all_goals ((try intro _ _); rename_i hsent; cases hsent)
+  all_goals simp +zetaDelta only [TcpRepr.segmentLen, Control.len, ite_true, ite_false,
+    Bool.false_eq_true, ByteArray.size_empty, Nat.zero_add, Nat.add_zero, keepAliveByte_size,
+    sub_one_add_succ, SeqNum.add_zero]
+  all_goals try (with_reducible exact Nat.le_max_left _ _)
+  all_goals try (simp only [dist_self, Nat.zero_le]; done)
+  all_goals try (simp_all only [reduceCtorEq, beq_self_eq_true]; done)
+  all_goals try (with_reducible exact absurd ‹(Control.fin == Control.syn) = true› (by decide))
+  all_goals first
+    | with_reducible exact end_data0 hL
+    | with_reducible exact end_retx0
+    | (with_reducible apply end_data1 hL <;> first | with_reducible assumption | decide |
+        (simp +zetaDelta only [ite_true, ite_false, Bool.false_eq_true] at *; assumption))
+    | (with_reducible apply end_keepAliveFin hL <;> first | with_reducible assumption | decide |
+        (simp +zetaDelta only [ite_true, ite_false, Bool.false_eq_true] at *; assumption))
+    | (with_reducible apply end_retx1 <;> first | with_reducible assumption | decide |
+        (simp +zetaDelta only [ite_true, ite_false, Bool.false_eq_true] at *; assumption))
+    | (with_reducible apply end_one <;> first | with_reducible assumption | decide |
+        (simp +zetaDelta only [ite_true, ite_false, Bool.false_eq_true] at *; assumption))
+
+theorem runTimers_sendBound {s : Socket} {now : Instant} (h : SendBound s) :
+    SendBound (s.runTimers now) := by
+  unfold SendBound at h ⊢
+  rw [runTimers_tuple, runTimers_localSeqNo, runTimers_txBuffer]
+  rcases h with h | h
+  · exact Or.inl h
+  right
+  have h2 : controlAllowance .closed = 2 := rfl
+  have := controlAllowance_le s.state
+  rcases s.runTimers_remoteLastSeq now with hn | hn <;>
+    rcases s.runTimers_state now with hs | hs <;> rw [hn, hs] <;>
+    (try rw [dist_self]) <;> (try rw [h2]) <;> omega
+
+theorem prepare_sendBound {s : Socket} {cx : Context} (h : SendBound s) :
+    SendBound (s.prepare cx).1 := by
+  have hb := runTimers_sendBound (now := cx.now) h
+  generalize hr : s.prepare cx = r
+  apply Id.of_run_eq_wp hr
+  vcgen [prepare]
+  all_goals first
+    | exact h
+    | exact hb
+    | exact Or.inl rfl
+    | exact hb.congr rfl rfl rfl rfl rfl
+
+theorem afterSend_sendBound {s : Socket} {cx : Context} {sent : Sent} (h : SendBound s)
+    (hend : dist s.localSeqNo
+        (sent.packet.segment.seqNumber.add sent.packet.segment.segmentLen) ≤
+      max (dist s.localSeqNo s.remoteLastSeq) (s.txBuffer.len + controlAllowance s.state)) :
+    SendBound (s.afterSend cx sent) := by
+  unfold afterSend
+  simp only [Id.run, pure]
+  split
+  · exact h.congr rfl rfl rfl rfl rfl
+  split
+  · exact h.congr rfl rfl rfl rfl rfl
+  generalize hm : s.remoteLastSeq.max
+    (sent.packet.segment.seqNumber.add sent.packet.segment.segmentLen) = m
+  have hb : s.tuple = none ∨
+      dist s.localSeqNo m ≤ s.txBuffer.len + controlAllowance s.state := by
+    rcases h with h | h
+    · exact Or.inl h
+    right
+    rw [← hm]
+    unfold SeqNum.max
+    split
+    · exact h
+    · exact Nat.le_trans hend (Nat.max_le.mpr ⟨h, Nat.le_refl _⟩)
+  repeat' split
+  all_goals first
+    | exact Or.inl rfl
+    | exact hb
+
+theorem dispatch_sendBound {s : Socket} {cx : Context} (hL : s.txBuffer.len ≤ 2 ^ 30)
+    (h : SendBound s) : SendBound (s.dispatch cx).1 := by
+  have hp := prepare_sendBound (cx := cx) h
+  have he := prepare_segEnd s cx hL
+  unfold dispatch
+  split
+  · rename_i heq
+    rw [heq] at hp he
+    exact afterSend_sendBound hp (he _ rfl)
+  · rename_i heq
+    rw [heq] at hp
+    exact hp
+
+/-! ## User calls and the step invariant -/
+
+/-- A change of state that allows at least as much in flight keeps the
+bound. -/
+theorem SendBound.of_state {s : Socket} {st : State} (h : SendBound s)
+    (hA : controlAllowance s.state ≤ controlAllowance st) : SendBound { s with state := st } := by
+  unfold SendBound at h ⊢
+  rcases h with h | h
+  · exact Or.inl h
+  · exact Or.inr (by dsimp only; omega)
+
+/-- Every step keeps SND.NXT no further past SND.UNA than the queued data and
+the SYN and FIN the state allows, with a transmit buffer of at most 2³⁰
+bytes, as `Stack.new` ensures. -/
+theorem Step.sendSequence {s s' : Socket} (h : Step s s')
+    (hcap : s.txBuffer.capacity ≤ 2 ^ 30) (hbuf : s.buffersWellFormed) (hs : s.sendSequence) :
+    s'.sendSequence := by
+  have hwf := hbuf
+  simp only [Socket.buffersWellFormed, Bool.and_eq_true] at hwf
+  have hL : s.txBuffer.len ≤ 2 ^ 30 :=
+    Nat.le_trans (RingBuffer.len_le_capacity hwf.2) hcap
+  have hL' : s'.txBuffer.len ≤ 2 ^ 30 := by
+    have hwf' := Step.buffersWellFormed h hbuf
+    simp only [Socket.buffersWellFormed, Bool.and_eq_true] at hwf'
+    exact Nat.le_trans (RingBuffer.len_le_capacity hwf'.2) (h.txBuffer_capacity ▸ hcap)
+  rw [sendSequence_iff hL] at hs
+  rw [sendSequence_iff hL']
+  cases h with
+  | process => exact process_sendBound hL hs
+  | prepare => exact prepare_sendBound hs
+  | dispatch => exact dispatch_sendBound hL hs
+  | listen h =>
+    rcases listen_ok h with rfl | ⟨_, rfl⟩
+    · exact hs
+    · exact Or.inl rfl
+  | connect h =>
+    obtain ⟨_, rfl⟩ := connect_ok h
+    right
+    simp [dist_self]
+  | sendSlice h =>
+    obtain ⟨_, _, rfl⟩ := sendSlice_ok h
+    unfold SendBound at hs ⊢
+    have := RingBuffer.len_enqueueSlice s.txBuffer ‹ByteArray›
+    rcases hs with hs | hs
+    · exact Or.inl hs
+    · exact Or.inr (by dsimp only; omega)
+  | recv h => obtain ⟨_, rfl⟩ := recv_ok h; exact hs.congr rfl rfl rfl rfl rfl
+  | recvSlice h => rw [recvSlice_ok h]; exact hs.congr rfl rfl rfl rfl rfl
+  | reset => exact Or.inl rfl
+  | close =>
+    simp only [Socket.close]
+    split
+    all_goals first
+      | exact hs
+      | exact hs.of_state (by rename_i hst; simp [hst, controlAllowance, mayHaveSynInFlight,
+          mayHaveFinSent])
+  | abort =>
+    exact hs.of_state (controlAllowance_le s.state)
+  | setKeepAlive => simp only [Socket.setKeepAlive]; split <;> exact hs
+  | setHopLimit => simp only [Socket.setHopLimit]; split <;> exact hs
+  | setCongestionControl => rename_i c; cases c <;> exact hs
+  | bind => exact hs
+  | _ => exact hs
+
+theorem new_sendSequence (rx tx : Nat) : (new rx tx).sendSequence := by
+  simp [new, Socket.sendSequence]
+
+end Smollet.TCP.Socket

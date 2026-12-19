@@ -16,20 +16,21 @@ The other 162 start from a state a test wrote directly that breaks one (a
 peer MSS below 48, CLOSE-WAIT without the peer's FIN, a 6-byte receive
 buffer under a 64-byte window), and must keep the rest. Each invariant also flags a socket built to break it.
 
-Seven are proved, for every step `Smollet.TCP.Socket.Step` lists, and are
+Eight are proved, for every step `Smollet.TCP.Socket.Step` lists, and are
 no longer debt: `buffersWellFormed` (`Step.buffersWellFormed`, closing #7),
 `assemblerWellFormed` (`Step.assemblerWellFormed`, #8),
 `windowScalesInRange` (`Step.windowScalesInRange`, #12, for a receive buffer
 under 2³⁰ bytes: see below), `remoteMssInRange` (`Step.remoteMssInRange`,
 #13), `tupleMatchesState` (`Step.tupleMatchesState`, #14),
-`finMatchesState` (`Step.finMatchesState`, #15) and `receiveSequence`
-(`Step.receiveSequence`, #11). The rest are not proved yet.
+`finMatchesState` (`Step.finMatchesState`, #15), `receiveSequence`
+(`Step.receiveSequence`, #11) and `sendSequence` (`Step.sendSequence`,
+#10, for a transmit buffer of at most 2³⁰ bytes: see below). The rest are
+not proved yet.
 
 | Invariant | What it rules out | Issue |
 |---|---|---|
 | `assemblerFitsWindow` | Out-of-order data beyond the receive buffer's free space (smoltcp asserts `len_written == payload_len`). smoltcp breaks it; smollet does not since ADR 0010: see below | [#9](https://github.com/ausimian/smollet/issues/9) |
 | `advertisedFitsBuffer` | A window advertised beyond the receive buffer's free space, which is what keeps `assemblerFitsWindow` | [#9](https://github.com/ausimian/smollet/issues/9) |
-| `sendSequence` | With a peer, SND.NXT behind SND.UNA, or more in flight than queued data, SYN and FIN (`flight_size` subtracts unguarded) | [#10](https://github.com/ausimian/smollet/issues/10) |
 | `sendsQueuedData` | A data segment that is not the queued bytes at its sequence number, or that is outside the peer's window (but for zero-window probes and fast retransmissions) | [#16](https://github.com/ausimian/smollet/issues/16) |
 
 **smoltcp's SYN window overreach, fixed.** smoltcp 0.14.0 works the receive
@@ -55,6 +56,15 @@ smoltcp sends it in its SYN; `Smollet.Stack` accepts that capacity too.
 (`Step.rxBuffer_capacity`), so the assumption is about how the socket was
 made. Not reported upstream; still on smoltcp's `main` as of 2026-12-19:
 [#27](https://github.com/ausimian/smollet/issues/27).
+
+**Transmit buffers of at most 2³⁰ bytes.** `sendSequence` compares SND.NXT
+with SND.UNA by wrapping comparison, which says which comes first only
+within 2³¹ of each other. What is in flight is at most the queued data and
+a SYN and FIN, so a transmit buffer of at most 2³⁰ bytes keeps it in
+range, and `Step.sendSequence` assumes one. smoltcp sets no limit;
+`Smollet.Stack` refuses a buffer over 1 GiB, as it does a receive buffer.
+No step changes the capacity (`Step.txBuffer_capacity`), so the assumption
+is about how the socket was made.
 
 **Segments as an IPv4 packet carries them.** A `process` step takes a
 segment that is `received`: its window scale at most 14 and its payload at

@@ -58,12 +58,14 @@ elab "#check_smollet_axioms " headlines:ident* : command => do
   Smollet.Wire.TcpRepr.received_of_parse
   Smollet.TCP.Socket.Step.buffersWellFormed
   Smollet.TCP.Socket.Step.rxBuffer_capacity
+  Smollet.TCP.Socket.Step.txBuffer_capacity
   Smollet.TCP.Socket.Step.windowScalesInRange
   Smollet.TCP.Socket.Step.remoteMssInRange
   Smollet.TCP.Socket.Step.tupleMatchesState
   Smollet.TCP.Socket.Step.finMatchesState
   Smollet.TCP.Socket.Step.assemblerWellFormed
   Smollet.TCP.Socket.Step.receiveSequence
+  Smollet.TCP.Socket.Step.sendSequence
   Smollet.TCP.Socket.new_buffersWellFormed
   Smollet.TCP.Socket.new_windowScalesInRange
   Smollet.TCP.Socket.new_remoteMssInRange
@@ -71,3 +73,4 @@ elab "#check_smollet_axioms " headlines:ident* : command => do
   Smollet.TCP.Socket.new_finMatchesState
   Smollet.TCP.Socket.new_assemblerWellFormed
   Smollet.TCP.Socket.new_receiveSequence
+  Smollet.TCP.Socket.new_sendSequence
