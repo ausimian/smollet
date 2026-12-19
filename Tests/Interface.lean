@@ -304,15 +304,23 @@ def deliver (dst : Interface) (now : Instant) (pkts : Array IpPacket) :
     let (i, r) := i.ingress now p.emit
     (i, match r with | some r => out.push r | none => out)
 
+/-- The step invariants every socket of `i` breaks, named by slot. -/
+def broken (i : Interface) : List String :=
+  i.sockets.toList.zipIdx.flatMap fun
+    | (some slot, idx) => slot.socket.broken.map (s!"slot {idx}: " ++ ·)
+    | (none, _) => []
+
 /-- Exchange packets between `a` and `b` until both are quiet, a round every
-millisecond from `now`. Returns the time the exchange ended. -/
+millisecond from `now`, checking the step invariants of every socket after
+each round. Returns the time the exchange ended and the invariants broken. -/
 def exchange (a b : Interface) (now : Instant) (rounds : Nat := 100) :
-    Interface × Interface × Instant := Id.run do
+    Interface × Interface × Instant × List String := Id.run do
   let mut a := a
   let mut b := b
   let mut now := now
   let mut toA : Array IpPacket := #[]
   let mut toB : Array IpPacket := #[]
+  let mut bad : List String := []
   for _ in [0:rounds] do
     let (a1, rA) := deliver a now toA
     let (a2, outA) := a1.egress now
@@ -320,11 +328,12 @@ def exchange (a b : Interface) (now : Instant) (rounds : Nat := 100) :
     let (b2, outB) := b1.egress now
     a := a2
     b := b2
+    bad := bad ++ broken a ++ broken b
     toB := rA ++ outA
     toA := rB ++ outB
     if toA.isEmpty && toB.isEmpty && (a.pollAt now).isNone && (b.pollAt now).isNone then break
     now := now + Duration.ofMillis 1
-  return (a, b, now)
+  return (a, b, now, bad)
 
 def twoInterfaces : TestM Unit := do
   let client : Interface :=
@@ -336,7 +345,8 @@ def twoInterfaces : TestM Unit := do
   let .ok (server, l) := server.listen tmpl 8 | check "listen" false
   let .ok (client, c) := client.connect t0 (Socket.new 4096 4096) { addr := addr 10 0 0 2, port := 7 }
     | check "connect" false
-  let (client, server, now) := exchange client server t0
+  let (client, server, now, bad) := exchange client server t0
+  checkEq "invariants" bad []
   checkEq "client established" ((client.socket? c).map (·.state)) (some .established)
   let (server, s?) := server.accept l
   let some s := s? | check "accept" false
@@ -346,17 +356,20 @@ def twoInterfaces : TestM Unit := do
   let client := client.modifySocket c fun sock => match sock.sendSlice msg with
     | .ok (sock, _) => sock
     | .error _ => sock
-  let (client, server, now) := exchange client server now
+  let (client, server, now, bad) := exchange client server now
+  checkEq "invariants" bad []
   let got := (server.socket? s).map fun sock => match sock.recvSlice 4096 with
     | .ok (_, d) => d.data
     | .error _ => #[]
   checkEq "data arrives" got (some msg.data)
   -- Close from the client: FIN, ACK, then the server closes too.
   let client := client.modifySocket c Socket.close
-  let (client, server, now) := exchange client server now 30
+  let (client, server, now, bad) := exchange client server now 30
+  checkEq "invariants" bad []
   checkEq "server close-wait" ((server.socket? s).map (·.state)) (some .closeWait)
   let server := server.modifySocket s Socket.close
-  let (client, server, now) := exchange client server now 30
+  let (client, server, now, bad) := exchange client server now 30
+  checkEq "invariants" bad []
   checkEq "client time-wait" ((client.socket? c).map (·.state)) (some .timeWait)
   checkEq "server closed" ((server.socket? s).map (·.state)) (some .closed)
   -- TIME-WAIT ends 10 s later (smoltcp's CLOSE_DELAY).
