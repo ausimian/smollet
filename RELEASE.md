@@ -16,5 +16,6 @@
 - The TCP socket state machine, ported from smoltcp 0.14.0 as a pure
   engine: connection setup and teardown, segment acceptance, retransmission,
   fast retransmit, zero-window probes, keep-alives, delayed and challenge
-  ACKs, SACK, window scaling and timestamps. It reproduces smoltcp's own
-  socket tests exactly, segment for segment and field for field.
+  ACKs, SACK, window scaling and timestamps. It matches smoltcp segment for
+  segment and field for field on the 191 of smoltcp's 195 socket tests that
+  are recorded as vectors.
