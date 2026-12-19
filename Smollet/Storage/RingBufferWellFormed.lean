@@ -181,6 +181,52 @@ theorem wellFormed_enqueueUnallocated {b : RingBuffer} (h : b.wellFormed) (n : N
   simp only [enqueueUnallocated, window, len]
   omega
 
+/-! ## Lengths -/
+
+theorem len_le_capacity {b : RingBuffer} (h : b.wellFormed) : b.len ≤ b.capacity :=
+  ((wellFormed_iff b).mp h).1
+
+theorem len_enqueueMany (b : RingBuffer) (data : ByteArray) :
+    (b.enqueueMany data).1.len = b.len + (b.enqueueMany data).2 := by
+  simp only [enqueueMany, len]
+  split <;> rfl
+
+theorem len_enqueueSlice (b : RingBuffer) (data : ByteArray) :
+    b.len ≤ (b.enqueueSlice data).1.len := by
+  simp only [enqueueSlice, len_enqueueMany]
+  omega
+
+theorem len_dequeueMany (b : RingBuffer) (n : Nat) :
+    (b.dequeueMany n).1.len + (b.dequeueMany n).2.size = b.len := by
+  simp only [dequeueMany, offered, len, ByteArray.size_extract]
+  omega
+
+theorem len_dequeueSlice (b : RingBuffer) (n : Nat) :
+    (b.dequeueSlice n).1.len + (b.dequeueSlice n).2.size = b.len := by
+  have h₁ := len_dequeueMany b n
+  have h₂ := len_dequeueMany (b.dequeueMany n).1 (n - (b.dequeueMany n).2.size)
+  simp only [dequeueSlice, ByteArray.size_append]
+  omega
+
+theorem len_dequeueAllocated (b : RingBuffer) (n : Nat) :
+    (b.dequeueAllocated n).len = b.len - n := by
+  simp only [dequeueAllocated, len]
+  omega
+
+theorem len_writeUnallocated (b : RingBuffer) (offset : Nat) (data : ByteArray) :
+    (b.writeUnallocated offset data).1.len = b.len := rfl
+
+theorem len_enqueueUnallocated (b : RingBuffer) (n : Nat) :
+    (b.enqueueUnallocated n).len = b.len + min n b.window := rfl
+
+theorem size_getAllocated (b : RingBuffer) (offset size : Nat) :
+    (b.getAllocated offset size).size ≤ min size (b.len - offset) := by
+  simp only [getAllocated, len]
+  split
+  · simp
+  · simp only [ByteArray.size_extract]
+    omega
+
 end RingBuffer
 
 end Smollet.Storage

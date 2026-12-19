@@ -35,10 +35,12 @@ open Std.WP
 
 namespace Smollet.Wire.TcpRepr
 
-/-- What every segment `parse` returns satisfies, as far as the step
-invariants need: a window scale within RFC 7323's 14, to which `parse`
-clamps it (`received_of_parse`). -/
-def received (r : TcpRepr) : Bool := r.windowScale.all (· ≤ 14)
+/-- What every segment `parse` returns from an IPv4 packet satisfies, as far
+as the step invariants need: a window scale within RFC 7323's 14, to which
+`parse` clamps it, and a payload of at most 65,535 bytes, the most an IPv4
+packet holds (`received_of_parse`). smoltcp itself panics past 2³¹ − 1 bytes
+(`SeqNumber + usize`). -/
+def received (r : TcpRepr) : Bool := r.windowScale.all (· ≤ 14) && r.payload.size ≤ 0xFFFF
 
 theorem step_windowScale {acc acc' : OptionSummary} {o : TcpOption}
     (hacc : acc.windowScale.all (· ≤ 14)) (h : acc.step o = some acc') :
@@ -69,14 +71,23 @@ theorem parseOptions_spec (l : List UInt8) (acc : OptionSummary)
   | error e => trivial
   | ok r => exact parseOptions_windowScale l acc r hacc h
 
-/-- Every segment `parse` returns is `received`. -/
-theorem received_of_parse {src dst b} {r : TcpRepr} (h : parse src dst b = .ok r) :
-    r.received := by
-  apply Except.of_eq_wp h (fun x => ∀ r, x = .ok r → r.windowScale.all (· ≤ 14)) _ r rfl
+/-- Every segment `parse` returns from an IPv4 packet's payload is
+`received`. -/
+theorem received_of_parse {src dst b} {r : TcpRepr} (hb : b.size ≤ 0xFFFF)
+    (h : parse src dst b = .ok r) : r.received := by
   have hacc : ({} : OptionSummary).windowScale.all (· ≤ 14) = true := rfl
-  vcgen [parse, parseOptions_spec _ _ hacc]
-  all_goals (try simp_all)
-  all_goals (rename_i ha heq; subst heq; exact ha)
+  have hw : r.windowScale.all (· ≤ 14) := by
+    apply Except.of_eq_wp h (fun x => ∀ r, x = .ok r → r.windowScale.all (· ≤ 14)) _ r rfl
+    vcgen [parse, parseOptions_spec _ _ hacc]
+    all_goals (try simp_all)
+    all_goals (rename_i ha heq; subst heq; exact ha)
+  have hp : r.payload.size ≤ b.size := by
+    apply Except.of_eq_wp h (fun x => ∀ r, x = .ok r → r.payload.size ≤ b.size) _ r rfl
+    vcgen [parse, parseOptions_spec _ _ hacc]
+    all_goals (try simp_all)
+    all_goals (rename_i heq; subst heq; simp only [ByteArray.size_extract]; omega)
+  simp only [received, hw, Bool.true_and, decide_eq_true_eq]
+  omega
 
 end Smollet.Wire.TcpRepr
 

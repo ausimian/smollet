@@ -177,6 +177,50 @@ theorem inWindow_add (start : SeqNum) {k len : Nat} (hk : k < len) (hlen : len �
   rw [dist_add start (by omega)]
   exact hk
 
+/-! ## Measured from one base
+
+Comparing sequence numbers that are each some distance from a common base
+comes down to arithmetic on those distances, which `omega` can do. -/
+
+theorem dist_self_add (a : SeqNum) (y : Nat) : dist a (a.add y) = y % 2 ^ 32 := by
+  have := a.val.toNat_lt
+  simp only [dist, add, UInt32.toNat_sub, UInt32.toNat_add, UInt32.toNat_ofNat']
+  omega
+
+theorem dist_add_self (a : SeqNum) (x : Nat) : dist (a.add x) a = (2 ^ 32 - x % 2 ^ 32) % 2 ^ 32 := by
+  have := a.val.toNat_lt
+  simp only [dist, add, UInt32.toNat_sub, UInt32.toNat_add, UInt32.toNat_ofNat']
+  omega
+
+theorem dist_add_add (a : SeqNum) (x y : Nat) :
+    dist (a.add x) (a.add y) = (y % 2 ^ 32 + 2 ^ 32 - x % 2 ^ 32) % 2 ^ 32 := by
+  have := a.val.toNat_lt
+  simp only [dist, add, UInt32.toNat_sub, UInt32.toNat_add, UInt32.toNat_ofNat']
+  omega
+
+theorem sub_one (a : SeqNum) : a.sub 1 = a.add (2 ^ 32 - 1) := by
+  cases a
+  simp only [sub, add, mk.injEq]
+  apply UInt32.toNat_inj.mp
+  simp only [UInt32.toNat_sub, UInt32.toNat_add, UInt32.toNat_ofNat']
+  omega
+
+theorem add_zero (a : SeqNum) : a.add 0 = a := by
+  cases a; simp [add]
+
+theorem slt_eq (a b : SeqNum) : slt a b = decide (2 ^ 31 ≤ dist b a) := rfl
+
+theorem sgt_eq (a b : SeqNum) : sgt a b = decide (0 < dist b a ∧ dist b a < 2 ^ 31) := by
+  rw [Bool.decide_and]; rfl
+
+theorem sge_eq (a b : SeqNum) : sge a b = decide (dist b a < 2 ^ 31) := rfl
+
+theorem beq_eq (a b : SeqNum) : (a == b) = decide (dist a b = 0) := by
+  by_cases h : a = b <;> simp [h, dist_eq_zero]
+
+/-- Every number is its base advanced by its distance from it. -/
+theorem eq_add_dist (a b : SeqNum) : b = a.add (dist a b) := (add_dist a b).symm
+
 end SeqNum
 
 end Smollet
