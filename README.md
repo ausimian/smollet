@@ -52,6 +52,7 @@ The design decisions are recorded in [`docs/adr`](docs/adr):
 4. [Socket API compatible with Std.Async.TCP](docs/adr/0004-socket-api.md)
 5. [Milestones, toolchain, versioning and workflow](docs/adr/0005-project-conventions.md)
 6. [Recording the oracle inside smoltcp](docs/adr/0006-recording-the-oracle.md)
+7. [The IO.Error each socket failure raises](docs/adr/0007-socket-errors.md)
 
 ## Licence
 

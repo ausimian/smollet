@@ -2,7 +2,8 @@
 
 ## Status
 
-Accepted.
+Accepted. ADR 0007 corrects the error constructors named below, which
+`IO.Error` does not have, and lists the error for each failure.
 
 ## Context
 

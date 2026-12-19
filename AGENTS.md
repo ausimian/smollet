@@ -28,6 +28,7 @@ the old one.
 - 0004: the socket API, mirroring `Std.Async.TCP`
 - 0005: milestones, toolchain, versioning, workflow
 - 0006: recording the oracle inside the crates.io smoltcp crate
+- 0007: the `IO.Error` each socket failure raises
 
 ## Porting from smoltcp
 
