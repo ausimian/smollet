@@ -1,0 +1,877 @@
+--- a/src/iface/interface/mod.rs
++++ b/src/iface/interface/mod.rs
+@@ -827,6 +827,12 @@
+ }
+ 
+ impl InterfaceInner {
++    /// The interface's addresses, for smollet's TCP test vectors.
++    #[cfg(test)]
++    pub(crate) fn vector_ip_addrs(&self) -> &[IpCidr] {
++        &self.ip_addrs
++    }
++
+     #[allow(unused)] // unused depending on which sockets are enabled
+     pub(crate) fn now(&self) -> Instant {
+         self.now
+--- a/src/socket/tcp/congestion/reno.rs
++++ b/src/socket/tcp/congestion/reno.rs
+@@ -32,6 +32,22 @@
+     }
+ }
+ 
++impl Reno {
++    /// `cwnd`, `mss`, `ssthresh`, `rwnd`, `in_fast_recovery` and
++    /// `in_rto_recovery`, for smollet's test vectors.
++    #[cfg(test)]
++    pub(crate) fn vector_fields(&self) -> (usize, usize, usize, usize, bool, bool) {
++        (
++            self.cwnd,
++            self.mss,
++            self.ssthresh,
++            self.rwnd,
++            self.in_fast_recovery,
++            self.in_rto_recovery,
++        )
++    }
++}
++
+ impl Controller for Reno {
+     fn window(&self) -> usize {
+         self.cwnd
+--- a/src/socket/tcp.rs
++++ b/src/socket/tcp.rs
+@@ -19,6 +19,8 @@
+ };
+ 
+ mod congestion;
++#[cfg(test)]
++mod vectors;
+ 
+ macro_rules! tcp_trace {
+     ($($arg:expr),*) => (net_log!(trace, $($arg),*));
+@@ -3032,8 +3034,304 @@
+     struct TestSocket {
+         socket: Socket<'static>,
+         cx: Context,
++        /// Records the test as a smollet test vector (see `vectors`).
++        vector: vectors::Recorder,
+     }
+ 
++    // The socket calls the tests make, recorded as `call` steps of the test
++    // vector. They shadow the socket's own methods, which `Deref` reaches.
++    impl TestSocket {
++        fn call<T>(
++            &mut self,
++            name: &str,
++            args: Vec<(&str, String)>,
++            call: impl FnOnce(&mut Socket<'static>, &mut Context) -> T,
++            result: impl FnOnce(&T) -> String,
++        ) -> T {
++            let before = self.vector.before(&self.socket, &mut self.cx);
++            let value = call(&mut self.socket, &mut self.cx);
++            let result = result(&value);
++            self.record_call(before, name, args, result);
++            value
++        }
++
++        fn record_call(
++            &mut self,
++            before: Option<vectors::Snapshot>,
++            name: &str,
++            args: Vec<(&str, String)>,
++            result: String,
++        ) {
++            use vectors::{instant, object, string};
++            let fields = vec![
++                ("op", string("call")),
++                ("at", instant(self.cx.now())),
++                ("name", string(name)),
++                ("args", object(&args)),
++                ("result", result),
++            ];
++            self.vector.step(before, &self.socket, &mut self.cx, fields);
++        }
++
++        fn unit(_: &()) -> String {
++            vectors::null()
++        }
++
++        fn send_slice(&mut self, data: &[u8]) -> Result<usize, SendError> {
++            let args = vec![("data", vectors::hex(data))];
++            self.call(
++                "send_slice",
++                args,
++                |s, _| s.send_slice(data),
++                |r| vectors::result(r, |n| vectors::uint(*n as u64)),
++            )
++        }
++
++        /// `Socket::recv`, for closures that return nothing borrowed from
++        /// the buffer, which is all the tests have. The step's `len` is how
++        /// many bytes the closure took.
++        fn recv<F, R>(&mut self, f: F) -> Result<R, RecvError>
++        where
++            F: for<'b> FnOnce(&'b mut [u8]) -> (usize, R),
++        {
++            let before = self.vector.before(&self.socket, &mut self.cx);
++            let received = self.socket.recv(|buffer| {
++                let offered = buffer.to_vec();
++                let (taken, value) = f(buffer);
++                (taken, (offered, taken, value))
++            });
++            let (args, result) = match &received {
++                Ok((offered, taken, _)) => (
++                    vec![("len", vectors::uint(*taken as u64))],
++                    vectors::object(&[(
++                        "ok",
++                        vectors::object(&[
++                            ("offered", vectors::uint(offered.len() as u64)),
++                            ("data", vectors::hex(&offered[..*taken])),
++                        ]),
++                    )]),
++                ),
++                Err(_) => (vec![], vectors::result(&received, |_| vectors::null())),
++            };
++            self.record_call(before, "recv", args, result);
++            received.map(|(_, _, value)| value)
++        }
++
++        fn recv_slice(&mut self, data: &mut [u8]) -> Result<usize, RecvError> {
++            self.slice_call("recv_slice", data, |s, buffer| s.recv_slice(buffer))
++        }
++
++        fn peek_slice(&mut self, data: &mut [u8]) -> Result<usize, RecvError> {
++            self.slice_call("peek_slice", data, |s, buffer| s.peek_slice(buffer))
++        }
++
++        fn slice_call(
++            &mut self,
++            name: &str,
++            data: &mut [u8],
++            call: impl FnOnce(&mut Socket<'static>, &mut [u8]) -> Result<usize, RecvError>,
++        ) -> Result<usize, RecvError> {
++            let args = vec![("len", vectors::uint(data.len() as u64))];
++            let n = self.call(
++                name,
++                args,
++                |s, _| {
++                    let n = call(s, data);
++                    n.map(|n| (n, data[..n].to_vec()))
++                },
++                |r| vectors::result(r, |(_, read)| vectors::hex(read)),
++            );
++            n.map(|(n, _)| n)
++        }
++
++        fn accepts(&mut self, ip_repr: &IpRepr, repr: &TcpRepr) -> bool {
++            let args = vec![
++                ("src_addr", vectors::string(&ip_repr.src_addr().to_string())),
++                ("dst_addr", vectors::string(&ip_repr.dst_addr().to_string())),
++                ("segment", vectors::segment(repr)),
++            ];
++            self.call(
++                "accepts",
++                args,
++                |s, cx| s.accepts(cx, ip_repr, repr),
++                |accepted| vectors::bool(*accepted),
++            )
++        }
++
++        fn poll_at(&mut self) -> PollAt {
++            self.call(
++                "poll_at",
++                vec![],
++                |s, cx| s.poll_at(cx),
++                vectors::poll_at_value,
++            )
++        }
++
++        /// `Socket::dispatch`, for tests that inspect what the socket sends
++        /// themselves.
++        fn dispatch<F, E>(&mut self, emit: F) -> Result<(), E>
++        where
++            F: FnOnce(&mut Context, PacketMeta, (IpRepr, TcpRepr)) -> Result<(), E>,
++        {
++            let at = self.cx.now();
++            let before = self.vector.before(&self.socket, &mut self.cx);
++            let mut emitted = None;
++            let result = self
++                .socket
++                .dispatch(&mut self.cx, |cx, meta, (ip_repr, tcp_repr)| {
++                    emitted = Some((vectors::segment(&tcp_repr), ip_repr.hop_limit()));
++                    emit(cx, meta, (ip_repr, tcp_repr))
++                });
++            let mut fields = vec![
++                ("op", vectors::string("dispatch")),
++                ("at", vectors::instant(at)),
++            ];
++            let outcome = match (&result, &emitted) {
++                (Ok(()), Some(_)) => "segment",
++                (Ok(()), None) => "nothing",
++                (Err(_), _) => "error",
++            };
++            fields.push(("result", vectors::string(outcome)));
++            // The test's closure stands in for the device. No test refuses a
++            // segment, so the format has no way to say so.
++            assert!(
++                !(result.is_err() && emitted.is_some()),
++                "a refused segment cannot be recorded"
++            );
++            if let Some((segment, hop_limit)) = emitted {
++                fields.push(("segment", segment));
++                fields.push(("hop_limit", vectors::uint(hop_limit.into())));
++                fields.push(("psh_compared", vectors::bool(true)));
++            }
++            self.vector.step(before, &self.socket, &mut self.cx, fields);
++            result
++        }
++
++        fn listen<T: Into<IpListenEndpoint>>(&mut self, endpoint: T) -> Result<(), ListenError> {
++            let endpoint = endpoint.into();
++            let args = vec![("local", vectors::listen_endpoint(&endpoint))];
++            self.call(
++                "listen",
++                args,
++                |s, _| s.listen(endpoint),
++                |r| vectors::result(r, Self::unit),
++            )
++        }
++
++        fn connect<T, U>(&mut self, remote: T, local: U) -> Result<(), ConnectError>
++        where
++            T: Into<IpEndpoint>,
++            U: Into<IpListenEndpoint>,
++        {
++            let (remote, local) = (remote.into(), local.into());
++            let args = vec![
++                ("remote", vectors::string(&remote.to_string())),
++                ("local", vectors::listen_endpoint(&local)),
++            ];
++            self.call(
++                "connect",
++                args,
++                |s, cx| s.connect(cx, remote, local),
++                |r| vectors::result(r, Self::unit),
++            )
++        }
++
++        fn close(&mut self) {
++            self.call("close", vec![], |s, _| s.close(), Self::unit)
++        }
++
++        fn abort(&mut self) {
++            self.call("abort", vec![], |s, _| s.abort(), Self::unit)
++        }
++
++        fn reset(&mut self) {
++            self.call("reset", vec![], |s, _| s.reset(), Self::unit)
++        }
++
++        fn set_timeout(&mut self, timeout: Option<Duration>) {
++            let args = vec![("timeout", vectors::option(timeout, vectors::duration))];
++            self.call(
++                "set_timeout",
++                args,
++                |s, _| s.set_timeout(timeout),
++                Self::unit,
++            )
++        }
++
++        fn set_ack_delay(&mut self, delay: Option<Duration>) {
++            let args = vec![("delay", vectors::option(delay, vectors::duration))];
++            self.call(
++                "set_ack_delay",
++                args,
++                |s, _| s.set_ack_delay(delay),
++                Self::unit,
++            )
++        }
++
++        fn set_nagle_enabled(&mut self, enabled: bool) {
++            let args = vec![("enabled", vectors::bool(enabled))];
++            self.call(
++                "set_nagle_enabled",
++                args,
++                |s, _| s.set_nagle_enabled(enabled),
++                Self::unit,
++            )
++        }
++
++        fn set_keep_alive(&mut self, interval: Option<Duration>) {
++            let args = vec![("interval", vectors::option(interval, vectors::duration))];
++            self.call(
++                "set_keep_alive",
++                args,
++                |s, _| s.set_keep_alive(interval),
++                Self::unit,
++            )
++        }
++
++        fn set_hop_limit(&mut self, hop_limit: Option<u8>) {
++            let args = vec![(
++                "hop_limit",
++                vectors::option(hop_limit, |v| vectors::uint(v.into())),
++            )];
++            self.call(
++                "set_hop_limit",
++                args,
++                |s, _| s.set_hop_limit(hop_limit),
++                Self::unit,
++            )
++        }
++
++        fn set_congestion_control(&mut self, control: CongestionControl) {
++            let name = match control {
++                CongestionControl::None => "none",
++                #[cfg(feature = "socket-tcp-reno")]
++                CongestionControl::Reno => "reno",
++                #[cfg(feature = "socket-tcp-cubic")]
++                CongestionControl::Cubic => "cubic",
++            };
++            let args = vec![("control", vectors::string(name))];
++            self.call(
++                "set_congestion_control",
++                args,
++                |s, _| s.set_congestion_control(control),
++                Self::unit,
++            )
++        }
++
++        fn set_tsval_generator(&mut self, generator: Option<TcpTimestampGenerator>) {
++            let args = vec![(
++                "tsval",
++                vectors::option(generator, |generate| vectors::uint(generate().into())),
++            )];
++            self.call(
++                "set_tsval_generator",
++                args,
++                |s, _| s.set_tsval_generator(generator),
++                Self::unit,
++            )
++        }
++    }
++
+     impl Deref for TestSocket {
+         type Target = Socket<'static>;
+         fn deref(&self) -> &Self::Target {
+@@ -3064,25 +3362,42 @@
+         });
+         net_trace!("send: {}", repr);
+ 
++        let before = socket.vector.before(&socket.socket, &mut socket.cx);
+         assert!(socket.socket.accepts(&mut socket.cx, &ip_repr, repr));
+ 
+-        match socket.socket.process(&mut socket.cx, &ip_repr, repr) {
++        let reply = match socket.socket.process(&mut socket.cx, &ip_repr, repr) {
+             Some((_ip_repr, repr)) => {
+                 net_trace!("recv: {}", repr);
+                 Some(repr)
+             }
+             None => None,
+-        }
++        };
++        let fields = vec![
++            ("op", vectors::string("input")),
++            ("at", vectors::instant(timestamp)),
++            ("src_addr", vectors::string(&ip_repr.src_addr().to_string())),
++            ("dst_addr", vectors::string(&ip_repr.dst_addr().to_string())),
++            ("segment", vectors::segment(repr)),
++            ("reply", vectors::option(reply.as_ref(), vectors::segment)),
++        ];
++        socket
++            .vector
++            .step(before, &socket.socket, &mut socket.cx, fields);
++        reply
+     }
+ 
++    /// Dispatches one segment. `exact` is whether the test compares the PSH
++    /// flag, which most ignore.
+     #[track_caller]
+-    fn recv<F>(socket: &mut TestSocket, timestamp: Instant, mut f: F)
++    fn recv<F>(socket: &mut TestSocket, timestamp: Instant, exact: bool, mut f: F)
+     where
+         F: FnMut(Result<TcpRepr, ()>),
+     {
+         socket.cx.set_now(timestamp);
++        let before = socket.vector.before(&socket.socket, &mut socket.cx);
+ 
+         let mut sent = 0;
++        let mut emitted = None;
+         let result = socket
+             .socket
+             .dispatch(&mut socket.cx, |_, _, (ip_repr, tcp_repr)| {
+@@ -3093,17 +3408,36 @@
+ 
+                 net_trace!("recv: {}", tcp_repr);
+                 sent += 1;
++                emitted = Some((vectors::segment(&tcp_repr), ip_repr.hop_limit()));
+                 Ok(f(Ok(tcp_repr)))
+             });
++        let mut fields = vec![
++            ("op", vectors::string("dispatch")),
++            ("at", vectors::instant(timestamp)),
++        ];
+         match result {
+-            Ok(()) => assert_eq!(sent, 1, "Exactly one packet should be sent"),
+-            Err(e) => f(Err(e)),
++            Ok(()) => {
++                assert_eq!(sent, 1, "Exactly one packet should be sent");
++                let (segment, hop_limit) = emitted.take().unwrap();
++                fields.push(("result", vectors::string("segment")));
++                fields.push(("segment", segment));
++                fields.push(("hop_limit", vectors::uint(hop_limit.into())));
++                fields.push(("psh_compared", vectors::bool(exact)));
++            }
++            Err(e) => {
++                fields.push(("result", vectors::string("error")));
++                f(Err(e))
++            }
+         }
++        socket
++            .vector
++            .step(before, &socket.socket, &mut socket.cx, fields);
+     }
+ 
+     #[track_caller]
+     fn recv_nothing(socket: &mut TestSocket, timestamp: Instant) {
+         socket.cx.set_now(timestamp);
++        let before = socket.vector.before(&socket.socket, &mut socket.cx);
+ 
+         let mut fail = false;
+         let result: Result<(), ()> = socket.socket.dispatch(&mut socket.cx, |_, _, _| {
+@@ -3114,7 +3448,15 @@
+             panic!("Should not send a packet")
+         }
+ 
+-        assert_eq!(result, Ok(()))
++        assert_eq!(result, Ok(()));
++        let fields = vec![
++            ("op", vectors::string("dispatch")),
++            ("at", vectors::instant(timestamp)),
++            ("result", vectors::string("nothing")),
++        ];
++        socket
++            .vector
++            .step(before, &socket.socket, &mut socket.cx, fields);
+     }
+ 
+     #[collapse_debuginfo(yes)]
+@@ -3142,7 +3484,7 @@
+         ($socket:ident, $result:expr) =>
+             (recv!($socket, time 0, $result));
+         ($socket:ident, time $time:expr, $result:expr) =>
+-            (recv(&mut $socket, Instant::from_millis($time), |result| {
++            (recv(&mut $socket, Instant::from_millis($time), false, |result| {
+                 // Most of the time we don't care about the PSH flag.
+                 let result = result.map(|mut repr| {
+                     repr.control = repr.control.quash_psh();
+@@ -3151,7 +3493,7 @@
+                 assert_eq!(result, $result)
+             }));
+         ($socket:ident, time $time:expr, $result:expr, exact) =>
+-            (recv(&mut $socket, Instant::from_millis($time), |repr| assert_eq!(repr, $result)));
++            (recv(&mut $socket, Instant::from_millis($time), true, |repr| assert_eq!(repr, $result)));
+     }
+ 
+     #[collapse_debuginfo(yes)]
+@@ -3187,10 +3529,9 @@
+         let tx_buffer = SocketBuffer::new(vec![0; tx_len]);
+         let mut socket = Socket::new(rx_buffer, tx_buffer);
+         socket.set_ack_delay(None);
+-        TestSocket {
+-            socket,
+-            cx: iface.inner,
+-        }
++        let mut cx = iface.inner;
++        let vector = vectors::Recorder::new(&socket, &mut cx);
++        TestSocket { socket, cx, vector }
+     }
+ 
+     fn socket_syn_received_with_buffer_sizes(tx_len: usize, rx_len: usize) -> TestSocket {
+@@ -3322,7 +3663,7 @@
+             control: TcpControl::Syn,
+             ..SEND_TEMPL
+         };
+-        assert!(!s.socket.accepts(&mut s.cx, &SEND_IP_TEMPL, &tcp_repr));
++        assert!(!s.accepts(&SEND_IP_TEMPL, &tcp_repr));
+     }
+ 
+     #[test]
+@@ -3335,7 +3676,7 @@
+             control: TcpControl::Syn,
+             ..SEND_TEMPL
+         };
+-        assert!(!s.socket.accepts(&mut s.cx, &SEND_IP_TEMPL, &tcp_repr));
++        assert!(!s.accepts(&SEND_IP_TEMPL, &tcp_repr));
+     }
+ 
+     #[test]
+@@ -3533,7 +3874,7 @@
+             ack_number: Some(LOCAL_SEQ),
+             ..SEND_TEMPL
+         };
+-        assert!(!s.socket.accepts(&mut s.cx, &SEND_IP_TEMPL, &tcp_repr));
++        assert!(!s.accepts(&SEND_IP_TEMPL, &tcp_repr));
+ 
+         assert_eq!(s.state, State::Listen);
+     }
+@@ -3547,7 +3888,7 @@
+             ack_number: None,
+             ..SEND_TEMPL
+         };
+-        assert!(!s.socket.accepts(&mut s.cx, &SEND_IP_TEMPL, &tcp_repr));
++        assert!(!s.accepts(&SEND_IP_TEMPL, &tcp_repr));
+         assert_eq!(s.state, State::Listen);
+     }
+ 
+@@ -3841,22 +4182,18 @@
+     fn test_connect_validation() {
+         let mut s = socket();
+         assert_eq!(
+-            s.socket
+-                .connect(&mut s.cx, REMOTE_END, (IpvXAddress::UNSPECIFIED, 0)),
++            s.connect(REMOTE_END, (IpvXAddress::UNSPECIFIED, 0)),
+             Err(ConnectError::Unaddressable)
+         );
+         assert_eq!(
+-            s.socket
+-                .connect(&mut s.cx, REMOTE_END, (IpvXAddress::UNSPECIFIED, 1024)),
++            s.connect(REMOTE_END, (IpvXAddress::UNSPECIFIED, 1024)),
+             Err(ConnectError::Unaddressable)
+         );
+         assert_eq!(
+-            s.socket
+-                .connect(&mut s.cx, (IpvXAddress::UNSPECIFIED, 0), LOCAL_END),
++            s.connect((IpvXAddress::UNSPECIFIED, 0), LOCAL_END),
+             Err(ConnectError::Unaddressable)
+         );
+-        s.socket
+-            .connect(&mut s.cx, REMOTE_END, LOCAL_END)
++        s.connect(REMOTE_END, LOCAL_END)
+             .expect("Connect failed with valid parameters");
+         assert_eq!(s.tuple, Some(TUPLE));
+     }
+@@ -3865,8 +4202,7 @@
+     fn test_connect() {
+         let mut s = socket();
+         s.local_seq_no = LOCAL_SEQ;
+-        s.socket
+-            .connect(&mut s.cx, REMOTE_END, LOCAL_END.port)
++        s.connect(REMOTE_END, LOCAL_END.port)
+             .unwrap();
+         assert_eq!(s.tuple, Some(TUPLE));
+         recv!(
+@@ -3899,8 +4235,7 @@
+     fn test_connect_synack_tiny_mss_is_clamped() {
+         let mut s = socket();
+         s.local_seq_no = LOCAL_SEQ;
+-        s.socket
+-            .connect(&mut s.cx, REMOTE_END, LOCAL_END.port)
++        s.connect(REMOTE_END, LOCAL_END.port)
+             .unwrap();
+         recv!(
+             s,
+@@ -3933,8 +4268,7 @@
+     fn test_connect_synack_zero_mss_is_ignored() {
+         let mut s = socket();
+         s.local_seq_no = LOCAL_SEQ;
+-        s.socket
+-            .connect(&mut s.cx, REMOTE_END, LOCAL_END.port)
++        s.connect(REMOTE_END, LOCAL_END.port)
+             .unwrap();
+         recv!(
+             s,
+@@ -3966,14 +4300,14 @@
+     #[test]
+     fn test_connect_unspecified_local() {
+         let mut s = socket();
+-        assert_eq!(s.socket.connect(&mut s.cx, REMOTE_END, 80), Ok(()));
++        assert_eq!(s.connect(REMOTE_END, 80), Ok(()));
+     }
+ 
+     #[test]
+     fn test_connect_specified_local() {
+         let mut s = socket();
+         assert_eq!(
+-            s.socket.connect(&mut s.cx, REMOTE_END, (REMOTE_ADDR, 80)),
++            s.connect(REMOTE_END, (REMOTE_ADDR, 80)),
+             Ok(())
+         );
+     }
+@@ -3981,9 +4315,9 @@
+     #[test]
+     fn test_connect_twice() {
+         let mut s = socket();
+-        assert_eq!(s.socket.connect(&mut s.cx, REMOTE_END, 80), Ok(()));
++        assert_eq!(s.connect(REMOTE_END, 80), Ok(()));
+         assert_eq!(
+-            s.socket.connect(&mut s.cx, REMOTE_END, 80),
++            s.connect(REMOTE_END, 80),
+             Err(ConnectError::InvalidState)
+         );
+     }
+@@ -3992,7 +4326,7 @@
+     fn test_syn_sent_sanity() {
+         let mut s = socket();
+         s.local_seq_no = LOCAL_SEQ;
+-        s.socket.connect(&mut s.cx, REMOTE_END, LOCAL_END).unwrap();
++        s.connect(REMOTE_END, LOCAL_END).unwrap();
+         sanity!(s, socket_syn_sent());
+     }
+ 
+@@ -4416,7 +4750,7 @@
+             let mut s = socket_with_buffer_sizes(64, *buffer_size);
+             s.local_seq_no = LOCAL_SEQ;
+             assert_eq!(s.remote_win_shift, *shift_amt);
+-            s.socket.connect(&mut s.cx, REMOTE_END, LOCAL_END).unwrap();
++            s.connect(REMOTE_END, LOCAL_END).unwrap();
+             recv!(
+                 s,
+                 [TcpRepr {
+@@ -5278,8 +5612,7 @@
+         let mut s = socket();
+         s.set_tsval_generator(Some(|| 1));
+         s.local_seq_no = LOCAL_SEQ;
+-        s.socket
+-            .connect(&mut s.cx, REMOTE_END, LOCAL_END.port)
++        s.connect(REMOTE_END, LOCAL_END.port)
+             .unwrap();
+         recv!(
+             s,
+@@ -8566,15 +8899,14 @@
+     fn test_listen_timeout() {
+         let mut s = socket_listen();
+         s.set_timeout(Some(Duration::from_millis(100)));
+-        assert_eq!(s.socket.poll_at(&mut s.cx), PollAt::Ingress);
++        assert_eq!(s.poll_at(), PollAt::Ingress);
+     }
+ 
+     #[test]
+     fn test_connect_timeout() {
+         let mut s = socket();
+         s.local_seq_no = LOCAL_SEQ;
+-        s.socket
+-            .connect(&mut s.cx, REMOTE_END, LOCAL_END.port)
++        s.connect(REMOTE_END, LOCAL_END.port)
+             .unwrap();
+         s.set_timeout(Some(Duration::from_millis(100)));
+         recv!(s, time 150, Ok(TcpRepr {
+@@ -8588,7 +8920,7 @@
+         }));
+         assert_eq!(s.state, State::SynSent);
+         assert_eq!(
+-            s.socket.poll_at(&mut s.cx),
++            s.poll_at(),
+             PollAt::Time(Instant::from_millis(250))
+         );
+         recv!(s, time 250, Ok(TcpRepr {
+@@ -8607,11 +8939,11 @@
+         s.set_timeout(Some(Duration::from_millis(2000)));
+         recv_nothing!(s, time 250);
+         assert_eq!(
+-            s.socket.poll_at(&mut s.cx),
++            s.poll_at(),
+             PollAt::Time(Instant::from_millis(2250))
+         );
+         s.send_slice(b"abcdef").unwrap();
+-        assert_eq!(s.socket.poll_at(&mut s.cx), PollAt::Now);
++        assert_eq!(s.poll_at(), PollAt::Now);
+         recv!(s, time 255, Ok(TcpRepr {
+             seq_number: LOCAL_SEQ + 1,
+             ack_number: Some(REMOTE_SEQ + 1),
+@@ -8619,7 +8951,7 @@
+             ..RECV_TEMPL
+         }));
+         assert_eq!(
+-            s.socket.poll_at(&mut s.cx),
++            s.poll_at(),
+             PollAt::Time(Instant::from_millis(1255))
+         );
+         recv!(s, time 1255, Ok(TcpRepr {
+@@ -8629,7 +8961,7 @@
+             ..RECV_TEMPL
+         }));
+         assert_eq!(
+-            s.socket.poll_at(&mut s.cx),
++            s.poll_at(),
+             PollAt::Time(Instant::from_millis(2255))
+         );
+         recv!(s, time 2255, Ok(TcpRepr {
+@@ -8654,7 +8986,7 @@
+         }));
+         recv_nothing!(s, time 100);
+         assert_eq!(
+-            s.socket.poll_at(&mut s.cx),
++            s.poll_at(),
+             PollAt::Time(Instant::from_millis(150))
+         );
+         send!(s, time 105, TcpRepr {
+@@ -8663,7 +8995,7 @@
+             ..SEND_TEMPL
+         });
+         assert_eq!(
+-            s.socket.poll_at(&mut s.cx),
++            s.poll_at(),
+             PollAt::Time(Instant::from_millis(155))
+         );
+         recv!(s, time 155, Ok(TcpRepr {
+@@ -8674,7 +9006,7 @@
+         }));
+         recv_nothing!(s, time 155);
+         assert_eq!(
+-            s.socket.poll_at(&mut s.cx),
++            s.poll_at(),
+             PollAt::Time(Instant::from_millis(205))
+         );
+         recv_nothing!(s, time 200);
+@@ -8732,14 +9064,14 @@
+         s.set_timeout(Some(Duration::from_millis(200)));
+         s.remote_last_ts = Some(Instant::from_millis(100));
+         s.abort();
+-        assert_eq!(s.socket.poll_at(&mut s.cx), PollAt::Now);
++        assert_eq!(s.poll_at(), PollAt::Now);
+         recv!(s, time 100, Ok(TcpRepr {
+             control:    TcpControl::Rst,
+             seq_number: LOCAL_SEQ + 1,
+             ack_number: Some(REMOTE_SEQ + 1),
+             ..RECV_TEMPL
+         }));
+-        assert_eq!(s.socket.poll_at(&mut s.cx), PollAt::Ingress);
++        assert_eq!(s.poll_at(), PollAt::Ingress);
+     }
+ 
+     // =========================================================================================//
+@@ -8770,7 +9102,7 @@
+         s.set_keep_alive(Some(Duration::from_millis(100)));
+ 
+         // drain the forced keep-alive packet
+-        assert_eq!(s.socket.poll_at(&mut s.cx), PollAt::Now);
++        assert_eq!(s.poll_at(), PollAt::Now);
+         recv!(s, time 0, Ok(TcpRepr {
+             seq_number: LOCAL_SEQ,
+             ack_number: Some(REMOTE_SEQ + 1),
+@@ -8779,7 +9111,7 @@
+         }));
+ 
+         assert_eq!(
+-            s.socket.poll_at(&mut s.cx),
++            s.poll_at(),
+             PollAt::Time(Instant::from_millis(100))
+         );
+         recv_nothing!(s, time 95);
+@@ -8791,7 +9123,7 @@
+         }));
+ 
+         assert_eq!(
+-            s.socket.poll_at(&mut s.cx),
++            s.poll_at(),
+             PollAt::Time(Instant::from_millis(200))
+         );
+         recv_nothing!(s, time 195);
+@@ -8808,7 +9140,7 @@
+             ..SEND_TEMPL
+         });
+         assert_eq!(
+-            s.socket.poll_at(&mut s.cx),
++            s.poll_at(),
+             PollAt::Time(Instant::from_millis(350))
+         );
+         recv_nothing!(s, time 345);
+@@ -8830,7 +9162,7 @@
+ 
+         s.set_hop_limit(Some(0x2a));
+         assert_eq!(
+-            s.socket.dispatch(&mut s.cx, |_, _, (ip_repr, _)| {
++            s.dispatch(|_, _, (ip_repr, _)| {
+                 assert_eq!(ip_repr.hop_limit(), 0x2a);
+                 Ok::<_, ()>(())
+             }),
+@@ -9463,7 +9795,7 @@
+         let mut s = socket_established();
+         s.remote_mss = 6;
+         s.send_slice(b"abcdef0").unwrap();
+-        s.socket.close();
++        s.close();
+ 
+         recv!(s, time 0, Ok(TcpRepr {
+             control:    TcpControl::None,
+@@ -9497,7 +9829,7 @@
+             dst_port: LOCAL_PORT + 1,
+             ..SEND_TEMPL
+         };
+-        assert!(!s.socket.accepts(&mut s.cx, &SEND_IP_TEMPL, &tcp_repr));
++        assert!(!s.accepts(&SEND_IP_TEMPL, &tcp_repr));
+ 
+         let tcp_repr = TcpRepr {
+             seq_number: REMOTE_SEQ + 1,
+@@ -9505,7 +9837,7 @@
+             src_port: REMOTE_PORT + 1,
+             ..SEND_TEMPL
+         };
+-        assert!(!s.socket.accepts(&mut s.cx, &SEND_IP_TEMPL, &tcp_repr));
++        assert!(!s.accepts(&SEND_IP_TEMPL, &tcp_repr));
+     }
+ 
+     #[test]
+@@ -9526,7 +9858,7 @@
+             payload_len: tcp_repr.buffer_len(),
+             hop_limit: 64,
+         });
+-        assert!(s.socket.accepts(&mut s.cx, &ip_repr, &tcp_repr));
++        assert!(s.accepts(&ip_repr, &tcp_repr));
+ 
+         let ip_repr_wrong_src = IpReprIpvX(IpvXRepr {
+             src_addr: OTHER_ADDR,
+@@ -9535,7 +9867,7 @@
+             payload_len: tcp_repr.buffer_len(),
+             hop_limit: 64,
+         });
+-        assert!(!s.socket.accepts(&mut s.cx, &ip_repr_wrong_src, &tcp_repr));
++        assert!(!s.accepts(&ip_repr_wrong_src, &tcp_repr));
+ 
+         let ip_repr_wrong_dst = IpReprIpvX(IpvXRepr {
+             src_addr: REMOTE_ADDR,
+@@ -9544,7 +9876,7 @@
+             payload_len: tcp_repr.buffer_len(),
+             hop_limit: 64,
+         });
+-        assert!(!s.socket.accepts(&mut s.cx, &ip_repr_wrong_dst, &tcp_repr));
++        assert!(!s.accepts(&ip_repr_wrong_dst, &tcp_repr));
+     }
+ 
+     // =========================================================================================//
+@@ -9748,8 +10080,7 @@
+         s.set_tsval_generator(Some(|| 1));
+         assert!(s.timestamp_enabled());
+         s.local_seq_no = LOCAL_SEQ;
+-        s.socket
+-            .connect(&mut s.cx, REMOTE_END, LOCAL_END.port)
++        s.connect(REMOTE_END, LOCAL_END.port)
+             .unwrap();
+         assert_eq!(s.tuple, Some(TUPLE));
+         recv!(
+@@ -9797,8 +10128,7 @@
+         // s.set_timestamp(false); // commented to alert if the default state changes
+         assert!(!s.timestamp_enabled());
+         s.local_seq_no = LOCAL_SEQ;
+-        s.socket
+-            .connect(&mut s.cx, REMOTE_END, LOCAL_END.port)
++        s.connect(REMOTE_END, LOCAL_END.port)
+             .unwrap();
+         assert_eq!(s.tuple, Some(TUPLE));
+         recv!(
+--- a/src/storage/ring_buffer.rs
++++ b/src/storage/ring_buffer.rs
+@@ -45,6 +45,12 @@
+         }
+     }
+ 
++    /// Where the data starts in storage, for smollet's test vectors.
++    #[cfg(test)]
++    pub(crate) fn vector_read_at(&self) -> usize {
++        self.read_at
++    }
++
+     /// Clear the ring buffer.
+     pub fn clear(&mut self) {
+         self.read_at = 0;

@@ -6,10 +6,10 @@ with kernel-checked proofs about its TCP implementation.
 ## Status
 
 M0 is merged: IPv4 and TCP wire formats, the Internet checksum and sequence
-numbers, with round-trip and checksum proofs. Next is M1: an `oracle/` Rust
-crate that records smoltcp's 238 `tcp.rs` tests as JSON vectors, and the
-pure TCP engine that replays them. Update this section when a milestone
-merges.
+numbers, with round-trip and checksum proofs. M1 is in progress: `oracle/`
+records smoltcp 0.14.0's 195 `tcp.rs` socket tests as JSON vectors (191 of
+them; see `oracle/README.md`), and `lake test` replays them. Next is the pure
+TCP engine that passes them. Update this section when a milestone merges.
 
 ## Design
 
@@ -22,6 +22,7 @@ the old one.
 - 0003: what is proved, the axiom policy, sequence numbers
 - 0004: the socket API, mirroring `Std.Async.TCP`
 - 0005: milestones, toolchain, versioning, workflow
+- 0006: recording the oracle inside the crates.io smoltcp crate
 
 ## Porting from smoltcp
 
@@ -35,6 +36,14 @@ the old one.
 - Map Rust's sequence-number operators one to one: `<` to `slt`, `<=` to
   `sle`, `>` to `sgt`, `>=` to `sge`. At exactly 2³¹ apart `sgt a b` and
   `slt b a` disagree, so each operator needs its own function.
+
+## Test vectors
+
+- `Tests/vectors/tcp` is generated: never edit it by hand. Regenerate with
+  `python3 oracle/generate.py`, and check with `--check`. Changing the
+  recorder or the format follows `oracle/README.md`.
+- `Lean.Data.Json` is for `Tests` only. `Smollet` imports core and Std alone
+  (ADR 0003).
 
 ## Proofs
 
