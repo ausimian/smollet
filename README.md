@@ -1,0 +1,54 @@
+# smollet
+
+A user-mode TCP/IP stack for Lean 4, with machine-checked proofs about its
+TCP implementation.
+
+smollet ports the TCP state machine of [smoltcp](https://github.com/smoltcp-rs/smoltcp)
+0.14.0, as vendored in [smolnet](https://github.com/ausimian/smolnet), to
+Lean. Its socket API will mirror Lean's own `Std.Async.TCP`, so code written
+for OS sockets can run over a smollet stack. The application supplies the
+link, which carries raw IP packets: a TUN device, a tunnel, or an in-memory
+pair for tests and simulations.
+
+**Status: early (milestone M0).** The IPv4 and TCP wire formats, the Internet
+checksum and TCP sequence-number arithmetic are implemented and proved. The
+TCP engine, the stack and the socket API are not written yet.
+
+## What is proved so far
+
+| Theorem | Statement |
+|---|---|
+| `Smollet.Wire.TcpRepr.parse_emit` | Parsing an emitted TCP segment (checksum verified) recovers it, for any well-formed segment |
+| `Smollet.Wire.Ipv4Repr.parse_emit` | Parsing an emitted IPv4 packet recovers its header and payload |
+| `Smollet.Checksum.verify_fill`, `verify_fill_pseudo` | Filling a zeroed checksum field makes verification pass, with or without a pseudo-header |
+| `Smollet.Checksum.sumFrom_eq` | The executable checksum loop computes the specified sum |
+| `Smollet.SeqNum.slt_iff_dist`, `slt_trans`, `sle_trans` | Wrapping sequence-number comparison, characterised by forward distance, and transitivity within 2³¹ |
+
+Every declaration depends only on Lean's standard axioms (`propext`,
+`Quot.sound`, `Classical.choice`): no `sorry`, `native_decide` or
+`bv_decide`. The `Checks` library enforces this on every build.
+
+## Building
+
+```sh
+lake build            # the library
+lake test             # wire-format fixtures from smoltcp's own tests
+lake build Checks     # the axioms check
+```
+
+The toolchain is pinned in `lean-toolchain` (Lean v4.37.1).
+
+## Design
+
+The design decisions are recorded in [`docs/adr`](docs/adr):
+
+1. [Scope and architecture](docs/adr/0001-scope-and-architecture.md)
+2. [smoltcp as behavioural reference and test oracle](docs/adr/0002-smoltcp-reference-and-oracle.md)
+3. [What is proved, and proof hygiene](docs/adr/0003-proofs.md)
+4. [Socket API compatible with Std.Async.TCP](docs/adr/0004-socket-api.md)
+5. [Milestones, toolchain, versioning and workflow](docs/adr/0005-project-conventions.md)
+
+## Licence
+
+MIT; see [LICENSE](LICENSE). smollet is derived from smoltcp, which is
+licensed under 0BSD, and from smolnet's patches to it, which are MIT.
