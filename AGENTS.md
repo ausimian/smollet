@@ -23,11 +23,14 @@ four slices, each its own PR:
    `proto-ipv4`, `socket-tcp` and `auto-icmp-echo-reply`, with ADR 0004's
    listeners and backlog, RFC 6528 initial sequence numbers
    (`Smollet.TCP.Isn`) and ephemeral ports.
-2. Next: links (loopback and a lossy in-memory pair) and the shell (`Stack`
-   with its mutex, promises and timer task). It needs `ingress` and
-   `egress` to report which sockets and listeners changed, and a decision
-   on whether a link can report capacity before sending.
-3. The socket API of ADR 0004, raising the errors of ADR 0007.
+2. In review: links (`Smollet.Link`: loopback and a lossy in-memory
+   pair) and the shell (`Smollet.Stack`: a task that owns the interface,
+   ADR 0008), with the interface recording which sockets and listeners
+   each step changes.
+3. Next: the socket API of ADR 0004 on `Stack.step` and
+   `Stack.waitUntil`, raising the errors of ADR 0007. `Socket` does not
+   record why a connection closed (reset, refused, timed out), so the
+   interface needs to before the errors can be told apart.
 4. The throughput benchmark in CI, reporting without failing the build.
 
 Update this section when a slice or milestone merges.
@@ -45,6 +48,8 @@ the old one.
 - 0005: milestones, toolchain, versioning, workflow
 - 0006: recording the oracle inside the crates.io smoltcp crate
 - 0007: the `IO.Error` each socket failure raises
+- 0008: the shell, a task that owns the interface, and links without
+  capacity
 
 ## Porting from smoltcp
 
@@ -94,7 +99,12 @@ the old one.
   uniquely referenced. Take a socket out of the interface before changing
   it (`Interface.withSlot`), never read it with `socket?` and write it back.
   A copy shows as time per byte growing with buffer capacity.
-- The shell's `IO` code (`Std.Mutex`, `IO.Promise`, `partial` loops) passes
+- An object another thread can reach is marked multi-threaded and is never
+  updated in place, whatever its reference count (ADR 0008). Keep the
+  interface inside the stack's owner task: never put it in a `Std.Mutex`
+  or `IO.Ref` that tasks share, and hand callers fresh values, not parts
+  of it. `dbgTraceIfShared` reports a multi-threaded object as shared.
+- The shell's `IO` code (channels, `IO.Promise`, `partial` loops) passes
   the axioms check, so it lives in `Smollet` with the engine.
 
 ## Before committing
