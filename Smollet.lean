@@ -19,3 +19,5 @@ import Smollet.TCP.Isn
 import Smollet.Interface
 import Smollet.Link
 import Smollet.Stack
+import Smollet.Errno
+import Smollet.Async.TCP

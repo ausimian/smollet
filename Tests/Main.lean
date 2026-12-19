@@ -7,6 +7,7 @@ import Tests.Engine
 import Tests.Invariants
 import Tests.Interface
 import Tests.Stack
+import Tests.Socket
 
 open Smollet.Tests in
 def main : IO UInt32 :=
@@ -16,4 +17,4 @@ def main : IO UInt32 :=
     ("rtt estimator", Congestion.rtt), ("timer", Congestion.timer), ("reno", Congestion.reno),
     ("vectors", Replay.suite), ("engine", Engine.suite),
     ("invariants", Invariants.suite), ("interface", Interface.suite),
-    ("stack", Stack.suite)]
+    ("stack", Stack.suite), ("socket api", Socket.suite)]

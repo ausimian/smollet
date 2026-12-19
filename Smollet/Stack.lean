@@ -84,6 +84,16 @@ structure Config where
   isnSecret : Option IsnSecret := none
   /-- Where the search for an ephemeral port starts: random unless given. -/
   firstPort : Option UInt16 := none
+  /-- The receive buffer of each connection the socket API makes, in
+  bytes. At most 1 GiB, as smoltcp requires. -/
+  rxCapacity : Nat := 65536
+  /-- The send buffer of each connection the socket API makes, in bytes. -/
+  txCapacity : Nat := 65536
+  /-- The user timeout of each connection the socket API makes: a
+  connection that hears nothing from its peer for this long while it has
+  something to send, or while keep-alives are on, is aborted with
+  `ETIMEDOUT` (ADR 0009). `none`, smoltcp's default, waits forever. -/
+  timeout : Option Duration := none
 
 /-- What a waiting call waits for a change to. -/
 inductive Waitable where
@@ -99,13 +109,18 @@ structure Call where
   hands its result to the caller when it finished, or `none` when it cannot
   finish yet, in which case it must leave the interface unchanged. -/
   attempt : Instant → Interface → Interface × Option (BaseIO Unit)
-  /-- Fail the call: the stack has stopped. -/
+  /-- Fail the call: the stack has stopped, or the call was cancelled. -/
   fail : IO.Error → BaseIO Unit
+  /-- Whether `Stack.cancelWaits` may drop the call while it waits: true
+  for a selector's wait for readiness. -/
+  cancellable : Bool := false
 
 /-- What the owner receives. -/
 inductive Message where
   | packet (frame : ByteArray)
   | call (c : Call)
+  /-- Fail the cancellable calls waiting on a socket or listener. -/
+  | cancel (on : Waitable)
 
 /-- The calls waiting in the owner, by what they wait on. -/
 structure Waiters where
@@ -133,6 +148,20 @@ def take (w : Waiters) (changes : Interface.Changes) : Array Call × Waiters := 
       w := { w with listeners := w.listeners.erase h }
   return (out, w)
 
+/-- Remove and return the cancellable calls waiting on `on`. -/
+def cancel (w : Waiters) (on : Waitable) : Array Call × Waiters :=
+  let split (cs : Array Call) := (cs.filter (·.cancellable), cs.filter (!·.cancellable))
+  let keep {κ : Type} [BEq κ] [Hashable κ] (m : Std.HashMap κ (Array Call)) (k : κ) :
+      Array Call × Std.HashMap κ (Array Call) :=
+    match m[k]? with
+    | none => (#[], m)
+    | some cs =>
+      let (gone, rest) := split cs
+      (gone, if rest.isEmpty then m.erase k else m.insert k rest)
+  match on with
+  | .socket h => let (gone, m) := keep w.sockets h; (gone, { w with sockets := m })
+  | .listener h => let (gone, m) := keep w.listeners h; (gone, { w with listeners := m })
+
 /-- Every waiting call. -/
 def all (w : Waiters) : Array Call :=
   let out := w.sockets.fold (init := #[]) fun acc _ cs => acc ++ cs
@@ -149,11 +178,19 @@ structure Stack where
   clock : IO Instant
   /-- Resolved once the owner has finished. -/
   finished : IO.Promise Unit
+  /-- The buffer sizes and user timeout of the socket API's connections. -/
+  rxCapacity : Nat
+  txCapacity : Nat
+  timeout : Option Duration
 
 namespace Stack
 
 /-- The error a call on a stopped stack raises. -/
 def stoppedError : IO.Error := .userError "smollet: the stack has been stopped"
+
+/-- The error a cancelled wait fails with. Nobody sees it: a wait is
+cancelled once its selector has lost. -/
+def cancelledError : IO.Error := .userError "smollet: the wait was cancelled"
 
 /-- The most messages the owner handles before it egresses. -/
 def batchLimit : Nat := 64
@@ -182,6 +219,10 @@ def handle (s : Stack) (now : Instant) (i : Interface) (w : Waiters) (done : Arr
     if let some p := reply then s.transmit p
     return (i, w, done)
   | .call c => return tryCall now i w done c
+  | .cancel on => do
+    let (gone, w) := w.cancel on
+    for c in gone do c.fail cancelledError
+    return (i, w, done)
 
 /-- Retry the calls waiting on what changed, until a round finishes none. -/
 partial def retry (now : Instant) (i : Interface) (w : Waiters) (done : Array (BaseIO Unit)) :
@@ -264,7 +305,7 @@ partial def abandon (s : Stack) : BaseIO Unit := do
   let rec failAll : BaseIO Unit := do
     match ← s.inbox.tryRecv with
     | some (.call c) => c.fail stoppedError; failAll
-    | some (.packet _) => failAll
+    | some (.packet _) | some (.cancel _) => failAll
     | none => pure ()
   failAll
   s.finished.resolve ()
@@ -274,6 +315,10 @@ partial def abandon (s : Stack) : BaseIO Unit := do
 /-- Make a stack on `link` and start its owner. Attach the link's arriving
 packets to `ingress`. -/
 def new (link : Link) (cfg : Config) : IO Stack := do
+  -- smoltcp's `Socket::new` panics past 1 GiB, which `Socket.new` leaves as
+  -- a precondition.
+  if cfg.rxCapacity > 1 <<< 30 then
+    throw (.userError "smollet: a receive buffer is limited to 1 GiB")
   let isnSecret ← match cfg.isnSecret with
     | some k => pure k
     | none => randomIsnSecret
@@ -282,7 +327,8 @@ def new (link : Link) (cfg : Config) : IO Stack := do
     | none => randomPort
   let iface : Interface := { addresses := cfg.addresses, ipMtu := link.mtu, isnSecret, nextPort }
   let s : Stack := { inbox := ← Std.CloseableChannel.new, link, clock := cfg.clock,
-                     finished := ← IO.Promise.new }
+                     finished := ← IO.Promise.new, rxCapacity := cfg.rxCapacity,
+                     txCapacity := cfg.txCapacity, timeout := cfg.timeout }
   let _ ← IO.asTask (prio := .dedicated) do
     try s.ownerLoop iface {} none finally s.abandon
   return s
@@ -301,14 +347,16 @@ def onPort (port : Link.Port) (cfg : Config) : IO Stack := do
 /-- Post a call whose result `f` gives when it can finish, retried
 whenever `on` changes, and give the promise of its result. -/
 def submit {α : Type} (s : Stack) (on : Option Waitable)
-    (f : Instant → Interface → Interface × Option α) : BaseIO (IO.Promise (Except IO.Error α)) := do
+    (f : Instant → Interface → Interface × Option α) (cancellable := false) :
+    BaseIO (IO.Promise (Except IO.Error α)) := do
   let p ← IO.Promise.new
   let call : Call := {
     on,
     attempt := fun now i => match f now i with
       | (i, some a) => (i, some (p.resolve (.ok a)))
       | (i, none) => (i, none),
-    fail := fun e => p.resolve (.error e) }
+    fail := fun e => p.resolve (.error e),
+    cancellable }
   unless ← s.inbox.trySend (.call call) do p.resolve (.error stoppedError)
   return p
 
@@ -318,7 +366,7 @@ continuation of a promise the owner resolves, run with `sync := true`. -/
 def step {α : Type} (s : Stack) (f : Instant → Interface → Interface × α) : IO α := do
   let p ← s.submit none fun now i => let (i, a) := f now i; (i, some a)
   match ← IO.wait p.result? with
-  | some r => IO.ofExcept r
+  | some r => MonadExcept.ofExcept r
   | none => throw stoppedError
 
 /-- Wait until `f` can finish, trying it now and again whenever a step
@@ -328,6 +376,23 @@ once the stack has stopped. -/
 def waitUntil {α : Type} (s : Stack) (on : Waitable)
     (f : Instant → Interface → Interface × Option α) : Async α :=
   Async.ofPromise (s.submit (some on) f) (error := "smollet: the stack has been stopped")
+
+/-- Run `f` in the owner, without blocking a thread for its result. Fails
+once the stack has stopped. Use this rather than `step` inside `Async`. -/
+def stepAsync {α : Type} (s : Stack) (f : Instant → Interface → Interface × α) : Async α :=
+  Async.ofPromise (s.submit none fun now i => let (i, a) := f now i; (i, some a))
+    (error := "smollet: the stack has been stopped")
+
+/-- As `waitUntil`, for a selector's wait for readiness: the promise of its
+result, which `cancelWaits` fails if it is still waiting. -/
+def waitCancellable {α : Type} (s : Stack) (on : Waitable)
+    (f : Instant → Interface → Interface × Option α) : BaseIO (IO.Promise (Except IO.Error α)) :=
+  s.submit (some on) f (cancellable := true)
+
+/-- Fail every cancellable wait on `on` still waiting, as a selector's
+`unregisterFn` does once another has won. It never blocks. -/
+def cancelWaits (s : Stack) (on : Waitable) : BaseIO Unit := do
+  let _ ← s.inbox.trySend (.cancel on)
 
 /-- Read the interface, for inspection and tests. What `f` gives reaches
 another thread and is marked multi-threaded, so a part of the interface,
