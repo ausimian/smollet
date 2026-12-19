@@ -19,3 +19,9 @@
   ACKs, SACK, window scaling and timestamps. It matches smoltcp segment for
   segment and field for field on the 191 of smoltcp's 195 socket tests that
   are recorded as vectors.
+- Step invariants for the TCP engine, as executable predicates: buffer and
+  assembler bounds, send and receive sequence numbers, window scales, the
+  peer's MSS, and agreement between the connection state, its endpoints and
+  the peer's FIN, plus that every data segment sent is queued data inside
+  the peer's window. They are checked around every replayed test step and
+  are not yet proved.

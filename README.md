@@ -13,8 +13,9 @@ pair for tests and simulations.
 **Status: early (milestone M1).** The IPv4 and TCP wire formats, the Internet
 checksum and TCP sequence-number arithmetic are implemented and proved. The
 pure TCP engine, ported from smoltcp 0.14.0, replays the 191 of smoltcp's
-195 socket tests that are recorded as vectors. The stack and the socket API
-are not written yet.
+195 socket tests that are recorded as vectors, and its step invariants are
+checked around every replayed step (proofs are milestone 3). The stack and
+the socket API are not written yet.
 
 ## What is proved so far
 
