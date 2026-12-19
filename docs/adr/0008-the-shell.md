@@ -52,10 +52,14 @@ happens in the owner, not in a lock held by the caller.
 **Batches.** The owner waits for a message or for the interface's next
 deadline (`Interface.pollAt`), whichever is first. It then handles every
 message already waiting, up to a limit, sending each packet's reply at
-once as smoltcp does, runs `Interface.egress` once, and retries the calls
-waiting on what changed until none finishes. Only then does it resolve the
-finished calls' promises. The timer task of ADR 0001 is gone: the deadline
-is part of the owner's wait.
+once as smoltcp does. It retries the calls waiting on what changed until
+a round finishes none, and only then runs `Interface.egress`, so that a
+sender woken by an ACK refills its buffer before egress decides what to
+send; egressing first sent short segments that Nagle's algorithm and the
+peer's delayed ACK then held up, at 40 Mb/s against 820 Mb/s in one
+measurement. If egress wakes a waiting call, it retries and egresses
+again. Only then does it resolve the finished calls' promises. The timer
+task of ADR 0001 is gone: the deadline is part of the owner's wait.
 
 **What changed.** `Interface` records the sockets and listeners each step
 may have changed, and the owner takes that record after each batch. It
