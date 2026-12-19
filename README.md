@@ -35,7 +35,8 @@ proving the step invariants, is under way: six of them are proved.
 | `Smollet.TCP.Socket.Step.remoteMssInRange` | Every engine step keeps the peer's MSS at least 48 |
 | `Smollet.TCP.Socket.Step.tupleMatchesState` | Every engine step keeps a listening socket with an endpoint and no peer, and a connection with a peer |
 | `Smollet.TCP.Socket.Step.finMatchesState` | Every engine step keeps the peer's FIN received in exactly the states after it, CLOSED aside |
-| `Smollet.Wire.TcpRepr.received_of_parse` | Every segment `parse` returns has a window scale within 14 |
+| `Smollet.TCP.Socket.Step.receiveSequence` | Every engine step keeps RCV.NXT between the last ACK sent and the right edge of the window last advertised, but for the peer's FIN |
+| `Smollet.Wire.TcpRepr.received_of_parse` | Every segment `parse` returns from an IPv4 packet has a window scale within 14 and at most 65,535 bytes of payload |
 
 Every declaration depends only on Lean's standard axioms (`propext`,
 `Quot.sound`, `Classical.choice`): no `sorry`, `native_decide` or

@@ -196,6 +196,21 @@ theorem wellFormed_removeFront {a : Assembler} (hlen : a.contigs.length ≤ a.ca
 @[simp] theorem wellFormed_new (capacity : Nat) : (new capacity).wellFormed := by
   simp [wellFormed, new]
 
+/-- Data that leaves an empty assembler empty was all at offset 0, and is
+all removed. -/
+theorem addThenRemoveFront_empty {a a' : Assembler} {offset size n : Nat}
+    (ha : a.contigs = []) (hs : 0 < size) (h : a.addThenRemoveFront offset size = .ok (a', n))
+    (ha' : a'.contigs = []) : offset = 0 ∧ n = size := by
+  simp only [addThenRemoveFront, ha, add, Nat.ne_of_gt hs, ite_false, addTo] at h
+  split at h
+  · simp [Functor.map, Except.map, throw, throwThe, MonadExceptOf.throw] at h
+  · simp only [pure, Except.pure, Functor.map, Except.map, Except.ok.injEq, removeFront] at h
+    split at h
+    · simp_all
+    · simp only [Prod.mk.injEq] at h
+      obtain ⟨rfl, -⟩ := h
+      simp at ha'
+
 /-- `addThenRemoveFront` keeps an assembler well formed. -/
 theorem wellFormed_addThenRemoveFront {a a' : Assembler} {offset size n : Nat}
     (ha : a.wellFormed) (h : a.addThenRemoveFront offset size = .ok (a', n)) :
