@@ -27,13 +27,14 @@ four slices, each its own PR:
    pair) and the shell (`Smollet.Stack`: a task that owns the interface,
    ADR 0008), with the interface recording which sockets and listeners
    each step changes.
-3. Next: the socket API of ADR 0004 on `Stack.step` and
-   `Stack.waitUntil`, raising the errors of ADR 0007. `Socket` does not
-   record why a connection closed (reset, refused, timed out), so the
-   interface needs to before the errors can be told apart.
-4. The throughput benchmark in CI, reporting without failing the build.
-   It sweeps buffer capacity, since a copy of the interface's buffers
-   shows only as throughput falling as they grow (ADR 0008).
+3. Merged: the socket API (`Smollet.Async.TCP`: `Smollet.TCP.Socket.Server`
+   and `Client`, mirroring `Std.Async.TCP.Socket`) on the stack, raising
+   the errors of ADR 0007 and ADR 0009 (`Smollet.Errno`). The interface
+   records why each connection closed (`Slot.closedBy`) and gives slots
+   and listeners ids that are never reused.
+4. Next: the throughput benchmark in CI, reporting without failing the
+   build. It sweeps buffer capacity, since a copy of the interface's
+   buffers shows only as throughput falling as they grow (ADR 0008).
 
 Update this section when a slice or milestone merges.
 
