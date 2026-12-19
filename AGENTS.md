@@ -23,7 +23,7 @@ four slices, each its own PR:
    `proto-ipv4`, `socket-tcp` and `auto-icmp-echo-reply`, with ADR 0004's
    listeners and backlog, RFC 6528 initial sequence numbers
    (`Smollet.TCP.Isn`) and ephemeral ports.
-2. In review: links (`Smollet.Link`: loopback and a lossy in-memory
+2. Merged: links (`Smollet.Link`: loopback and a lossy in-memory
    pair) and the shell (`Smollet.Stack`: a task that owns the interface,
    ADR 0008), with the interface recording which sockets and listeners
    each step changes.
@@ -32,6 +32,8 @@ four slices, each its own PR:
    record why a connection closed (reset, refused, timed out), so the
    interface needs to before the errors can be told apart.
 4. The throughput benchmark in CI, reporting without failing the build.
+   It sweeps buffer capacity, since a copy of the interface's buffers
+   shows only as throughput falling as they grow (ADR 0008).
 
 Update this section when a slice or milestone merges.
 
