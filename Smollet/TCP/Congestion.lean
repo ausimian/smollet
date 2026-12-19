@@ -10,8 +10,11 @@ part of smoltcp's build here (ADR 0006).
 Sizes are `Nat`. smoltcp's are `usize`, and `usizeMax` stands for
 `usize::MAX`, Reno's initial `ssthresh` and the window of no control.
 `saturating_add` saturates at `usizeMax`; nothing else here can exceed it.
-smoltcp passes the time, the bytes in flight and the RTT estimator to every
-hook, and Reno ignores what it does not use, so they are left out here.
+smoltcp passes every hook the time, and `on_ack` the bytes in flight and the
+RTT estimator too. Reno uses none of these, so they are left out here; the
+bytes in flight stay where Reno uses them (`onLoss`, `onRto`). The trait's
+`pre_transmit` and `post_transmit` hooks are left out too: neither no control
+nor Reno overrides their default, which does nothing.
 -/
 
 namespace Smollet.TCP

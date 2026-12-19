@@ -59,9 +59,12 @@ tests (`#[test]` functions in `src/socket/tcp.rs`). Each entry has:
 - `panics`: the test expects a panic (`#[should_panic]`). Its vector stops
   before the call that panics, and has `panicked: true`.
 
-The unit tests of smoltcp's `Assembler`, `RingBuffer`, `RttEstimator` and
-`Reno` test those components directly. They are to be ported as Lean unit
-tests with the components.
+The unit tests of smoltcp's `Assembler`, `RingBuffer`, `RttEstimator`, `Timer`
+and `Reno` test those components directly, so they are ported as Lean unit
+tests instead: `Tests/Storage.lean` and `Tests/Congestion.lean`.
+`Tests/RingVectors.lean` also checks the ring buffer against the buffers the
+vectors record around each `send_slice`, `recv`, `recv_slice` and
+`peek_slice`.
 
 ## Format
 
