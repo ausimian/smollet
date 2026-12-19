@@ -114,9 +114,10 @@ the old one.
 
 ## Before committing
 
-`lake build Smollet Tests Checks --wfail && lake test` passes. CI runs the
-same, plus `leanchecker`. For user-visible changes, update `RELEASE.md` using
-Keep a Changelog sections.
+`lake build Smollet Tests Checks bench --wfail && lake test` passes. CI
+runs the same, plus `leanchecker`, then the benchmark, which reports
+without failing the build. For user-visible changes, update `RELEASE.md`
+using Keep a Changelog sections.
 
 ## Workflow
 

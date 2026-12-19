@@ -15,8 +15,8 @@ checksum and TCP sequence-number arithmetic are implemented and proved. The
 pure TCP engine, ported from smoltcp 0.14.0, replays the 191 of smoltcp's
 195 socket tests that are recorded as vectors, and its step invariants are
 checked around every replayed step (proofs are milestone 3). Milestone M2
-is under way: the interface, the stack and the socket API are written, and
-the throughput benchmark is next.
+is under way: the interface, the stack, the socket API and the throughput
+benchmark are written.
 
 ## What is proved so far
 
@@ -39,7 +39,15 @@ Every declaration depends only on Lean's standard axioms (`propext`,
 lake build            # the library
 lake test             # smoltcp's wire fixtures and unit tests, and its TCP tests replayed against the engine
 lake build Checks     # the axioms check
+lake exe bench        # the throughput benchmark
 ```
+
+The benchmark moves 16 MB over the in-memory link pair at an MTU of 1500,
+through the socket API, with buffers from 64 KiB to 4 MiB; CI reports its
+table in the job summary without failing the build. Throughput should not
+fall as the buffers grow: if it does, a step is copying them (ADR 0008).
+`lake exe bench --bytes N --runs N` sets the transfer size and the number
+of transfers per buffer size.
 
 The toolchain is pinned in `lean-toolchain` (Lean v4.37.1).
 
