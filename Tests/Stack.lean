@@ -217,6 +217,18 @@ def capacityLimits : TestM Unit := do
       s.stop
       check s!"limits: a {name} buffer over 1 GiB is refused" false
 
+/-- The interface has no IPv6 layer yet, so a stack refuses an IPv6
+address (#42). -/
+def ipv6Refused : TestM Unit := do
+  let cfg : Stack.Config :=
+    { addresses := [{ address := addr 10 0 0 1, prefixLen := 24 },
+                    { address := .v6 (Std.Net.IPv6Addr.ofParts 0xfe80 0 0 0 0 0 0 1), prefixLen := 64 }] }
+  match ← (Stack.new Link.discard cfg).toBaseIO with
+  | .error _ => check "an IPv6 address is refused" true
+  | .ok s =>
+    s.stop
+    check "an IPv6 address is refused" false
+
 def suite : TestM Unit := do
   loopback
   pair "pair" {} {} 200_000 5_000
@@ -226,5 +238,6 @@ def suite : TestM Unit := do
   waiting
   stopping
   capacityLimits
+  ipv6Refused
 
 end Smollet.Tests.Stack
