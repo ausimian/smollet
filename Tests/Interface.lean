@@ -234,6 +234,54 @@ def tcp : TestM Unit := do
     | .error e => some e
     | .ok _ => none) (some .addressInUse)
 
+/-! ## What a step changed -/
+
+/-- The socket and listener indices a step recorded as changed. -/
+def changed (i : Interface) : List Nat × List Nat :=
+  let (_, ch) := i.takeChanges
+  (ch.sockets.toList.map (·.idx), ch.listeners.toList.map (·.idx))
+
+/-- The record the shell wakes waiting calls from: a missing entry would
+leave a call waiting forever. -/
+def changes : TestM Unit := do
+  let isn := isnFor setup.isnSecret t0 { addr := me, port := 80 } { addr := peer, port := 4000 }
+  -- A SYN to a listener reports the listener and its new connection.
+  let (i, l) := listening 4
+  let (i, _) := i.takeChanges
+  let (i, _) := i.ingress t0 (tcpFrame peer me (seg 4000 80 .syn 100))
+  checkEq "changes: syn" (changed i) ([0], [l.idx])
+  -- Sending the SYN-ACK reports the connection, and the listener queuing it.
+  let (i, _) := i.takeChanges
+  let (i, _) := i.egress t0
+  checkEq "changes: syn-ack" (changed i) ([0], [l.idx])
+  -- An egress with nothing to send reports nothing.
+  let (i, _) := i.takeChanges
+  let (i, _) := i.egress t0
+  checkEq "changes: idle egress" (changed i) ([], [])
+  -- The handshake's final ACK reaches the connection, not the listener, and
+  -- reports the listener through it: `accept` now has a connection.
+  let (i, _) := i.ingress t0 (tcpFrame peer me (seg 4000 80 .none 101 (some (isn.val + 1))))
+  checkEq "changes: final ack" (changed i) ([0], [l.idx])
+  -- An RST in SYN-RECEIVED drops the connection, reporting both.
+  let (i, l) := listening 4
+  let (i, _) := i.ingress t0 (tcpFrame peer me (seg 4000 80 .syn 100))
+  let (i, _) := i.egress t0
+  let (i, _) := i.takeChanges
+  let (i, _) := i.ingress t0 (tcpFrame peer me (seg 4000 80 .rst 101))
+  checkEq "changes: rst in syn-received" (changed i) ([0], [l.idx])
+  -- A user call through `modifySocket` reports its socket.
+  let .ok (i, h) := setup.connect t0 ((Socket.new 64 64).setTimeout (some (.ofMillis 1000)))
+      { addr := peer, port := 80 } | check "changes: connect" false
+  let (i, _) := i.egress t0
+  let (i, _) := i.takeChanges
+  let i := i.modifySocket h (Socket.setNagleEnabled · false)
+  checkEq "changes: user call" (changed i) ([h.idx], [])
+  -- A connection that times out in egress is reported.
+  let (i, _) := i.takeChanges
+  let (i, _) := i.egress (Instant.ofMillis 2000)
+  checkEq "changes: timed out" (changed i) ([h.idx], [])
+  checkEq "changes: timed out state" ((i.socket? h).map (·.state)) (some .closed)
+
 /-! ## Connecting and sending -/
 
 def connecting : TestM Unit := do
@@ -372,9 +420,13 @@ def twoInterfaces : TestM Unit := do
   checkEq "invariants" bad []
   checkEq "client time-wait" ((client.socket? c).map (·.state)) (some .timeWait)
   checkEq "server closed" ((server.socket? s).map (·.state)) (some .closed)
-  -- TIME-WAIT ends 10 s later (smoltcp's CLOSE_DELAY).
-  let (client, _) := client.egress (now + Duration.ofMillis 10_000)
+  -- TIME-WAIT ends 10 s later (smoltcp's CLOSE_DELAY), sending nothing but
+  -- reporting the change.
+  let (client, _) := client.takeChanges
+  let (client, out) := client.egress (now + Duration.ofMillis 10_000)
   checkEq "time-wait over" ((client.socket? c).map (·.state)) (some .closed)
+  checkEq "time-wait over: nothing sent" out.size 0
+  checkEq "time-wait over: reported" (changed client) ([c.idx], [])
 
 /-! ## Initial sequence numbers -/
 
@@ -399,6 +451,7 @@ def suite : TestM Unit := do
   isn
   ip
   tcp
+  changes
   connecting
   twoInterfaces
 
