@@ -52,6 +52,8 @@ the old one.
 - 0007: the `IO.Error` each socket failure raises
 - 0008: the shell, a task that owns the interface, and links without
   capacity
+- 0009: the socket API's errors and behaviour where 0004 and 0007 are
+  silent: errors raised once, the user timeout, `close`, selectors
 
 ## Porting from smoltcp
 
