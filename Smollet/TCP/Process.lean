@@ -268,6 +268,9 @@ def transition (s : Socket) (cx : Context) (src dst : IPv4Addr) (repr : TcpRepr)
     if s.listenEndpoint.port != 0 then throw ({ s with tuple := none, state := .listen }, none)
     else throw ({ s with state := .closed, tuple := none }, none)
   | _, .rst => throw ({ s with state := .closed, tuple := none }, none)
+  -- Nothing is advertised to a new peer yet. smoltcp keeps the last ACK
+  -- sent, which an RST in SYN-RECEIVED leaves from the connection before,
+  -- and so measures this one's window from that connection's (ADR 0010).
   | .listen, .syn =>
     let s := (s.takeMss repr).takeSynOptions repr
     pure { s with
@@ -276,6 +279,7 @@ def transition (s : Socket) (cx : Context) (src dst : IPv4Addr) (repr : TcpRepr)
       localSeqNo := cx.isn
       remoteSeqNo := repr.seqNumber.add 1
       remoteLastSeq := cx.isn
+      remoteLastAck := none
       state := .synReceived
       timer := Timer.setForIdle cx.now s.keepAlive }
   | .synReceived, .none => pure { s with state := .established }
