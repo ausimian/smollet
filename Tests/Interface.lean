@@ -428,6 +428,99 @@ def twoInterfaces : TestM Unit := do
   checkEq "time-wait over: nothing sent" out.size 0
   checkEq "time-wait over: reported" (changed client) ([c.idx], [])
 
+/-! ## Why connections close -/
+
+def closedBy (i : Interface) (h : SocketHandle) : Option (Option CloseReason) :=
+  (i.sockets[h.idx]?.join).map (·.closedBy)
+
+def closeReasons : TestM Unit := do
+  let client : Interface :=
+    { setup with addresses := [{ address := addr 10 0 0 1, prefixLen := 24 }], nextPort := 50000 }
+  let server : Interface :=
+    { setup with addresses := [{ address := addr 10 0 0 2, prefixLen := 24 }],
+                 isnSecret := { k0 := 1, k1 := 2 } }
+  let remote : Endpoint := { addr := addr 10 0 0 2, port := 7 }
+  -- No listener: the RST that answers the SYN refuses the connection.
+  let .ok (c1, h) := client.connect t0 (Socket.new 64 64) remote | check "connect" false
+  let (c1, _, _, _) := exchange c1 server t0
+  checkEq "refused: closed" ((c1.socket? h).map (·.state)) (some .closed)
+  checkEq "refused" (closedBy c1 h) (some (some .refused))
+  -- An RST on an established connection resets it; the side that aborted
+  -- closed it itself.
+  let .ok tmpl := (Socket.new 64 64).listen { port := 7 } | check "listen" false
+  let .ok (srv, l) := server.listen tmpl 1 | check "listen" false
+  let .ok (c2, h) := client.connect t0 (Socket.new 64 64) remote | check "connect" false
+  let (c2, srv, now, _) := exchange c2 srv t0
+  let (srv, some s) := srv.accept l | check "accept" false
+  checkEq "reset: established" ((c2.socket? h).map (·.state)) (some .established)
+  checkEq "established: no reason" (closedBy c2 h) (some none)
+  let srv := srv.modifySocket s Socket.abort
+  let (c2, srv, _, _) := exchange c2 srv now
+  checkEq "reset" (closedBy c2 h) (some (some .reset))
+  checkEq "aborted: no reason" (closedBy srv s) (some none)
+  -- The user timeout closes a connection whose peer never answers, with an RST.
+  let quiet := (Socket.new 64 64).setTimeout (some (Duration.ofMillis 1000))
+  let .ok (c3, h) := client.connect t0 quiet remote | check "connect" false
+  let (c3, _) := c3.egress t0
+  let (c3, out) := c3.egress (t0 + Duration.ofMillis 2000)
+  checkEq "timed out: rst" (out.toList.map fun p => (replyTcp (some p)).map (·.control)) [some .rst]
+  checkEq "timed out" (closedBy c3 h) (some (some .timedOut))
+  -- An orderly close in both directions records nothing.
+  let .ok (srv, l) := server.listen tmpl 1 | check "listen" false
+  let .ok (c4, h) := client.connect t0 (Socket.new 64 64) remote | check "connect" false
+  let (c4, srv, now, _) := exchange c4 srv t0
+  let (srv, some s) := srv.accept l | check "accept" false
+  let (c4, srv, now, _) := exchange (c4.modifySocket h Socket.close) srv now 30
+  let (c4, srv, now, _) := exchange c4 (srv.modifySocket s Socket.close) now 30
+  let (c4, _) := c4.egress (now + Duration.ofMillis 10_000)
+  checkEq "orderly: closed" ((c4.socket? h).map (·.state), (srv.socket? s).map (·.state))
+    (some .closed, some .closed)
+  checkEq "orderly: no reason" (closedBy c4 h, closedBy srv s) (some none, some none)
+
+/-! ## Slot ids and reserved listeners -/
+
+def ids : TestM Unit := do
+  let remote : Endpoint := { addr := addr 192 168 1 2, port := 80 }
+  let .ok (i, h1) := setup.connect t0 (Socket.new 64 64) remote | check "connect" false
+  let .ok (i, h2) := i.connect t0 (Socket.new 64 64) remote | check "connect" false
+  let some id1 := i.slotId? h1 | check "id" false
+  let some id2 := i.slotId? h2 | check "id" false
+  check "distinct ids" (id1 != id2)
+  -- Dropping a slot and filling it again gives the same index a new id.
+  let i := (i.modifySocket h1 Socket.abort).release h1
+  let (i, _) := i.egress t0
+  let .ok (i, h3) := i.connect t0 (Socket.new 64 64) remote | check "connect" false
+  checkEq "index reused" h3.idx h1.idx
+  check "new id" (i.slotId? h3 != some id1)
+  check "stale id finds nothing" (isNone (i.slot? h1 id1))
+  check "current id finds the slot" !(isNone (i.slot? h2 id2))
+  -- A reserved listener accepts nothing until it listens.
+  let me := addr 192 168 1 1
+  let peer := addr 192 168 1 2
+  let bound := { (Socket.new 64 64) with listenEndpoint := { port := 7 } }
+  let (j, l) := setup.reserveListener bound
+  let syn := { seg 4000 7 .syn 100 with maxSegSize := some 1460 }
+  let (j, reply) := j.ingress t0 (tcpFrame peer me syn)
+  checkEq "reserved: rst" ((replyTcp reply).map (·.control)) (some .rst)
+  -- Reserving the same endpoint twice succeeds; listening on it twice does not.
+  let (j, l2) := j.reserveListener bound
+  let .ok j := j.startListening l 1 | check "start listening" false
+  checkEq "second listen in use"
+    (match j.startListening l2 1 with | .error e => some e | .ok _ => none) (some .addressInUse)
+  checkEq "plain listen in use"
+    (match (Socket.new 64 64).listen { port := 7 } with
+      | .ok t => (match j.listen t 1 with | .error e => some e | .ok _ => none)
+      | .error _ => none) (some .addressInUse)
+  let (j, _) := j.ingress t0 (tcpFrame peer me syn)
+  checkEq "listening: queued" ((j.listener? l).map (·.queue.size)) (some 1)
+  let (_, out) := j.egress t0
+  checkEq "listening: syn-ack" (out.toList.map fun p => (replyTcp (some p)).map (·.control))
+    [some .syn]
+  -- Without a port, it cannot listen.
+  let (k, l3) := setup.reserveListener (Socket.new 64 64)
+  checkEq "no port"
+    (match k.startListening l3 1 with | .error e => some e | .ok _ => none) (some .unaddressable)
+
 /-! ## Initial sequence numbers -/
 
 def isn : TestM Unit := do
@@ -454,5 +547,7 @@ def suite : TestM Unit := do
   changes
   connecting
   twoInterfaces
+  closeReasons
+  ids
 
 end Smollet.Tests.Interface
