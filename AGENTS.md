@@ -53,11 +53,14 @@ in `Smollet/TCP/Invariants/`, and `PROOF_DEBT.md` lists the rest.
    (`Smollet.Storage.AssemblerWellFormed`): `addThenRemoveFront` keeps it,
    though `add` alone may leave data at the front
    (`Smollet.TCP.Invariants.Assembler`).
-4. Next: the sequence-number invariants (#10, #11). ADR 0010 first fixes
-   the receive window's edge (#6, #34), without which `receiveSequence`
-   is false of the engine.
-5. Then `sendsQueuedData` (#16) and `assemblerFitsWindow` (#9), which the
-   fix makes provable.
+4. Merged: the sequence-number invariants, `receiveSequence` (#11) and
+   `sendSequence` (#10) (`Smollet.TCP.Invariants.ReceiveSequence` and
+   `SendSequence`). ADR 0010 first fixed the receive window's edge (#6,
+   #34), without which `receiveSequence` was false of the engine.
+   `sendSequence` assumes a transmit buffer of at most 2³⁰ bytes, which
+   `Stack.new` enforces.
+5. Next: `sendsQueuedData` (#16) and `assemblerFitsWindow` (#9), which
+   ADR 0010 makes provable.
 
 Update this section when a slice or milestone merges.
 
