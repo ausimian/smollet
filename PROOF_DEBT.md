@@ -27,8 +27,9 @@ under 2³⁰ bytes: see below), `remoteMssInRange` (`Step.remoteMssInRange`,
 for a transmit buffer of at most 2³⁰ bytes: see below), and
 `advertisedFitsBuffer` and `assemblerFitsWindow`
 (`Step.advertisedFitsBuffer` and `Step.assemblerFitsWindow`, #9). The
-last two hold while RCV.NXT lies between the last ACK and the edge and the
-window scales are in range, and the assembler fits while the window does.
+last two hold while the window scales are within 14, the peer's FIN
+matches the state and RCV.NXT lies between the last ACK and the edge, and
+the assembler fits while the window does.
 So is `sendsQueuedData`, a property of each segment `prepare` builds rather
 than of a step (`prepare_sendsQueuedData`, #16), for a transmit buffer of
 at most 2³⁰ bytes while both buffers are well formed.
