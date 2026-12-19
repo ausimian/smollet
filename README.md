@@ -23,6 +23,7 @@ the socket API are not written yet.
 |---|---|
 | `Smollet.Wire.TcpRepr.parse_emit` | Parsing an emitted TCP segment (checksum verified) recovers it, for any well-formed segment |
 | `Smollet.Wire.Ipv4Repr.parse_emit` | Parsing an emitted IPv4 packet recovers its header and payload |
+| `Smollet.Wire.Icmpv4Repr.parse_emit` | Parsing an emitted ICMPv4 message recovers it: any echo, and any error message quoting a complete packet |
 | `Smollet.Checksum.verify_fill`, `verify_fill_pseudo` | Filling a zeroed checksum field makes verification pass, with or without a pseudo-header |
 | `Smollet.Checksum.sumFrom_eq` | The executable checksum loop computes the specified sum |
 | `Smollet.SeqNum.slt_iff_dist`, `slt_trans`, `sle_trans` | Wrapping sequence-number comparison, characterised by forward distance, and transitivity within 2³¹ |

@@ -4,8 +4,8 @@ import Tests.Harness
 /-!
 # Wire-format fixtures
 
-Byte fixtures lifted from smoltcp 0.14.0's own `wire::ipv4` and `wire::tcp`
-unit tests, checking that the Lean encoders and decoders agree with smoltcp
+Byte fixtures lifted from smoltcp 0.14.0's own `wire::ipv4`, `wire::icmpv4`
+and `wire::tcp` unit tests, checking that the Lean encoders and decoders agree with smoltcp
 byte for byte.
 -/
 
@@ -153,6 +153,43 @@ def tcp : TestM Unit := do
   check "sack round trip" (okEq (TcpRepr.parse srcAddr dstAddr (sack.emit srcAddr dstAddr)) sack)
 
 /-! ## Sequence numbers (smoltcp `SeqNumber`) -/
+
+/-! ## ICMPv4 (smoltcp `wire::icmpv4::test`) -/
+
+def echoPacketBytes : List UInt8 :=
+  [0x08, 0x00, 0x8e, 0xfe, 0x12, 0x34, 0xab, 0xcd, 0xaa, 0x00, 0x00, 0xff]
+
+def echoRepr : Icmpv4Repr := .echoRequest 0x1234 0xabcd (ba [0xaa, 0x00, 0x00, 0xff])
+
+def icmpv4 : TestM Unit := do
+  -- test_echo_emit
+  checkEq "echo emit" echoRepr.emit.bytes echoPacketBytes
+  checkEq "echo buffer_len" echoRepr.bufferLen 12
+  -- test_echo_parse
+  match Icmpv4Repr.parse (ba echoPacketBytes) with
+  | .ok r => check "echo parse" (r == echoRepr)
+  | .error e => check "echo parse" false s!"{repr e}"
+  -- a reply differs only in its type, and so its checksum
+  check "echo reply" (match Icmpv4Repr.parse (Icmpv4Repr.echoReply 7 9 .empty).emit with
+    | .ok r => r == .echoReply 7 9 .empty
+    | .error _ => false)
+  -- test_check_len, and a bad checksum
+  checkEq "time exceeded without a quote" (isOk (Icmpv4Repr.parse (ba [0x0b, 0x00, 0xf4, 0xff, 0, 0, 0, 0]))) false
+  checkEq "check_len 4" (isOk (Icmpv4Repr.parse (ba [0x0b, 0x00, 0x00, 0x00]))) false
+  checkEq "bad checksum" (isOk (Icmpv4Repr.parse (ba (echoPacketBytes.set 2 0)))) false
+  -- an echo request with a non-zero code, or an unknown type, is rejected
+  checkEq "echo code 1" (isOk (Icmpv4Repr.parse (ba [0x08, 0x01, 0xf7, 0xfe, 0, 0, 0, 0]))) false
+  checkEq "unknown type" (isOk (Icmpv4Repr.parse (ba [0x05, 0x00, 0xfa, 0xff, 0, 0, 0, 0]))) false
+  -- a destination unreachable message quoting a complete packet round-trips
+  let quoted : Ipv4Repr := { ipv4Repr with payloadLen := 8 }
+  let du := Icmpv4Repr.dstUnreachable DstUnreachable.protoUnreachable quoted (ba [1, 2, 3, 4, 5, 6, 7, 8])
+  check "dst unreachable" (match Icmpv4Repr.parse du.emit with
+    | .ok r => r == du
+    | .error _ => false)
+  checkEq "dst unreachable buffer_len" du.bufferLen 36
+  -- smoltcp rejects the usual quote, whose length field exceeds the bytes quoted
+  let truncated := Icmpv4Repr.dstUnreachable 3 { quoted with payloadLen := 100 } (ba [1, 2, 3, 4, 5, 6, 7, 8])
+  checkEq "truncated quote" (isOk (Icmpv4Repr.parse truncated.emit)) false
 
 def seq : TestM Unit := do
   let a : SeqNum := ⟨0x80000000⟩
