@@ -38,9 +38,11 @@ do not tag or release it until the maintainer asks.
    It sweeps buffer capacity, since a copy of the interface's buffers
    shows only as throughput falling as they grow (ADR 0008).
 
-M3 (the step invariants proved) is under way, in slices, each its own PR.
-`Smollet.TCP.Socket.Step` lists what a step is; each invariant's proof is
-in `Smollet/TCP/Invariants/`, and `PROOF_DEBT.md` lists the rest.
+M3 (the step invariants proved) has merged, in five slices, each its own
+PR: all ten invariants are proved for every step. `Smollet.TCP.Socket.Step`
+lists what a step is; each invariant's proof is in
+`Smollet/TCP/Invariants/`, and `PROOF_DEBT.md` lists what the proofs
+assume. M4 (refinement against RFC 9293, ADR 0005) is next.
 
 1. Merged: `buffersWellFormed`, `windowScalesInRange` (for receive buffers
    under 2³⁰ bytes, #27) and `remoteMssInRange`, with `Socket.Step`, the
@@ -59,8 +61,13 @@ in `Smollet/TCP/Invariants/`, and `PROOF_DEBT.md` lists the rest.
    #34), without which `receiveSequence` was false of the engine.
    `sendSequence` assumes a transmit buffer of at most 2³⁰ bytes, which
    `Stack.new` enforces.
-5. Next: `sendsQueuedData` (#16) and `assemblerFitsWindow` (#9), which
-   ADR 0010 makes provable.
+5. Merged: `sendsQueuedData` (#16), of every segment `prepare` builds
+   (`Smollet.TCP.Invariants.QueuedData`), and `advertisedFitsBuffer` and
+   `assemblerFitsWindow` (#9) (`Smollet.TCP.Invariants.ReceiveWindow`).
+   ADR 0011 first stopped the engine queuing text after the peer's FIN,
+   without which `assemblerFitsWindow` was false of it, and
+   `advertisedFitsBuffer` now also asks that our SYN's window fit the
+   buffer in SYN-SENT.
 
 Update this section when a slice or milestone merges.
 
