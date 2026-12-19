@@ -5,17 +5,18 @@ TCP implementation.
 
 smollet ports the TCP state machine of [smoltcp](https://github.com/smoltcp-rs/smoltcp)
 0.14.0, as vendored in [smolnet](https://github.com/ausimian/smolnet), to
-Lean. Its socket API will mirror Lean's own `Std.Async.TCP`, so code written
+Lean. Its socket API mirrors Lean's own `Std.Async.TCP`, so code written
 for OS sockets can run over a smollet stack. The application supplies the
 link, which carries raw IP packets: a TUN device, a tunnel, or an in-memory
 pair for tests and simulations.
 
-**Status: early (milestone M1).** The IPv4 and TCP wire formats, the Internet
+**Status: early (milestone M2).** The IPv4 and TCP wire formats, the Internet
 checksum and TCP sequence-number arithmetic are implemented and proved. The
 pure TCP engine, ported from smoltcp 0.14.0, replays the 191 of smoltcp's
 195 socket tests that are recorded as vectors, and its step invariants are
-checked around every replayed step (proofs are milestone 3). The stack and
-the socket API are not written yet.
+checked around every replayed step (proofs are milestone 3). Milestone M2
+is under way: the interface, the stack and the socket API are written, and
+the throughput benchmark is next.
 
 ## What is proved so far
 
@@ -54,6 +55,7 @@ The design decisions are recorded in [`docs/adr`](docs/adr):
 6. [Recording the oracle inside smoltcp](docs/adr/0006-recording-the-oracle.md)
 7. [The IO.Error each socket failure raises](docs/adr/0007-socket-errors.md)
 8. [The shell is a task that owns the interface](docs/adr/0008-the-shell.md)
+9. [What the socket API does where ADR 0004 and ADR 0007 are silent](docs/adr/0009-socket-api-details.md)
 
 ## Licence
 
