@@ -99,6 +99,7 @@ def eachInvariantBites : TestM Unit := do
     ("assembler well formed", { s with assembler := { s.assembler with contigs := [⟨0, 5⟩] } }),
     ("assembler fits the window", { s with assembler := { s.assembler with contigs := [⟨60, 10⟩] } }),
     ("advertised window fits the buffer", { s with advertisedEdge := s.advertisedEdge.add 1 }),
+    ("advertised window fits the buffer", { s with state := .synSent, remoteLastWin := 65 }),
     ("send sequence", { s with remoteLastSeq := s.localSeqNo.add 5 }),
     ("receive sequence", { s with remoteLastAck := some (s.rcvNxt.add 1) }),
     ("window scales in range", { s with remoteWinShift := 15 }),
