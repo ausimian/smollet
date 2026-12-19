@@ -12,7 +12,7 @@ set_option experimental.vcgen true
 namespace Smollet.TCP.Socket
 
 open Smollet.Storage Smollet.Wire Std.WP
-open Std.Net (IPv4Addr)
+open Std.Net (IPAddr)
 
 theorem takeMss_remoteMssInRange {s : Socket} {repr : TcpRepr} (h : s.remoteMss ≥ minRemoteMss) :
     (s.takeMss repr).remoteMss ≥ minRemoteMss := by
@@ -23,7 +23,7 @@ theorem takeMss_remoteMssInRange {s : Socket} {repr : TcpRepr} (h : s.remoteMss 
     · exact Nat.le_max_right _ _
   · exact h
 
-theorem process_remoteMssInRange {s : Socket} {cx : Context} {src dst : IPv4Addr}
+theorem process_remoteMssInRange {s : Socket} {cx : Context} {src dst : IPAddr}
     {repr : TcpRepr} (h : s.remoteMssInRange) :
     (s.process cx src dst repr).1.remoteMssInRange := by
   simp only [remoteMssInRange, decide_eq_true_eq] at h

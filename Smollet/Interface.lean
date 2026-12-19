@@ -72,33 +72,23 @@ send.
 namespace Smollet
 
 open Smollet.Wire Smollet.TCP
-open Std.Net (IPv4Addr)
+open Std.Net (IPAddr IPv4Addr)
 
 /-! ## Address classes -/
-
-/-- The address with the given bits, first octet most significant. -/
-def addrOfBits (u : UInt32) : IPv4Addr :=
-  ⟨#v[(u >>> 24).toUInt8, (u >>> 16).toUInt8, (u >>> 8).toUInt8, u.toUInt8]⟩
-
-/-- `255.255.255.255`. -/
-def isBroadcast (a : IPv4Addr) : Bool := addrBits a == 0xFFFFFFFF
-
-/-- `224.0.0.0/4`. -/
-def isMulticast (a : IPv4Addr) : Bool := addrBits a >>> 28 == 0xE
-
-/-- smoltcp's `x_is_unicast`: neither broadcast, multicast nor unspecified. -/
-def isUnicast (a : IPv4Addr) : Bool := !(isBroadcast a || isMulticast a || isUnspecified a)
 
 /-- `224.0.0.1`, the all-systems group. -/
 def allSystems : IPv4Addr := ⟨#v[224, 0, 0, 1]⟩
 
 /-- The subnet's broadcast address: smoltcp's `Ipv4Cidr::broadcast`, which
-has none for a /31 or /32. -/
+has none for a /31 or /32. An IPv6 subnet has none. -/
 def TCP.Cidr.broadcast (c : Cidr) : Option IPv4Addr :=
-  if c.prefixLen ≥ 31 then none
-  else
-    let host : UInt32 := 0xFFFFFFFF >>> c.prefixLen.toUInt32
-    some (addrOfBits (addrBits c.address ||| host))
+  match c.address with
+  | .v4 a =>
+    if c.prefixLen ≥ 31 then none
+    else
+      let host : UInt32 := 0xFFFFFFFF >>> c.prefixLen.toUInt32
+      some (addrOfBits (addrBits a ||| host))
+  | .v6 _ => none
 
 /-! ## Packets -/
 
@@ -127,12 +117,17 @@ def icmpv4 (src dst : IPv4Addr) (r : Icmpv4Repr) : IpPacket :=
   { header := { src, dst, protocol := .icmp, payloadLen := r.bufferLen, hopLimit := 64 },
     payload := .icmpv4 r }
 
-/-- A TCP segment the engine built. -/
-def ofTcp (p : TCP.Packet) : IpPacket :=
-  { header := { src := p.src, dst := p.dst, protocol := .tcp,
-                payloadLen := p.segment.headerLen + p.segment.payload.size,
-                hopLimit := p.hopLimit },
-    payload := .tcp p.segment }
+/-- A TCP segment the engine built, if it is between IPv4 addresses. The
+interface sends only IPv4 until it has an IPv6 layer (#42), and `connect`
+and `accepts` keep a connection's addresses in one family. -/
+def ofTcp (p : TCP.Packet) : Option IpPacket :=
+  match p.src, p.dst with
+  | .v4 src, .v4 dst =>
+    some { header := { src, dst, protocol := .tcp,
+                       payloadLen := p.segment.headerLen + p.segment.payload.size,
+                       hopLimit := p.hopLimit },
+           payload := .tcp p.segment }
+  | _, _ => none
 
 /-- The packet's length on the wire. -/
 def bufferLen (p : IpPacket) : Nat := Ipv4Repr.headerLen + p.header.payloadLen
@@ -141,7 +136,7 @@ def bufferLen (p : IpPacket) : Nat := Ipv4Repr.headerLen + p.header.payloadLen
 def emit (p : IpPacket) : ByteArray :=
   p.header.emit <| match p.payload with
     | .icmpv4 r => r.emit
-    | .tcp r => r.emit p.header.src p.header.dst
+    | .tcp r => r.emit (.v4 p.header.src) (.v4 p.header.dst)
 
 end IpPacket
 
@@ -245,7 +240,7 @@ def context (i : Interface) (now : Instant) (isn : SeqNum := ⟨0⟩) : Context 
     tsval := (now.micros / 1000).toUInt32 }
 
 /-- smoltcp's `has_ip_addr`. -/
-def hasIpAddr (i : Interface) (a : IPv4Addr) : Bool := i.addresses.any (·.address == a)
+def hasIpAddr (i : Interface) (a : IPAddr) : Bool := i.addresses.any (·.address == a)
 
 /-- smoltcp's `is_broadcast_v4`: the limited broadcast address, or one of
 the interface's subnet broadcast addresses. -/
@@ -253,7 +248,7 @@ def isBroadcastV4 (i : Interface) (a : IPv4Addr) : Bool :=
   isBroadcast a || i.addresses.any (·.broadcast == some a)
 
 /-- smoltcp's `is_unicast_v4`. -/
-def isUnicastV4 (i : Interface) (a : IPv4Addr) : Bool := isUnicast a && !i.isBroadcastV4 a
+def isUnicastV4 (i : Interface) (a : IPv4Addr) : Bool := isUnicast (.v4 a) && !i.isBroadcastV4 a
 
 /-- smoltcp's `has_multicast_group` without `multicast`. -/
 def hasMulticastGroup (a : IPv4Addr) : Bool := a == allSystems
@@ -365,8 +360,8 @@ def release (i : Interface) (h : SocketHandle) : Interface :=
 
 /-- Whether a socket or listener already uses the local port `port` on an
 address that overlaps `addr`. -/
-def portInUse (i : Interface) (addr : Option IPv4Addr) (port : UInt16) : Bool :=
-  let overlaps (a : Option IPv4Addr) : Bool := match addr, a with
+def portInUse (i : Interface) (addr : Option IPAddr) (port : UInt16) : Bool :=
+  let overlaps (a : Option IPAddr) : Bool := match addr, a with
     | some x, some y => x == y
     | _, _ => true
   i.listeners.any (fun
@@ -469,7 +464,7 @@ def accept (i : Interface) (h : ListenerHandle) : Interface × Option SocketHand
 
 /-- An ephemeral port that no socket or listener uses on `addr`, or on any
 address when `addr` is `none`. -/
-def ephemeralPortOn (i : Interface) (addr : Option IPv4Addr) : Option (Interface × UInt16) := Id.run do
+def ephemeralPortOn (i : Interface) (addr : Option IPAddr) : Option (Interface × UInt16) := Id.run do
   let count := (65535 - ephemeralFirst.toNat) + 1
   let start := if i.nextPort < ephemeralFirst then ephemeralFirst else i.nextPort
   for k in [0:count] do
@@ -480,7 +475,7 @@ def ephemeralPortOn (i : Interface) (addr : Option IPv4Addr) : Option (Interface
   return none
 
 /-- An ephemeral port for `addr` that no socket or listener uses. -/
-def ephemeralPort (i : Interface) (addr : IPv4Addr) : Option (Interface × UInt16) :=
+def ephemeralPort (i : Interface) (addr : IPAddr) : Option (Interface × UInt16) :=
   i.ephemeralPortOn (some addr)
 
 /-- Start `s`, a closed socket, connecting to `remote`, giving it back in
@@ -537,7 +532,11 @@ def icmpv4Reply (i : Interface) (ip : Ipv4Repr) (r : Icmpv4Repr) : Option IpPack
   else if i.isUnicastV4 ip.dst then some (IpPacket.icmpv4 ip.dst ip.src r)
   else if i.isBroadcastV4 ip.dst then
     match r with
-    | .echoReply .. => i.addresses.head?.map fun c => IpPacket.icmpv4 c.address ip.src r
+    | .echoReply .. =>
+      -- smoltcp's `ipv4_addr`: the first IPv4 address.
+      i.addresses.findSome? fun c => match c.address with
+        | .v4 a => some (IpPacket.icmpv4 a ip.src r)
+        | .v6 _ => none
     | _ => none
   else none
 
@@ -575,7 +574,7 @@ def closedByTimeout (before : State) (after : Socket) : Option CloseReason :=
 /-- smoltcp's `process_tcp`, with the listeners of ADR 0004. -/
 def processTcp (i : Interface) (now : Instant) (ip : Ipv4Repr) (payload : ByteArray) :
     Interface × Option IpPacket := Id.run do
-  let (src, dst) := (ip.src, ip.dst)
+  let (src, dst) : IPAddr × IPAddr := (.v4 ip.src, .v4 ip.dst)
   -- RFC 1122 §3.2.1.3: never from or to the unspecified address.
   if isUnspecified src || isUnspecified dst then return (i, none)
   let .ok repr := TcpRepr.parse src dst payload | return (i, none)
@@ -592,7 +591,7 @@ def processTcp (i : Interface) (now : Instant) (ip : Ipv4Repr) (payload : ByteAr
       let before := s.state
       let (s, reply) := s.process (i.context now isn) src dst repr
       (some { slot with socket := s, closedBy := (closedByRst before s repr).or slot.closedBy }, reply)
-    return ((i.markSocket idx).prune idx, reply.map IpPacket.ofTcp)
+    return ((i.markSocket idx).prune idx, reply.bind IpPacket.ofTcp)
   -- Then listeners, each answering with a fresh copy of its template.
   let lidx? := i.listeners.findIdx? fun
     | some l => l.template.accepts src dst repr
@@ -601,16 +600,16 @@ def processTcp (i : Interface) (now : Instant) (ip : Ipv4Repr) (payload : ByteAr
     let some l := i.listener? ⟨lidx⟩ | return (i, none)
     let cx := i.context now (isnFor i.isnSecret now localEp remoteEp)
     let (s, reply) := l.template.process cx src dst repr
-    if s.state != .synReceived then return (i, reply.map IpPacket.ofTcp)
+    if s.state != .synReceived then return (i, reply.bind IpPacket.ofTcp)
     -- A full backlog drops the SYN silently.
     if l.queue.size ≥ l.backlog then return (i, none)
     let (i, h) := i.addSocket s
     let i := { i with listeners := i.listeners.modify lidx (Option.map fun l =>
       { l with queue := l.queue.push h }) }
-    return ((i.markListener ⟨lidx⟩).markSocket h.idx, reply.map IpPacket.ofTcp)
+    return ((i.markListener ⟨lidx⟩).markSocket h.idx, reply.bind IpPacket.ofTcp)
   -- Never answer an RST with an RST.
   if repr.control == .rst then return (i, none)
-  return (i, some (IpPacket.ofTcp (Socket.rstReply src dst repr)))
+  return (i, IpPacket.ofTcp (Socket.rstReply src dst repr))
 
 /-- smoltcp's `process_ipv4`: handle an arriving IP packet, returning the
 reply to send, if any. -/
@@ -619,8 +618,8 @@ def processIpv4 (i : Interface) (now : Instant) (frame : ByteArray) :
   match Ipv4Repr.parse frame with
   | .error _ => (i, none)
   | .ok (ip, payload) =>
-    if !i.isUnicastV4 ip.src && !isUnspecified ip.src then (i, none)
-    else if !i.hasIpAddr ip.dst && !hasMulticastGroup ip.dst && !i.isBroadcastV4 ip.dst then
+    if !i.isUnicastV4 ip.src && !isUnspecified (.v4 ip.src) then (i, none)
+    else if !i.hasIpAddr (.v4 ip.dst) && !hasMulticastGroup ip.dst && !i.isBroadcastV4 ip.dst then
       (i, none)
     else if ip.protocol == .icmp then (i, i.processIcmpv4 ip payload)
     else if ip.protocol == .tcp then i.processTcp now ip payload
@@ -676,8 +675,8 @@ def egressPass (i : Interface) (now : Instant) (budget : Nat) (out : Array IpPac
     | (some p, _) =>
       budget := budget - 1
       sent := true
-      let p := IpPacket.ofTcp p
-      if i.fits p then out := out.push p
+      if let some p := IpPacket.ofTcp p then
+        if i.fits p then out := out.push p
     | (none, _) => pure ()
   return (i, budget, out, sent, false)
 

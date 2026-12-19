@@ -20,7 +20,7 @@ FIN that follows a hole in the received data removed too.
 namespace Smollet.TCP
 
 open Smollet.Storage Smollet.Wire
-open Std.Net (IPv4Addr)
+open Std.Net (IPAddr)
 
 /-- smoltcp's `TcpControl::quash_psh`. -/
 def _root_.Smollet.Wire.Control.quashPsh : Control → Control
@@ -39,7 +39,7 @@ abbrev Outcome := Socket × Option Packet
 /-- The skeleton of a reply to `repr`, which arrived from `src` to `dst`.
 smoltcp sends immediate replies with hop limit 64, whatever the socket's
 `hopLimit` says; only `dispatch` uses that. -/
-def reply (src dst : IPv4Addr) (repr : TcpRepr) : Packet :=
+def reply (src dst : IPAddr) (repr : TcpRepr) : Packet :=
   { src := dst, dst := src, hopLimit := 64,
     segment := { srcPort := repr.dstPort, dstPort := repr.srcPort, control := .none,
                  seqNumber := ⟨0⟩, ackNumber := none, windowLen := 0, windowScale := none,
@@ -47,7 +47,7 @@ def reply (src dst : IPv4Addr) (repr : TcpRepr) : Packet :=
                  timestamp := none, payload := .empty } }
 
 /-- An RST answering `repr`: RST|ACK to a bare SYN, a plain RST otherwise. -/
-def rstReply (src dst : IPv4Addr) (repr : TcpRepr) : Packet :=
+def rstReply (src dst : IPAddr) (repr : TcpRepr) : Packet :=
   let p := reply src dst repr
   let ack := if repr.control == .syn && repr.ackNumber.isNone then
       some (repr.seqNumber.add repr.segmentLen)
@@ -66,7 +66,7 @@ def sackBlock (s : Socket) (ack : SeqNum) : List (UInt32 × UInt32) :=
 
 /-- An ACK of everything received, sent at once in answer to `repr`. It
 records the ACK and window it advertises. -/
-def ackReply (s : Socket) (cx : Context) (src dst : IPv4Addr) (repr : TcpRepr) : Outcome :=
+def ackReply (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr) : Outcome :=
   let p := reply src dst repr
   let ack := s.remoteSeqNo.add s.rxBuffer.len
   let win := s.scaledWindow
@@ -80,16 +80,20 @@ def ackReply (s : Socket) (cx : Context) (src dst : IPv4Addr) (repr : TcpRepr) :
                                              timestamp := ts } })
 
 /-- An ACK sent to challenge a suspicious segment, at most one a second. -/
-def challengeAckReply (s : Socket) (cx : Context) (src dst : IPv4Addr) (repr : TcpRepr) :
+def challengeAckReply (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr) :
     Outcome :=
   if cx.now < s.challengeAckTimer then (s, none)
   else
     let s := { s with challengeAckTimer := cx.now + Duration.ofMillis 1000 }
     s.ackReply cx src dst repr
 
-/-- Whether a segment from `src` to `dst` is for this socket. -/
-def accepts (s : Socket) (src dst : IPv4Addr) (repr : TcpRepr) : Bool :=
+/-- Whether a segment from `src` to `dst` is for this socket. Addresses of
+two families are for no socket: no IP header carries such a pair, and
+smoltcp's `IpRepr`, which `accepts` takes there, cannot hold one. A
+connection's endpoints therefore share a family, as `connect`'s do. -/
+def accepts (s : Socket) (src dst : IPAddr) (repr : TcpRepr) : Bool :=
   if s.state == .closed then false
+  else if src.family != dst.family then false
   -- A listening socket takes only SYNs; another may own the rest.
   else if s.state == .listen && (repr.ackNumber.isSome || repr.control == .rst) then false
   else match s.tuple with
@@ -117,7 +121,7 @@ def sentFlags : State → Bool × Bool
   | _ => (false, false)
 
 /-- Reject unacceptable acknowledgements. -/
-def checkAck (s : Socket) (cx : Context) (src dst : IPv4Addr) (repr : TcpRepr) :
+def checkAck (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr) :
     Except Outcome Unit :=
   let (sentSyn, sentFin) := sentFlags s.state
   let synAck := s.localSeqNo.add 1
@@ -189,7 +193,7 @@ edge, RCV.NXT is one past the edge, and smoltcp's window test then accepts a
 segment about 2³¹ on, whose bytes the assembler records but the buffer has no
 room for: smoltcp 0.14.0 fails `len_written == payload_len` in debug builds,
 and records bytes it never received in release ones (ADR 0011). -/
-def trimToWindow (s : Socket) (cx : Context) (src dst : IPv4Addr) (repr : TcpRepr) :
+def trimToWindow (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr) :
     Except Outcome (Socket × ByteArray × Nat) := do
   match s.state with
   -- Not yet synchronized: nothing is received.
@@ -264,7 +268,7 @@ def takeSynOptions (s : Socket) (repr : TcpRepr) : Socket :=
     timestampsEnabled := if repr.timestamp.isNone then false else s.timestampsEnabled }
 
 /-- Validate the segment against the state and make the transition. -/
-def transition (s : Socket) (cx : Context) (src dst : IPv4Addr) (repr : TcpRepr)
+def transition (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr)
     (control : Control) (ackLen : Nat) (ackOfFin : Bool) : Except Outcome Socket :=
   let finReceived (s : Socket) : Socket :=
     { s with remoteSeqNo := s.remoteSeqNo.add 1, rxFinReceived := true }
@@ -394,7 +398,7 @@ def immediateAckToTransmit (s : Socket) : Bool :=
 
 /-- Store the payload, queue what is now contiguous, start or force the
 delayed ACK, and ACK at once around out-of-order data (RFC 5681). -/
-def receive (s : Socket) (cx : Context) (src dst : IPv4Addr) (repr : TcpRepr)
+def receive (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr)
     (payload : ByteArray) (offset : Nat) : Outcome :=
   if payload.size == 0 then (s, none)
   else
@@ -420,7 +424,7 @@ def receive (s : Socket) (cx : Context) (src dst : IPv4Addr) (repr : TcpRepr)
 
 /-- The phases of `process` in order. A phase that ends processing early
 throws its outcome. -/
-def processPhases (s : Socket) (cx : Context) (src dst : IPv4Addr) (repr : TcpRepr) :
+def processPhases (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr) :
     Except Outcome Outcome := do
   s.checkAck cx src dst repr
   let (s, payload, offset) ← s.trimToWindow cx src dst repr
@@ -437,7 +441,7 @@ def processPhases (s : Socket) (cx : Context) (src dst : IPv4Addr) (repr : TcpRe
 
 /-- Process a segment from `src` to `dst` that the socket `accepts`,
 returning the new socket and the reply to send at once, if any. -/
-def process (s : Socket) (cx : Context) (src dst : IPv4Addr) (repr : TcpRepr) : Outcome :=
+def process (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr) : Outcome :=
   match s.processPhases cx src dst repr with
   | .ok o | .error o => o
 

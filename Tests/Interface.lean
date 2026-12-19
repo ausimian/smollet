@@ -14,9 +14,10 @@ talking to each other.
 namespace Smollet.Tests.Interface
 
 open Smollet Smollet.Wire Smollet.TCP
-open Std.Net (IPv4Addr)
+open Std.Net (IPAddr IPv4Addr)
 
 instance : Repr IPv4Addr := ⟨fun a _ => toString a⟩
+instance : Repr IPAddr := ⟨fun a _ => toString a⟩
 
 def addr (a b c d : UInt8) : IPv4Addr := ⟨#v[a, b, c, d]⟩
 
@@ -103,12 +104,13 @@ def ported : TestM Unit := do
                                         { address := addr 172 24 24 14, prefixLen := 24 }] }
   checkEq "source address"
     ([addr 172 18 1 254, addr 172 24 24 12, addr 172 24 23 254].map
-      (two.context t0).sourceAddress)
-    [some (addr 172 18 1 2), some (addr 172 24 24 14), some (addr 172 18 1 2)]
+      fun a => (two.context t0).sourceAddress (.v4 a))
+    [some (.v4 (addr 172 18 1 2)), some (.v4 (addr 172 24 24 14)), some (.v4 (addr 172 18 1 2))]
   -- get_source_address_empty_interface
   let none_ := { setup with addresses := [] }
   checkEq "source address, no addresses"
-    ([addr 172 18 1 254, addr 172 24 24 12].map (none_.context t0).sourceAddress) [none, none]
+    ([addr 172 18 1 254, addr 172 24 24 12].map fun a => (none_.context t0).sourceAddress (.v4 a))
+    [none, none]
   -- tcp_listen_drops_unspecified_src
   let .ok tmpl := (Socket.new 64 64).listen { port := 1234 } | check "listen" false
   let .ok (i, l) := setup.listen tmpl 1 | check "listen" false
@@ -292,7 +294,7 @@ def connecting : TestM Unit := do
   checkEq "ephemeral ports"
     ([h1, h2].map fun h => (i.socket? h).bind (·.localEndpoint) |>.map (·.port))
     [some 49152, some 49153]
-  checkEq "source address" ((i.socket? h1).bind (·.localEndpoint) |>.map (·.addr)) (some me)
+  checkEq "source address" ((i.socket? h1).bind (·.localEndpoint) |>.map (·.addr)) (some (.v4 me))
   -- The same four-tuple again is refused.
   checkEq "tuple in use"
     (match i.connect t0 (Socket.new 64 64) remote { port := 49152 } with

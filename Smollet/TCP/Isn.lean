@@ -59,9 +59,10 @@ structure IsnSecret where
 /-- The initial sequence number for a connection between `localEp` and
 `remoteEp` opened at `now`. -/
 def isnFor (secret : IsnSecret) (now : Instant) (localEp remoteEp : Endpoint) : SeqNum :=
-  -- The four-tuple, addresses and ports in network order.
-  let msg := ByteArray.mk (localEp.addr.octets.toArray ++
-    #[(localEp.port >>> 8).toUInt8, localEp.port.toUInt8] ++ remoteEp.addr.octets.toArray ++
+  -- The four-tuple, addresses and ports in network order: 12 bytes over
+  -- IPv4, 36 over IPv6.
+  let msg := ByteArray.mk ((ipBytes localEp.addr).toArray ++
+    #[(localEp.port >>> 8).toUInt8, localEp.port.toUInt8] ++ (ipBytes remoteEp.addr).toArray ++
     #[(remoteEp.port >>> 8).toUInt8, remoteEp.port.toUInt8])
   let f := (sipHash24 secret.k0 secret.k1 msg).toUInt32
   let m := (now.micros / 4).toUInt32

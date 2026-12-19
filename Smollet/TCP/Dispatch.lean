@@ -16,7 +16,6 @@ the one `afterSend` would give.
 namespace Smollet.TCP
 
 open Smollet.Storage Smollet.Wire
-open Std.Net (IPv4Addr)
 
 namespace Socket
 
@@ -32,7 +31,10 @@ def seqToTransmit (s : Socket) (cx : Context) : Bool := Id.run do
   -- A fast retransmission goes whatever the windows say.
   if s.pendingFastRetransmit && !s.txBuffer.isEmpty then return true
   let optionsLen := if s.timestampsEnabled then 12 else 0
-  let effectiveMss := s.effectiveMss cx optionsLen
+  let localAddr := match s.tuple with
+    | some t => t.localEp.addr
+    | none => default
+  let effectiveMss := s.effectiveMss cx localAddr optionsLen
   let dataInFlight := s.remoteLastSeq != s.localSeqNo
   -- Our SYN has not gone yet.
   if (s.state == .synSent || s.state == .synReceived) && !dataInFlight then return true
@@ -167,7 +169,7 @@ def prepare (s : Socket) (cx : Context) : Socket × Option Sent := Id.run do
       repr := { repr with sackPermitted := s.remoteHasSack,
                           windowScale := s.remoteWinScale.map fun _ => s.remoteWinShift }
   | .established | .finWait1 | .closing | .closeWait | .lastAck =>
-    let effectiveMss := s.effectiveMss cx (repr.headerLen - tcpHeaderLen)
+    let effectiveMss := s.effectiveMss cx tuple.localEp.addr (repr.headerLen - tcpHeaderLen)
     let mut offset := 0
     if s.pendingFastRetransmit then
       let size := min effectiveMss s.txBuffer.len
@@ -205,7 +207,8 @@ def prepare (s : Socket) (cx : Context) : Socket × Option Sent := Id.run do
     repr := { repr with seqNumber := repr.seqNumber.sub 1, payload := ⟨#[0]⟩ }
   -- RFC 6691. smoltcp truncates the MSS to 16 bits.
   if repr.control == .syn then
-    repr := { repr with maxSegSize := some (cx.ipMtu - ipv4HeaderLen - tcpHeaderLen).toUInt16 }
+    repr := { repr with
+      maxSegSize := some (cx.ipMtu - ipHeaderLen tuple.localEp.addr - tcpHeaderLen).toUInt16 }
   let packet := { src := tuple.localEp.addr, dst := tuple.remoteEp.addr,
                   hopLimit := s.hopLimit.getD 64, segment := repr }
   return (s, some { packet, isZeroWindowProbe, isKeepAlive, isFastRetransmit })

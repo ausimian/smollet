@@ -20,7 +20,7 @@ namespace Smollet.Tests.Replay
 open Lean (Json)
 open Smollet.Wire
 open Smollet.Tests.Vectors
-open Std.Net (IPv4Addr)
+open Std.Net (IPAddr)
 
 /-- Something the vectors can drive, with state `σ`. -/
 structure Subject (σ : Type) where
@@ -32,7 +32,7 @@ structure Subject (σ : Type) where
   /-- Change the given fields to the given values, as a test does by writing
   to them directly. -/
   set : σ → State → Except String σ
-  input : σ → (time : UInt64) → (src dst : IPv4Addr) → TcpRepr → σ × Option TcpRepr
+  input : σ → (time : UInt64) → (src dst : IPAddr) → TcpRepr → σ × Option TcpRepr
   dispatch : σ → (time : UInt64) → σ × Dispatch
   call : σ → (time : UInt64) → (name : String) → (args : Json) → σ × Json
   /-- The subject's state, under smoltcp's field names. -/
@@ -227,7 +227,7 @@ def validate (socket : Socket) : Except String Unit := do
       | .ok back =>
         unless back = seg do throw (ctx s!"segment does not survive JSON: {renderSegment seg}")
       | .error e => throw (ctx s!"segment does not survive JSON ({e}): {renderSegment seg}")
-      let (src, dst) := (⟨#v[192, 168, 1, 2]⟩, ⟨#v[192, 168, 1, 1]⟩)
+      let (src, dst) : IPAddr × IPAddr := (.v4 ⟨#v[192, 168, 1, 2]⟩, .v4 ⟨#v[192, 168, 1, 1]⟩)
       match TcpRepr.parse src dst (seg.emit src dst) with
       | .ok back =>
         unless back = seg do

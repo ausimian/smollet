@@ -21,7 +21,7 @@ set_option experimental.vcgen true
 namespace Smollet.TCP.Socket
 
 open Smollet.Storage Smollet.Wire Std.WP SeqNum
-open Std.Net (IPv4Addr)
+open Std.Net (IPAddr)
 
 /-- What our SYN and FIN may add to the flight in a state. -/
 def controlAllowance (st : State) : Nat :=
@@ -63,7 +63,7 @@ theorem SendBound.congr {s t : Socket} (h : SendBound s) (ht : t.tuple = s.tuple
 /-! ## Replies -/
 
 section
-variable {s : Socket} {cx : Context} {src dst : IPv4Addr} {repr : TcpRepr}
+variable {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpRepr}
 
 theorem ackReply_sendBound (h : SendBound s) : SendBound (s.ackReply cx src dst repr).1 :=
   h.congr rfl rfl rfl rfl rfl
@@ -120,7 +120,7 @@ def CheckOk (s : Socket) (repr : TcpRepr) : Prop :=
     repr.ackNumber = some a ∧
     dist s.localSeqNo a ≤ s.txBuffer.len + (if (sentFlags s.state).2 then 1 else 0))
 
-theorem checkAck_ok {s : Socket} {cx : Context} {src dst : IPv4Addr} {repr : TcpRepr}
+theorem checkAck_ok {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpRepr}
     (hL : s.txBuffer.len ≤ 2 ^ 30) (h : s.checkAck cx src dst repr = .ok ()) :
     CheckOk s repr := by
   unfold checkAck at h
@@ -255,7 +255,7 @@ def TransSend (cx : Context) (repr : TcpRepr) (n : Nat) : Except Outcome Socket 
   | .ok t => SendBound (t.takeAck cx repr n)
   | .error o => SendBound o.1
 
-theorem transition_send {s : Socket} {cx : Context} {src dst : IPv4Addr} {repr : TcpRepr}
+theorem transition_send {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpRepr}
     {c : Control} (hL : s.txBuffer.len ≤ 2 ^ 30) (hb : SendBound s) (hc : CheckOk s repr)
     (hrst : repr.control = .rst → c = .rst) :
     TransSend cx repr (s.ackedBy repr).len
@@ -368,7 +368,7 @@ theorem updateTimers_sendBound {s : Socket} {cx : Context} {repr : TcpRepr} {n :
     vcgen [updateTimers] <;> simp_all +zetaDelta
   exact h.congr (by simp) (by simp) this.1 this.2 (by simp)
 
-theorem receive_sendBound {s : Socket} {cx : Context} {src dst : IPv4Addr} {repr : TcpRepr}
+theorem receive_sendBound {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpRepr}
     {payload : ByteArray} {offset : Nat} (h : SendBound s) :
     SendBound (s.receive cx src dst repr payload offset).1 := by
   have : (s.receive cx src dst repr payload offset).1.localSeqNo = s.localSeqNo ∧
@@ -383,7 +383,7 @@ def CheckSend : Except Outcome Unit → Prop
   | .ok _ => True
   | .error o => SendBound o.1
 
-theorem checkAck_send {s : Socket} {cx : Context} {src dst : IPv4Addr} {repr : TcpRepr}
+theorem checkAck_send {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpRepr}
     (h : SendBound s) : CheckSend (s.checkAck cx src dst repr) := by
   unfold checkAck
   dsimp only
@@ -400,7 +400,7 @@ def TrimSend (s : Socket) (seq : SeqNum) : Except Outcome (Socket × ByteArray �
   | .ok (s', _, _) => s' = s ∨ s' = { s with localRxLastSeq := some seq }
   | .error o => SendBound o.1
 
-theorem trimToWindow_send {s : Socket} {cx : Context} {src dst : IPv4Addr} {repr : TcpRepr}
+theorem trimToWindow_send {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpRepr}
     (h : SendBound s) : TrimSend s repr.seqNumber (s.trimToWindow cx src dst repr) := by
   unfold trimToWindow
   split
@@ -418,7 +418,7 @@ theorem trimToWindow_send {s : Socket} {cx : Context} {src dst : IPv4Addr} {repr
       | exact ackReply_sendBound h
       | exact ackReply_sendBound (h.congr rfl rfl rfl rfl rfl)
 
-theorem process_sendBound {s : Socket} {cx : Context} {src dst : IPv4Addr} {repr : TcpRepr}
+theorem process_sendBound {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpRepr}
     (hL : s.txBuffer.len ≤ 2 ^ 30) (h : SendBound s) :
     SendBound (s.process cx src dst repr).1 := by
   have hc := checkAck_send (cx := cx) (src := src) (dst := dst) (repr := repr) h

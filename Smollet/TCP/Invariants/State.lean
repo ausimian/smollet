@@ -16,12 +16,12 @@ set_option experimental.vcgen true
 namespace Smollet.TCP.Socket
 
 open Smollet.Storage Smollet.Wire Std.WP
-open Std.Net (IPv4Addr)
+open Std.Net (IPAddr)
 
 /-! ## The phases that leave the connection alone -/
 
 section
-variable {s : Socket} {cx : Context} {src dst : IPv4Addr} {repr : TcpRepr}
+variable {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpRepr}
 
 @[simp] theorem receive_tupleMatchesState {payload : ByteArray} {offset : Nat} :
     (s.receive cx src dst repr payload offset).1.tupleMatchesState = s.tupleMatchesState := by
@@ -51,7 +51,7 @@ end
 
 /-! ## `tupleMatchesState` -/
 
-theorem transition_tupleMatchesState (s : Socket) (cx : Context) (src dst : IPv4Addr)
+theorem transition_tupleMatchesState (s : Socket) (cx : Context) (src dst : IPAddr)
     (repr : TcpRepr) (control : Control) (ackLen : Nat) (ackOfFin : Bool) :
     ⦃ s.tupleMatchesState = true ⦄ s.transition cx src dst repr control ackLen ackOfFin
       ⦃ fun s' => s'.tupleMatchesState = true; fun o => o.1.tupleMatchesState = true ⦄ := by
@@ -64,7 +64,7 @@ theorem transition_tupleMatchesState (s : Socket) (cx : Context) (src dst : IPv4
     simp_all [Lean.Order.pushExcept, throw, throwThe, MonadExceptOf.throw, pure, Except.pure,
       tupleMatchesState, challengeAckReply_fst, ackReply_fst, state_ite, tuple_ite, takeSynOptions]
 
-theorem process_tupleMatchesState {s : Socket} {cx : Context} {src dst : IPv4Addr}
+theorem process_tupleMatchesState {s : Socket} {cx : Context} {src dst : IPAddr}
     {repr : TcpRepr} (h : s.tupleMatchesState) :
     (s.process cx src dst repr).1.tupleMatchesState := by
   apply process_of_wp (fun o => o.1.tupleMatchesState)
@@ -98,7 +98,7 @@ theorem prepare_tupleMatchesState {s : Socket} {cx : Context} (h : s.tupleMatche
 
 /-! ## `finMatchesState` -/
 
-theorem transition_finMatchesState (s : Socket) (cx : Context) (src dst : IPv4Addr)
+theorem transition_finMatchesState (s : Socket) (cx : Context) (src dst : IPAddr)
     (repr : TcpRepr) (control : Control) (ackLen : Nat) (ackOfFin : Bool) :
     ⦃ s.finMatchesState = true ⦄ s.transition cx src dst repr control ackLen ackOfFin
       ⦃ fun s' => s'.finMatchesState = true; fun o => o.1.finMatchesState = true ⦄ := by
@@ -112,7 +112,7 @@ theorem transition_finMatchesState (s : Socket) (cx : Context) (src dst : IPv4Ad
       finMatchesState, challengeAckReply_fst, ackReply_fst, state_ite, rxFinReceived_ite,
       takeSynOptions]
 
-theorem process_finMatchesState {s : Socket} {cx : Context} {src dst : IPv4Addr}
+theorem process_finMatchesState {s : Socket} {cx : Context} {src dst : IPAddr}
     {repr : TcpRepr} (h : s.finMatchesState) :
     (s.process cx src dst repr).1.finMatchesState := by
   apply process_of_wp (fun o => o.1.finMatchesState)

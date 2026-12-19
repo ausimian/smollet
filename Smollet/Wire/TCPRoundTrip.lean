@@ -4,12 +4,13 @@ import Smollet.Wire.TCP
 # TCP round trip
 
 `TcpRepr.parse_emit`: parsing an emitted segment recovers the representation,
-for any representation satisfying `TcpRepr.WellFormed`.
+for any representation satisfying `TcpRepr.WellFormed`, carried between
+addresses of either family.
 -/
 
 namespace Smollet.Wire
 
-open Std.Net (IPv4Addr)
+open Std.Net (IPAddr)
 open Checksum
 
 /-! ## Options, one at a time -/
@@ -108,7 +109,7 @@ namespace TcpRepr
 - The header fits its 4-bit data-offset field.
 
 The segment length need not fit the 16-bit pseudo-header field: both sides
-truncate it the same way. (The IPv4 layer bounds it anyway.) -/
+truncate it the same way. (The IP layer bounds it anyway.) -/
 structure WellFormed (r : TcpRepr) : Prop where
   srcPort_ne : r.srcPort ≠ 0
   dstPort_ne : r.dstPort ≠ 0
@@ -184,7 +185,7 @@ theorem length_paddedOptions (r : TcpRepr) : r.paddedOptions.length = r.headerLe
   have := length_optionBytes_le r
   simp [paddedOptions]; omega
 
-theorem length_headerBytes (r : TcpRepr) (src dst : IPv4Addr) :
+theorem length_headerBytes (r : TcpRepr) (src dst : IPAddr) :
     (r.headerBytes src dst).length = r.headerLen := by
   have := length_paddedOptions r
   have := le_headerLen r
@@ -192,7 +193,7 @@ theorem length_headerBytes (r : TcpRepr) (src dst : IPv4Addr) :
 
 /-! ## The round trip -/
 
-theorem headerBytes_eq (r : TcpRepr) (src dst : IPv4Addr) :
+theorem headerBytes_eq (r : TcpRepr) (src dst : IPAddr) :
     r.headerBytes src dst =
       [hi8 r.srcPort, lo8 r.srcPort, hi8 r.dstPort, lo8 r.dstPort,
         byte32 r.seqNumber.val 0, byte32 r.seqNumber.val 1, byte32 r.seqNumber.val 2,
@@ -217,7 +218,7 @@ private theorem bit2_of (k b c : Nat) : (k * 4096 + b + c) / 4 % 2 = (b + c) / 4
 private theorem bit3_of (k b c : Nat) : (k * 4096 + b + c) / 8 % 2 = (b + c) / 8 % 2 := by omega
 private theorem bit4_of (k b c : Nat) : (k * 4096 + b + c) / 16 % 2 = (b + c) / 16 % 2 := by omega
 
-theorem parse_emit (r : TcpRepr) (src dst : IPv4Addr) (hwf : r.WellFormed) :
+theorem parse_emit (r : TcpRepr) (src dst : IPAddr) (hwf : r.WellFormed) :
     parse src dst (r.emit src dst) = .ok r := by
   obtain ⟨hsp, hdp, hws, h3, hsack, h60⟩ := hwf
   have hmod := headerLen_mod r

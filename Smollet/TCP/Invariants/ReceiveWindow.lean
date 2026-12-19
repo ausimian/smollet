@@ -21,7 +21,7 @@ set_option experimental.vcgen true
 namespace Smollet.TCP.Socket
 
 open Smollet.Storage Smollet.Wire Std.WP SeqNum
-open Std.Net (IPv4Addr)
+open Std.Net (IPAddr)
 
 /-! ## What is left of the window -/
 
@@ -210,10 +210,10 @@ theorem trim_within (w : SeqNum) {d y n : Nat} (hd : d ≤ 2 ^ 30) (hy : y < 2 ^
 /-! ## ACKs -/
 
 section
-variable {s : Socket} {cx : Context} {src dst : IPv4Addr} {repr : TcpRepr}
+variable {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpRepr}
 
 /-- An ACK sets the room to the window it advertises, which fits. -/
-theorem ackReply_advertisedFits (s : Socket) (cx : Context) (src dst : IPv4Addr)
+theorem ackReply_advertisedFits (s : Socket) (cx : Context) (src dst : IPAddr)
     (repr : TcpRepr) : (s.ackReply cx src dst repr).1.advertisedFitsBuffer := by
   rw [advertisedFitsBuffer_iff, ackReply_fst]
   exact ⟨fun _ => scaledWindow_le s,
@@ -245,7 +245,7 @@ def TrimFits (s : Socket) (seq : SeqNum) : Except Outcome (Socket × ByteArray �
   | .error o => o.1.advertisedFitsBuffer ∧ o.1.rxBuffer = s.rxBuffer ∧
       o.1.assembler = s.assembler
 
-theorem trimToWindow_fits {s : Socket} {cx : Context} {src dst : IPv4Addr} {repr : TcpRepr}
+theorem trimToWindow_fits {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpRepr}
     (hn : repr.payload.size ≤ 0xFFFF) (h : s.receiveSequence) (hadv : s.advertisedFitsBuffer) :
     TrimFits s repr.seqNumber (s.trimToWindow cx src dst repr) := by
   unfold trimToWindow
@@ -312,7 +312,7 @@ theorem assemblerFitsWindow_iff (s : Socket) :
     s.assemblerFitsWindow ↔ Assembler.reach s.assembler.contigs ≤ s.rxBuffer.window := by
   simp [assemblerFitsWindow, Assembler.reach]
 
-theorem receive_fits {s : Socket} {cx : Context} {src dst : IPv4Addr} {repr : TcpRepr}
+theorem receive_fits {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpRepr}
     {payload : ByteArray} {offset : Nat} (h : s.receiveSequence)
     (hfit : RecvFits s offset payload.size) (hadv : s.advertisedFitsBuffer)
     (hbytes : payload.size = 0 ∨ offset + payload.size ≤ s.rxBuffer.window) :
@@ -446,7 +446,7 @@ theorem takeMss_receiveSide : (s.takeMss repr).remoteSeqNo = s.remoteSeqNo ∧
 
 end
 
-theorem transition_fits {s : Socket} {cx : Context} {src dst : IPv4Addr} {repr : TcpRepr}
+theorem transition_fits {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpRepr}
     {control : Control} {ackLen : Nat} {ackOfFin : Bool} (h : s.receiveSequence)
     (hadv : s.advertisedFitsBuffer) :
     TransFits s (s.transition cx src dst repr control ackLen ackOfFin) := by
@@ -487,7 +487,7 @@ def CheckFits (s : Socket) : Except Outcome Unit → Prop
   | .ok _ => True
   | .error o => RxKeeps s o.1
 
-theorem checkAck_fits {s : Socket} {cx : Context} {src dst : IPv4Addr} {repr : TcpRepr}
+theorem checkAck_fits {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpRepr}
     (hadv : s.advertisedFitsBuffer) : CheckFits s (s.checkAck cx src dst repr) := by
   unfold checkAck
   dsimp only
@@ -525,7 +525,7 @@ theorem takeAck_updateTimers_advertisedFits {n : Nat} {all : Bool}
 
 end
 
-theorem process_fits {s : Socket} {cx : Context} {src dst : IPv4Addr} {repr : TcpRepr}
+theorem process_fits {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpRepr}
     (hr : repr.received) (hw : s.remoteWinShift ≤ 14) (hf : s.finMatchesState)
     (h : s.receiveSequence) (hadv : s.advertisedFitsBuffer) :
     (s.process cx src dst repr).1.advertisedFitsBuffer ∧

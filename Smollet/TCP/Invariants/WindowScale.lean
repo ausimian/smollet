@@ -21,7 +21,7 @@ set_option experimental.vcgen true
 namespace Smollet.TCP.Socket
 
 open Smollet.Storage Smollet.Wire Std.WP
-open Std.Net (IPv4Addr)
+open Std.Net (IPAddr)
 
 /-- The window scale a receive buffer under 2³⁰ bytes needs is at most 14. -/
 theorem winShiftFor_le {c : Nat} (h : c < 2 ^ 30) : winShiftFor c ≤ 14 := by
@@ -35,7 +35,7 @@ theorem winShiftFor_le {c : Nat} (h : c < 2 ^ 30) : winShiftFor c ≤ 14 := by
   simp
   omega
 
-theorem process_windowScalesInRange {s : Socket} {cx : Context} {src dst : IPv4Addr}
+theorem process_windowScalesInRange {s : Socket} {cx : Context} {src dst : IPAddr}
     {repr : TcpRepr} (hr : repr.received) (h : s.windowScalesInRange) :
     (s.process cx src dst repr).1.windowScalesInRange := by
   simp only [windowScalesInRange, Bool.and_eq_true, decide_eq_true_eq] at h
