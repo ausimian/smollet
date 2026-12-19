@@ -55,7 +55,7 @@ theorem Step.rxBuffer_capacity {s s' : Socket} (h : Step s s') :
   | process => exact s.process_rxBuffer_capacity _ _ _ _
   | prepare => exact s.prepare_rxBuffer_capacity _
   | dispatch => exact s.dispatch_rxBuffer_capacity _
-  | listen h => rcases listen_ok h with rfl | rfl <;> simp [Socket.reset]
+  | listen h => rcases listen_ok h with rfl | ⟨_, rfl⟩ <;> simp [Socket.reset]
   | connect h => obtain ⟨_, rfl⟩ := connect_ok h; simp [Socket.reset]
   | sendSlice h => obtain ⟨_, _, rfl⟩ := sendSlice_ok h; rfl
   | recv h => obtain ⟨_, rfl⟩ := recv_ok h; simp
@@ -110,7 +110,7 @@ theorem Step.buffersWellFormed : Preserves (·.buffersWellFormed) := by
   | prepare => exact prepare_buffersWellFormed hs
   | dispatch => exact dispatch_buffersWellFormed hs
   | listen h =>
-    rcases listen_ok h with rfl | rfl <;> simp_all [Socket.buffersWellFormed, Socket.reset]
+    rcases listen_ok h with rfl | ⟨_, rfl⟩ <;> simp_all [Socket.buffersWellFormed, Socket.reset]
   | connect h =>
     obtain ⟨_, rfl⟩ := connect_ok h; simp_all [Socket.buffersWellFormed, Socket.reset]
   | sendSlice h => obtain ⟨_, _, rfl⟩ := sendSlice_ok h; simp_all [Socket.buffersWellFormed]

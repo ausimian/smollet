@@ -27,10 +27,11 @@
   peer's MSS, and agreement between the connection state, its endpoints and
   the peer's FIN, plus that every data segment sent is queued data inside
   the peer's window. They are checked around every replayed test step.
-- Proofs that three of the step invariants hold after every engine step:
+- Proofs that five of the step invariants hold after every engine step:
   both buffers stay well formed, both window scales stay within RFC 7323's
-  14 (for receive buffers under 2³⁰ bytes), and the peer's MSS stays at
-  least 48. A receive buffer of exactly 2³⁰ bytes gets window scale 15, as
+  14 (for receive buffers under 2³⁰ bytes), the peer's MSS stays at least
+  48, a listening socket has an endpoint and no peer while a connection has
+  a peer, and the peer's FIN is received in exactly the states after it. A receive buffer of exactly 2³⁰ bytes gets window scale 15, as
   in smoltcp.
 - The interface, ported from smoltcp 0.14.0 for IPv4 and TCP over an IP
   link: arriving packets are checked and demultiplexed to their
