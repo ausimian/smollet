@@ -234,11 +234,18 @@ namespace Socket
 /-- The number of bits in `n`: smoltcp's `usize::BITS - n.leading_zeros()`. -/
 def bitLength (n : Nat) : Nat := if n = 0 then 0 else Nat.log2 n + 1
 
-/-- The window scale a receive buffer of this capacity needs. -/
+/-- The window scale a receive buffer of this capacity needs.
+
+smoltcp quirk: a buffer of exactly 2³⁰ bytes, the largest `new` accepts,
+gets scale 15, past RFC 7323's limit of 14, and a SYN from it carries 15.
+Peers clamp it to 14 (as `TcpRepr.parse` does), so they read our window as
+half what it is. Smaller buffers get at most 14
+(`Smollet.TCP.Socket.winShiftFor_le`). Issue #27. -/
 def winShiftFor (rxCapacity : Nat) : UInt8 := (bitLength rxCapacity - 16).toUInt8
 
 /-- A closed socket with buffers of the given capacities. smoltcp panics when
-`rxCapacity` exceeds 2³⁰; callers keep within it. -/
+`rxCapacity` exceeds 2³⁰; callers keep within it. At exactly 2³⁰ the window
+scale is 15, past RFC 7323's 14 (`winShiftFor`). -/
 def new (rxCapacity txCapacity : Nat) : Socket where
   state := .closed
   timer := Timer.new

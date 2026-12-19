@@ -48,6 +48,12 @@ def len (b : RingBuffer) : Nat := b.length
 
 def clear (b : RingBuffer) : RingBuffer := { b with readAt := 0, length := 0 }
 
+/-- The queued bytes fit the storage and the read position is in it, or 0
+when there is no storage. Every operation keeps this
+(`Smollet.Storage.RingBuffer.wellFormed_enqueueMany` and the rest). -/
+def wellFormed (b : RingBuffer) : Bool :=
+  b.length ≤ b.capacity && (if b.capacity = 0 then b.readAt == 0 else b.readAt < b.capacity)
+
 /-- Free space. -/
 def window (b : RingBuffer) : Nat := b.capacity - b.len
 
