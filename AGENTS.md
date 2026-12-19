@@ -8,8 +8,11 @@ with kernel-checked proofs about its TCP implementation.
 M0 is merged: IPv4 and TCP wire formats, the Internet checksum and sequence
 numbers, with round-trip and checksum proofs. M1 is in progress: `oracle/`
 records smoltcp 0.14.0's 195 `tcp.rs` socket tests as JSON vectors (191 of
-them; see `oracle/README.md`), and `lake test` replays them. Next is the pure
-TCP engine that passes them. Update this section when a milestone merges.
+them; see `oracle/README.md`), and `lake test` replays them. The engine's
+building blocks are ported (`Smollet.Storage`, `Smollet.Time` and
+`Smollet.TCP`'s RTT estimator, timer and congestion control). Next is the
+socket state machine that passes the vectors. Update this section when a
+milestone merges.
 
 ## Design
 
