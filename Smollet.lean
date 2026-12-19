@@ -25,6 +25,7 @@ import Smollet.TCP.Invariants.RemoteMss
 import Smollet.TCP.Invariants.State
 import Smollet.TCP.Invariants.Assembler
 import Smollet.TCP.Invariants.ReceiveSequence
+import Smollet.TCP.Invariants.SendSequence
 import Smollet.TCP.Isn
 import Smollet.Interface
 import Smollet.Link

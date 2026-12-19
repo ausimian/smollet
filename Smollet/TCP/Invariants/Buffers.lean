@@ -68,6 +68,47 @@ theorem Step.rxBuffer_capacity {s s' : Socket} (h : Step s s') :
   | setCongestionControl => rename_i c; cases c <;> rfl
   | _ => rfl
 
+/-- The transmit buffer's capacity after `process`. -/
+theorem process_txBuffer_capacity (s : Socket) (cx : Context) (src dst : IPv4Addr)
+    (repr : TcpRepr) :
+    (s.process cx src dst repr).1.txBuffer.capacity = s.txBuffer.capacity := by
+  apply process_of_wp (fun o => o.1.txBuffer.capacity = s.txBuffer.capacity)
+  vcgen [processPhases, checkAck, trimToWindow, transition]
+  all_goals simp_all +zetaDelta [ackReply, challengeAckReply, takeMss, takeSynOptions]
+  all_goals (repeat' split) <;> simp_all
+
+theorem prepare_txBuffer_capacity (s : Socket) (cx : Context) :
+    (s.prepare cx).1.txBuffer.capacity = s.txBuffer.capacity := by
+  generalize h : s.prepare cx = r
+  apply Id.of_run_eq_wp h
+  vcgen [prepare] <;> simp +zetaDelta only [Socket.reset, runTimers_txBuffer,
+    RingBuffer.capacity_clear]
+
+theorem dispatch_txBuffer_capacity (s : Socket) (cx : Context) :
+    (s.dispatch cx).1.txBuffer.capacity = s.txBuffer.capacity := by
+  have := s.prepare_txBuffer_capacity cx
+  unfold dispatch
+  split <;> simp_all
+
+/-- No step changes the transmit buffer's capacity. -/
+theorem Step.txBuffer_capacity {s s' : Socket} (h : Step s s') :
+    s'.txBuffer.capacity = s.txBuffer.capacity := by
+  cases h with
+  | process => exact s.process_txBuffer_capacity _ _ _ _
+  | prepare => exact s.prepare_txBuffer_capacity _
+  | dispatch => exact s.dispatch_txBuffer_capacity _
+  | listen h => rcases listen_ok h with rfl | ⟨_, rfl⟩ <;> simp [Socket.reset]
+  | connect h => obtain ⟨_, rfl⟩ := connect_ok h; simp [Socket.reset]
+  | sendSlice h => obtain ⟨_, _, rfl⟩ := sendSlice_ok h; simp
+  | recv h => obtain ⟨_, rfl⟩ := recv_ok h; rfl
+  | recvSlice h => rw [recvSlice_ok h]
+  | reset => simp [Socket.reset]
+  | close => simp only [Socket.close]; split <;> rfl
+  | setKeepAlive => simp only [Socket.setKeepAlive]; split <;> rfl
+  | setHopLimit => simp only [Socket.setHopLimit]; split <;> rfl
+  | setCongestionControl => rename_i c; cases c <;> rfl
+  | _ => rfl
+
 /-! ## Well-formedness -/
 
 theorem process_buffersWellFormed {s : Socket} {cx : Context} {src dst : IPv4Addr}

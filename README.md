@@ -30,12 +30,13 @@ proving the step invariants, is under way: six of them are proved.
 | `Smollet.SeqNum.slt_iff_dist`, `slt_trans`, `sle_trans` | Wrapping sequence-number comparison, characterised by forward distance, and transitivity within 2³¹ |
 | `Smollet.TCP.Socket.Step.buffersWellFormed` | Every engine step keeps both ring buffers well formed: what is queued fits the storage, and the read position is in it |
 | `Smollet.TCP.Socket.Step.assemblerWellFormed` | Every engine step keeps the out-of-order assembler within its capacity, with no empty run of data and a hole before each |
-| `Smollet.TCP.Socket.Step.rxBuffer_capacity` | No engine step changes the receive buffer's capacity |
+| `Smollet.TCP.Socket.Step.rxBuffer_capacity`, `txBuffer_capacity` | No engine step changes either buffer's capacity |
 | `Smollet.TCP.Socket.Step.windowScalesInRange` | Every engine step keeps both window scales within RFC 7323's 14, for a receive buffer under 2³⁰ bytes |
 | `Smollet.TCP.Socket.Step.remoteMssInRange` | Every engine step keeps the peer's MSS at least 48 |
 | `Smollet.TCP.Socket.Step.tupleMatchesState` | Every engine step keeps a listening socket with an endpoint and no peer, and a connection with a peer |
 | `Smollet.TCP.Socket.Step.finMatchesState` | Every engine step keeps the peer's FIN received in exactly the states after it, CLOSED aside |
 | `Smollet.TCP.Socket.Step.receiveSequence` | Every engine step keeps RCV.NXT between the last ACK sent and the right edge of the window last advertised, but for the peer's FIN, while the window scales are within 14 and the peer's FIN matches the state |
+| `Smollet.TCP.Socket.Step.sendSequence` | Every engine step keeps SND.NXT at or after SND.UNA, with no more in flight than the queued data and the SYN and FIN the state allows, for a transmit buffer of at most 2³⁰ bytes |
 | `Smollet.Wire.Ipv4Repr.parse_payload_size` | The payload of every IPv4 packet `parse` returns is at most 65,535 bytes |
 | `Smollet.Wire.TcpRepr.received_of_parse` | Every segment `parse` returns from an IPv4 packet has a window scale within 14 and at most 65,535 bytes of payload |
 

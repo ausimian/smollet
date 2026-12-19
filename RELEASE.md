@@ -27,7 +27,7 @@
   and receive sequence numbers, window scales, the peer's MSS, and agreement between the connection state, its endpoints and
   the peer's FIN, plus that every data segment sent is queued data inside
   the peer's window. They are checked around every replayed test step.
-- Proofs that seven of the step invariants hold after every engine step:
+- Proofs that eight of the step invariants hold after every engine step:
   both buffers stay well formed, the out-of-order assembler stays within
   its capacity with a hole before each run of data, both window scales stay
   within RFC 7323's 14 (for receive buffers under 2³⁰ bytes), the peer's
@@ -35,8 +35,11 @@
   while a connection has a peer, the peer's FIN is received in exactly
   the states after it, and RCV.NXT stays between the last ACK sent and the
   right edge of the window last advertised (with window scales within 14,
-  and the peer's FIN received in exactly the states after it). A receive buffer of exactly 2³⁰ bytes gets window
-  scale 15, as in smoltcp.
+  and the peer's FIN received in exactly the states after it), and SND.NXT
+  stays at or after SND.UNA with no more in flight than the queued data
+  and the SYN and FIN the state allows (for transmit buffers of at most
+  2³⁰ bytes). A receive buffer of exactly 2³⁰ bytes gets window scale 15,
+  as in smoltcp.
 - The interface, ported from smoltcp 0.14.0 for IPv4 and TCP over an IP
   link: arriving packets are checked and demultiplexed to their
   connections, answered with an RST when no socket takes them, and echo
