@@ -38,6 +38,11 @@ the old one.
 - Keep smoltcp's behaviour, quirks included, and document each quirk at its
   definition. Where a Lean representation differs from smoltcp's but yields
   the same wire bytes, say so there too.
+- When smoltcp has a bug, keep its behaviour, document it at the definition,
+  pin it with a test, and open an issue linking the upstream report (#6,
+  smoltcp-rs/smoltcp#1227). Where smoltcp panics (`assert!`), the engine
+  stays total, by clamping for example, and says so. Fixing the bug departs
+  from smoltcp and needs an ADR.
 - Map Rust's sequence-number operators one to one: `<` to `slt`, `<=` to
   `sle`, `>` to `sgt`, `>=` to `sge`. At exactly 2³¹ apart `sgt a b` and
   `slt b a` disagree, so each operator needs its own function.
