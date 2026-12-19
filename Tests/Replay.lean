@@ -9,10 +9,10 @@ recorded state, takes each recorded step and answers what it sent, returned
 or became. `replay` feeds a socket's steps to a subject and stops at the
 first difference from the recording.
 
-The only subject so far is `recorded`, which answers from a vector itself. It
-exists to test the runner: replaying a vector against itself must pass, and
-replaying a perturbed copy must fail at the perturbed step. The pure engine
-becomes a second subject in a later change.
+`recorded` answers from a vector itself. It exists to test the runner:
+replaying a vector against itself must pass, and replaying a perturbed copy
+must fail at the perturbed step. The engine is the other subject, in
+`Tests/Engine.lean`.
 -/
 
 namespace Smollet.Tests.Replay

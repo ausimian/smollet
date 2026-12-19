@@ -8,8 +8,8 @@ Decodes the TCP test vectors in `Tests/vectors/tcp`, which `oracle/generate.py`
 records from smoltcp 0.14.0's own socket tests. `oracle/README.md` documents the
 format; this module is its reader.
 
-Segments decode to `Smollet.Wire.TcpRepr`. Socket state stays JSON, keyed by
-smoltcp's field names, until there is an engine state to decode it into.
+Segments decode to `Smollet.Wire.TcpRepr`. Socket state stays JSON here, keyed
+by smoltcp's field names; `Tests/Engine.lean` decodes it into the engine's.
 
 `Lean.Data.Json` is not part of core or Std, so only the `Tests` library may
 import it, never `Smollet`.

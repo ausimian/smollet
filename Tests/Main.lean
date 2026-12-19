@@ -3,6 +3,7 @@ import Tests.Storage
 import Tests.Congestion
 import Tests.Replay
 import Tests.RingVectors
+import Tests.Engine
 
 open Smollet.Tests in
 def main : IO UInt32 :=
@@ -10,4 +11,4 @@ def main : IO UInt32 :=
     ("ring buffer", Storage.ringBuffer), ("assembler", Storage.assembler),
     ("ring buffer vs vectors", RingVectors.suite),
     ("rtt estimator", Congestion.rtt), ("timer", Congestion.timer), ("reno", Congestion.reno),
-    ("vectors", Replay.suite)]
+    ("vectors", Replay.suite), ("engine", Engine.suite)]

@@ -150,11 +150,19 @@ differed. Segments compare whole, PSH flag included, even where the Rust
 test ignored it. The subject chooses which state fields to compare after
 every step.
 
-The only subject today answers from the vector itself, after checking that
-the runner gave it exactly what the step recorded. `lake test` replays every
-vector through it, checks that each vector is consistent (states name known
-fields, and every segment survives smollet's `emit` and `parse`), and checks
-that the runner reports a perturbed step at the step perturbed: a reply, a
-dispatched segment or its PSH flag, an input segment or its addresses, a
-time, a call's arguments or result, or a state field. smollet's engine becomes the second
-subject.
+There are two subjects. The first answers from the vector itself, after
+checking that the runner gave it exactly what the step recorded. `lake test`
+replays every vector through it, checks that each vector is consistent
+(states name known fields, and every segment survives smollet's `emit` and
+`parse`), and checks that the runner reports a perturbed step at the step
+perturbed: a reply, a dispatched segment or its PSH flag, an input segment or
+its addresses, a time, a call's arguments or result, or a state field.
+
+The second is smollet's engine (`Tests/Engine.lean`), compared on every
+field. `lake test` checks that every recorded state decodes into the engine
+and encodes back unchanged, `observed` included; that every step, started
+from the state recorded before it, gives the recorded result and state; and
+that every socket replays whole from its initial state. Steps that start with
+out-of-order data held are left out of the step-by-step check, because a
+state records only the received bytes that are queued; the whole replays
+cover them.
