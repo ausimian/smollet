@@ -16,9 +16,9 @@ set_option experimental.vcgen true
 namespace Smollet.TCP.Socket
 
 open Smollet.Storage Smollet.Wire Std.WP
-open Std.Net (IPv4Addr)
+open Std.Net (IPAddr)
 
-variable (s : Socket) (cx : Context) (repr : TcpRepr) (src dst : IPv4Addr)
+variable (s : Socket) (cx : Context) (repr : TcpRepr) (src dst : IPAddr)
 
 /-! ## Projections through `if` -/
 

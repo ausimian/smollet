@@ -37,7 +37,7 @@ def queuedOk (L : SeqNum) (tx : RingBuffer) (W : Nat) (control : Control) (seq :
     (SeqNum.sle start seq && payload == tx.readAllocated offset payload.size &&
       offset + payload.size ≤ tx.len) && (zwp || fr || offset + payload.size ≤ W)
 
-theorem sendsQueuedData_mk (p : Socket) (src dst : Std.Net.IPv4Addr) (hop : UInt8)
+theorem sendsQueuedData_mk (p : Socket) (src dst : Std.Net.IPAddr) (hop : UInt8)
     (sp dp : UInt16) (control : Control) (seq : SeqNum) (ack : Option SeqNum) (win : UInt16)
     (ws : Option UInt8) (mss : Option UInt16) (sackP : Bool) (sackR : List (UInt32 × UInt32))
     (ts : Option Timestamp) (payload : ByteArray) (zwp ka fr : Bool) :

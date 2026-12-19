@@ -41,38 +41,49 @@ generator) is an explicit `Context` input here.
 namespace Smollet.TCP
 
 open Smollet.Storage Smollet.Wire
-open Std.Net (IPv4Addr)
+open Std.Net (IPAddr)
 
 /-! ## Addresses -/
 
-/-- The address as a 32-bit number, first octet most significant. -/
-def addrBits (a : IPv4Addr) : UInt32 :=
-  a.octets.foldl (fun acc o => (acc <<< 8) ||| o.toUInt32) 0
-
-/-- `0.0.0.0`: smoltcp's `is_unspecified`. -/
-def isUnspecified (a : IPv4Addr) : Bool := addrBits a == 0
-
-/-- An interface address with its prefix: smoltcp's `Ipv4Cidr`. -/
+/-- An interface address with its prefix: smoltcp's `IpCidr`. The prefix
+is at most the family's length, as smoltcp's `Ipv4Cidr::new` and
+`Ipv6Cidr::new` assert: a literal's is checked where it is written, and
+`Cidr.new?` checks one at run time. -/
 structure Cidr where
-  address : IPv4Addr
+  address : IPAddr
   prefixLen : Nat
-  deriving DecidableEq, Inhabited
+  prefixLen_le : prefixLen ≤ maxPrefixLen address := by
+    first | decide | simp [Smollet.maxPrefixLen]
+  deriving DecidableEq
 
-/-- Whether `a` is in the subnet: smoltcp's `Ipv4Cidr::contains_addr`. -/
-def Cidr.containsAddr (c : Cidr) (a : IPv4Addr) : Bool :=
-  let mask : UInt32 := if c.prefixLen = 0 then 0 else ((0xFFFFFFFF : UInt32) <<< (32 - c.prefixLen).toUInt32)
-  addrBits c.address &&& mask == addrBits a &&& mask
+instance : Inhabited Cidr := ⟨{ address := .v4 default, prefixLen := 0 }⟩
+
+/-- `address/prefixLen`, if the prefix fits the address's family. -/
+def Cidr.new? (address : IPAddr) (prefixLen : Nat) : Option Cidr :=
+  if h : prefixLen ≤ maxPrefixLen address then some ⟨address, prefixLen, h⟩ else none
+
+/-- Whether `a` is in the subnet: smoltcp's `IpCidr::contains_addr`, which
+is false for an address of the other family. -/
+def Cidr.containsAddr (c : Cidr) (a : IPAddr) : Bool :=
+  match c.address, a with
+  | .v4 net, .v4 a =>
+    let mask : UInt32 := if c.prefixLen = 0 then 0 else ((0xFFFFFFFF : UInt32) <<< (32 - c.prefixLen).toUInt32)
+    addrBits net &&& mask == addrBits a &&& mask
+  -- `Ipv6Cidr::contains_addr`: equal masked addresses, and any address for
+  -- a prefix of 0.
+  | .v6 net, .v6 a => prefixMatches (ipv6Bytes net) (ipv6Bytes a) c.prefixLen
+  | _, _ => false
 
 /-- An address and port: smoltcp's `IpEndpoint`. -/
 structure Endpoint where
-  addr : IPv4Addr
+  addr : IPAddr
   port : UInt16
   deriving DecidableEq, Inhabited
 
 /-- What `listen` binds: smoltcp's `IpListenEndpoint`, where no address means
 any of the interface's. Its default, port 0, means not listening. -/
 structure ListenEndpoint where
-  addr : Option IPv4Addr := none
+  addr : Option IPAddr := none
   port : UInt16 := 0
   deriving DecidableEq, Inhabited
 
@@ -99,22 +110,30 @@ structure Context where
 
 namespace Context
 
-/-- smoltcp's `InterfaceInner::get_source_address_ipv4`: the first address
-on the destination's subnet, or else the first address. -/
-def sourceAddress (cx : Context) (dst : IPv4Addr) : Option IPv4Addr :=
-  match cx.addresses.find? (·.containsAddr dst) with
-  | some c => some c.address
-  | none => cx.addresses.head?.map (·.address)
+/-- smoltcp's `InterfaceInner::get_source_address`, for a destination of
+either family.
+
+- For IPv4, `get_source_address_ipv4`: the first IPv4 address on the
+  destination's subnet, or else the first IPv4 address.
+- For IPv6, none yet. smoltcp's `get_source_address_ipv6` (RFC 6724's
+  rules) comes with the IPv6 interface (#42). -/
+def sourceAddress (cx : Context) (dst : IPAddr) : Option IPAddr :=
+  match dst with
+  | .v4 _ =>
+    match cx.addresses.find? (·.containsAddr dst) with
+    | some c => some c.address
+    | none => (cx.addresses.find? (·.address.family == .ipv4)).map (·.address)
+  | .v6 _ => none
 
 /-- smoltcp's `has_ip_addr`. -/
-def hasIpAddr (cx : Context) (a : IPv4Addr) : Bool := cx.addresses.any (·.address == a)
+def hasIpAddr (cx : Context) (a : IPAddr) : Bool := cx.addresses.any (·.address == a)
 
 end Context
 
 /-- A segment to send, with its IP header's fields. -/
 structure Packet where
-  src : IPv4Addr
-  dst : IPv4Addr
+  src : IPAddr
+  dst : IPAddr
   hopLimit : UInt8
   segment : TcpRepr
   deriving DecidableEq, Inhabited
@@ -179,8 +198,8 @@ def minRemoteMss : Nat := 48
 /-- smoltcp's default build tracks at most 4 out-of-order ranges. -/
 def assemblerContigs : Nat := 4
 
-/-- IPv4 and TCP header lengths without options. -/
-def ipv4HeaderLen : Nat := 20
+/-- The TCP header's length without options. The IP header's depends on
+the family (`ipHeaderLen`). -/
 def tcpHeaderLen : Nat := 20
 
 /-- A TCP socket: smoltcp's `socket::tcp::Socket`, field for field, and the
@@ -367,11 +386,14 @@ def flightSize (s : Socket) : Nat := s.remoteLastSeq.diff s.localSeqNo
 /-- What the congestion window still allows. -/
 def cwndRemaining (s : Socket) : Nat := s.congestion.window - s.flightSize
 
-/-- The MSS for data: the smaller of ours and the peer's, less options. -/
-def effectiveMss (s : Socket) (cx : Context) (optionsLen : Nat) : Nat :=
+/-- The MSS for data from `localAddr`: the smaller of ours and the peer's,
+less options. Ours depends on the IP header's length, as the local
+address's family gives it, as in smoltcp's `seq_to_transmit` and
+`dispatch`. -/
+def effectiveMss (s : Socket) (cx : Context) (localAddr : IPAddr) (optionsLen : Nat) : Nat :=
   -- smoltcp's `ip_mtu - ip_header_len - TCP_HEADER_LEN`, which an MTU of
-  -- at least 40 keeps from underflowing.
-  let localMss := cx.ipMtu - ipv4HeaderLen - tcpHeaderLen
+  -- at least 40 for IPv4, or 60 for IPv6, keeps from underflowing.
+  let localMss := cx.ipMtu - ipHeaderLen localAddr - tcpHeaderLen
   min localMss s.remoteMss - optionsLen
 
 /-! ## Changing state -/
@@ -424,6 +446,8 @@ def connect (s : Socket) (cx : Context) (remote : Endpoint) (localEp : ListenEnd
     | none => match cx.sourceAddress remote.addr with
       | some a => pure a
       | none => throw .unaddressable
+  -- Both ends of a connection have one family.
+  if addr.family != remote.addr.family then throw .unaddressable
   return { s.reset with
     tuple := some { localEp := { addr, port := localEp.port }, remoteEp := remote }
     state := .synSent

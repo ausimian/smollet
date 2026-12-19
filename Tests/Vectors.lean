@@ -19,7 +19,7 @@ namespace Smollet.Tests.Vectors
 
 open Lean (Json)
 open Smollet.Wire
-open Std.Net (IPv4Addr)
+open Std.Net (IPAddr)
 
 /-! ## JSON helpers -/
 
@@ -67,19 +67,22 @@ def encodeHex (b : ByteArray) : String :=
   let digit (n : Nat) : Char := "0123456789abcdef".toList.getD n '0'
   String.ofList (b.toList.flatMap fun x => [digit (x.toNat / 16), digit (x.toNat % 16)])
 
-/-- A dotted-quad IPv4 address. -/
-def parseAddr (s : String) : Except String IPv4Addr := do
+/-- An address as smoltcp's `Display` prints it. Only the IPv4 vectors are
+recorded so far, so only a dotted quad is parsed (#42). -/
+def parseAddr (s : String) : Except String IPAddr := do
   match s.splitOn "." with
   | [a, b, c, d] =>
     let octet (p : String) : Except String UInt8 :=
       match p.toNat? with
       | some n => if n < 256 then pure (UInt8.ofNat n) else throw s!"bad octet in {s}"
       | none => throw s!"bad octet in {s}"
-    pure ⟨#v[← octet a, ← octet b, ← octet c, ← octet d]⟩
+    pure (.v4 ⟨#v[← octet a, ← octet b, ← octet c, ← octet d]⟩)
   | _ => throw s!"not an IPv4 address: {s}"
 
-def renderAddr (a : IPv4Addr) : String :=
-  ".".intercalate (a.octets.toList.map fun o => toString o.toNat)
+/-- The address as `parseAddr` reads it: a dotted quad for IPv4. -/
+def renderAddr : IPAddr → String
+  | .v4 a => ".".intercalate (a.octets.toList.map fun o => toString o.toNat)
+  | .v6 a => toString a
 
 /-! ## Segments -/
 
@@ -169,7 +172,7 @@ inductive Action where
   /-- The test changed the socket outside the recorded operations. -/
   | set
   /-- A segment arrived from `src` for `dst`; the socket answered `reply` at once. -/
-  | input (time : UInt64) (src dst : IPv4Addr) (segment : TcpRepr) (reply : Option TcpRepr)
+  | input (time : UInt64) (src dst : IPAddr) (segment : TcpRepr) (reply : Option TcpRepr)
   /-- The socket was asked for one segment to send. `pshCompared` is false
   when the test ignored the PSH flag of what was sent. -/
   | dispatch (time : UInt64) (result : Dispatch) (pshCompared : Bool)

@@ -76,7 +76,8 @@ namespace Stack
 
 /-- How to make a stack. -/
 structure Config where
-  /-- The stack's addresses, in order. -/
+  /-- The stack's addresses, in order. IPv4 only, for now: `new` refuses
+  an IPv6 address until the interface has an IPv6 layer (#42). -/
   addresses : List Cidr
   /-- The clock. Tests may supply their own. -/
   clock : IO Instant := monotonicClock
@@ -324,6 +325,10 @@ def new (link : Link) (cfg : Config) : IO Stack := do
     throw (.userError "smollet: a receive buffer is limited to 1 GiB")
   if cfg.txCapacity > 1 <<< 30 then
     throw (.userError "smollet: a send buffer is limited to 1 GiB")
+  -- The core takes either family, but the interface has no IPv6 layer yet
+  -- (#42).
+  if cfg.addresses.any (·.address.family == .ipv6) then
+    throw (.userError "smollet: IPv6 addresses are not supported yet")
   let isnSecret ← match cfg.isnSecret with
     | some k => pure k
     | none => randomIsnSecret

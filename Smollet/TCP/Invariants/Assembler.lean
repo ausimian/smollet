@@ -16,9 +16,9 @@ set_option experimental.vcgen true
 namespace Smollet.TCP.Socket
 
 open Smollet.Storage Smollet.Wire Std.WP
-open Std.Net (IPv4Addr)
+open Std.Net (IPAddr)
 
-theorem receive_assembler_wellFormed {s : Socket} {cx : Context} {src dst : IPv4Addr}
+theorem receive_assembler_wellFormed {s : Socket} {cx : Context} {src dst : IPAddr}
     {repr : TcpRepr} {payload : ByteArray} {offset : Nat} (h : s.assembler.wellFormed) :
     (s.receive cx src dst repr payload offset).1.assembler.wellFormed := by
   simp only [receive]
@@ -31,7 +31,7 @@ theorem receive_assembler_wellFormed {s : Socket} {cx : Context} {src dst : IPv4
       repeat' split
       all_goals simp_all [ackReply]
 
-theorem process_assemblerWellFormed {s : Socket} {cx : Context} {src dst : IPv4Addr}
+theorem process_assemblerWellFormed {s : Socket} {cx : Context} {src dst : IPAddr}
     {repr : TcpRepr} (h : s.assemblerWellFormed) :
     (s.process cx src dst repr).1.assemblerWellFormed := by
   simp only [assemblerWellFormed] at h

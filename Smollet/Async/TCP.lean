@@ -47,7 +47,7 @@ ADR 0009); `Smollet.Errno` has the table.
 
 namespace Smollet.TCP.Socket
 
-open Std.Net (SocketAddress SocketAddressV4 IPv4Addr)
+open Std.Net (SocketAddress SocketAddressV4 IPAddr IPv4Addr)
 open Std.Async (Async Selector)
 open Std.Async.IO (AsyncRead AsyncWrite)
 open Smollet.Errno
@@ -71,8 +71,11 @@ structure Client where
 
 private def anyAddr : IPv4Addr := ⟨#v[0, 0, 0, 0]⟩
 
-private def socketAddress (addr : Option IPv4Addr) (port : UInt16) : SocketAddress :=
-  .v4 { addr := addr.getD anyAddr, port }
+/-- The socket address of an endpoint: `0.0.0.0` with no address. -/
+private def socketAddress (addr : Option IPAddr) (port : UInt16) : SocketAddress :=
+  match addr.getD (.v4 anyAddr) with
+  | .v4 addr => .v4 { addr, port }
+  | .v6 addr => .v6 { addr, port }
 
 /-- An IPv4 socket address, or `EAFNOSUPPORT`. -/
 private def v4 : SocketAddress → Except IO.Error SocketAddressV4
@@ -85,7 +88,7 @@ private def liftExcept {α : Type} : Except IO.Error α → Async α
 
 /-- What a bound address means on the interface: `none` for any of its
 addresses, or `EADDRNOTAVAIL` for one it lacks. -/
-private def bindAddr (i : Interface) (a : IPv4Addr) : Except IO.Error (Option IPv4Addr) :=
+private def bindAddr (i : Interface) (a : IPAddr) : Except IO.Error (Option IPAddr) :=
   if isUnspecified a then .ok none
   else if i.hasIpAddr a then .ok (some a)
   else .error addressNotAvailable
@@ -398,7 +401,7 @@ def mk (stack : Stack) : IO Server := do
   return { stack, handle, id }
 
 /-- Give the listener an ephemeral port on `addr`, if it has no port. -/
-private def ensureBound (s : Server) (l : Listener) (i : Interface) (addr : Option IPv4Addr) :
+private def ensureBound (s : Server) (l : Listener) (i : Interface) (addr : Option IPAddr) :
     Except IO.Error Interface :=
   if l.template.listenEndpoint.port != 0 then .ok i
   else match i.ephemeralPortOn addr with

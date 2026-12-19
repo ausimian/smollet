@@ -1,3 +1,4 @@
+import Smollet.Addr
 import Smollet.Seq
 import Smollet.Wire.IPv4
 
@@ -23,20 +24,35 @@ three blocks, where smoltcp uses `[Option<(u32, u32)>; 3]`. smoltcp's `emit`
 skips the `None` entries, so both describe the same wire bytes.
 
 `Smollet.Wire.TCPRoundTrip` proves that parsing an emitted segment recovers
-it, for any representation satisfying `TcpRepr.WellFormed`.
+it, for any representation satisfying `TcpRepr.WellFormed`, between any two
+addresses.
 -/
 
 namespace Smollet.Wire
 
-open Std.Net (IPv4Addr)
+open Std.Net (IPAddr)
 open Checksum
 
 /-! ## Pseudo-header -/
 
-/-- The IPv4 pseudo-header sum (RFC 793 §3.1), as smoltcp's
-`checksum::pseudo_header_v4`. The length is truncated to 16 bits as there. -/
-def pseudoHeader (src dst : IPv4Addr) (proto : IpProtocol) (len : Nat) : UInt16 :=
-  combine [ofSum (sumWords (addrBytes src)), ofSum (sumWords (addrBytes dst)),
+/-- The pseudo-header sum, as smoltcp's `checksum::pseudo_header`: the
+addresses' bytes, then the protocol and the length.
+
+- Between IPv4 addresses it is RFC 9293 §3.1's pseudo-header, as smoltcp's
+  `pseudo_header_v4`.
+- Between IPv6 addresses it is smoltcp's `pseudo_header_v6`, which lays out
+  the protocol and length as IPv4's does. RFC 8200 §8.1 puts a 32-bit
+  length and then the next header in the last eight bytes; their sum is the
+  same for every length under 2¹⁶.
+- smoltcp truncates the length to 16 bits for both families. IPv4's length
+  field and IPv6's payload length field both bound it, since jumbograms are
+  left out (ADR 0012).
+- Between an IPv4 and an IPv6 address, where smoltcp's `pseudo_header`
+  reaches `unreachable!()`, it is the same sum. No IP header carries such a
+  pair, and the engine refuses one (`Socket.accepts`, `Socket.connect`), so
+  `parse` and `emit` stay total without asking which pairs they are given. -/
+def pseudoHeader (src dst : IPAddr) (proto : IpProtocol) (len : Nat) : UInt16 :=
+  combine [ofSum (sumWords (ipBytes src)), ofSum (sumWords (ipBytes dst)),
     ofSum (sumWords ([0, proto.val] ++ u16Bytes (UInt16.ofNat len)))]
 
 /-! ## Representation -/
@@ -265,24 +281,24 @@ def postChecksum (r : TcpRepr) : List UInt8 := [0, 0] ++ r.paddedOptions
 
 /-- The checksum, from the pseudo-header and the segment with the field zeroed.
 The payload is summed in place. -/
-def checksum (r : TcpRepr) (src dst : IPv4Addr) : UInt16 :=
+def checksum (r : TcpRepr) (src dst : IPAddr) : UInt16 :=
   ~~~ combine [pseudoHeader src dst .tcp (r.headerLen + r.payload.size),
     ofSum (sumWords (r.preChecksum ++ [0, 0] ++ r.postChecksum)
       + sumFrom r.payload r.payload.size 0 0)]
 
 /-- The header bytes, checksum included. -/
-def headerBytes (r : TcpRepr) (src dst : IPv4Addr) : List UInt8 :=
+def headerBytes (r : TcpRepr) (src dst : IPAddr) : List UInt8 :=
   r.preChecksum ++ u16Bytes (r.checksum src dst) ++ r.postChecksum
 
 /-- Emit a segment between `src` and `dst`. -/
-def emit (r : TcpRepr) (src dst : IPv4Addr) : ByteArray :=
+def emit (r : TcpRepr) (src dst : IPAddr) : ByteArray :=
   ofBytes (r.headerBytes src dst) ++ r.payload
 
 /-! ## Parsing -/
 
 /-- Parse a segment received from `src` for `dst`. Mirrors smoltcp's
 `Repr::parse`, with the checksum always verified. -/
-def parse (src dst : IPv4Addr) (b : ByteArray) : Except ParseError TcpRepr := do
+def parse (src dst : IPAddr) (b : ByteArray) : Except ParseError TcpRepr := do
   let len := b.size
   if len < 20 then throw .truncated
   let flags := (rd16 b 12).toNat

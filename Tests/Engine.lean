@@ -53,7 +53,8 @@ def parseCidr (s : String) : Except String Cidr :=
   match s.splitOn "/" with
   | [a, p] => do
     let some prefixLen := p.toNat? | throw s!"bad prefix in {s}"
-    pure { address := ← parseAddr a, prefixLen }
+    let some c := Cidr.new? (← parseAddr a) prefixLen | throw s!"prefix too long in {s}"
+    pure c
   | _ => throw s!"not a CIDR: {s}"
 
 def instant (j : Json) : Except String Instant := (⟨·⟩) <$> u64 j

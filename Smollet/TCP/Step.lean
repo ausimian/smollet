@@ -110,7 +110,7 @@ end Smollet.Wire.TcpRepr
 namespace Smollet.TCP
 
 open Smollet.Wire
-open Std.Net (IPv4Addr)
+open Std.Net (IPAddr)
 
 namespace Socket
 
@@ -118,7 +118,7 @@ namespace Socket
 
 /-- `s'` is what one engine step makes of `s`. -/
 inductive Step : Socket → Socket → Prop where
-  | process {s : Socket} {cx : Context} {src dst : IPv4Addr} {repr : TcpRepr} :
+  | process {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpRepr} :
       s.accepts src dst repr → repr.received → Step s (s.process cx src dst repr).1
   | prepare {s : Socket} {cx : Context} : Step s (s.prepare cx).1
   | dispatch {s : Socket} {cx : Context} : Step s (s.dispatch cx).1
@@ -157,7 +157,7 @@ def Preserves (P : Socket → Prop) : Prop := ∀ {s s' : Socket}, Step s s' →
 
 /-- `process` ends with the outcome its phases return or throw, so a
 property of every such outcome is one of `process`'s. -/
-theorem process_of_wp {s : Socket} {cx : Context} {src dst : IPv4Addr} {repr : TcpRepr}
+theorem process_of_wp {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpRepr}
     (P : Outcome → Prop) (hwp : wp (s.processPhases cx src dst repr) P P) :
     P (s.process cx src dst repr) := by
   have := Except.of_eq_wp (rfl : s.processPhases cx src dst repr = _)

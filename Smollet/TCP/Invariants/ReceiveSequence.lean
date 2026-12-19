@@ -21,7 +21,7 @@ set_option experimental.vcgen true
 namespace Smollet.TCP.Socket
 
 open Smollet.Storage Smollet.Wire Std.WP SeqNum
-open Std.Net (IPv4Addr)
+open Std.Net (IPAddr)
 
 /-! ## The window's arithmetic -/
 
@@ -89,9 +89,9 @@ def RecvFits (s : Socket) (off n : Nat) : Prop :=
 /-! ## Replies -/
 
 section
-variable {s : Socket} {cx : Context} {src dst : IPv4Addr} {repr : TcpRepr}
+variable {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpRepr}
 
-theorem ackReply_receiveSequence (s : Socket) (cx : Context) (src dst : IPv4Addr)
+theorem ackReply_receiveSequence (s : Socket) (cx : Context) (src dst : IPAddr)
     (repr : TcpRepr) (hw : s.remoteWinShift ≤ 14) :
     (s.ackReply cx src dst repr).1.receiveSequence =
       (s.state != .synSent || s.rxBuffer.len == 0) := by
@@ -196,7 +196,7 @@ theorem receiveSequence_of_queue {s t : Socket} {n : Nat} (h : s.receiveSequence
     he', true_and]
   refine ⟨by simp [hs, hss], by omega⟩
 
-theorem receive_receiveSequence {s : Socket} {cx : Context} {src dst : IPv4Addr}
+theorem receive_receiveSequence {s : Socket} {cx : Context} {src dst : IPAddr}
     {repr : TcpRepr} {payload : ByteArray} {offset : Nat} (hw : s.remoteWinShift ≤ 14)
     (h : s.receiveSequence) (hfit : RecvFits s offset payload.size) :
     (s.receive cx src dst repr payload offset).1.receiveSequence := by
@@ -235,7 +235,7 @@ def TrimKeeps (s : Socket) (seq : SeqNum) : Except Outcome (Socket × ByteArray 
       RecvFits s off p.size
   | .error o => o.1.receiveSequence
 
-theorem trimToWindow_keeps {s : Socket} {cx : Context} {src dst : IPv4Addr} {repr : TcpRepr}
+theorem trimToWindow_keeps {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpRepr}
     (hw : s.remoteWinShift ≤ 14) (hn : repr.payload.size ≤ 0xFFFF) (h : s.receiveSequence) :
     TrimKeeps s repr.seqNumber (s.trimToWindow cx src dst repr) := by
   unfold trimToWindow
@@ -360,7 +360,7 @@ def TransitionKeeps (off n : Nat) : Except Outcome Socket → Prop
   | .ok s' => s'.receiveSequence ∧ RecvFits s' off n
   | .error o => o.1.receiveSequence
 
-theorem transition_receiveSequence {s : Socket} {cx : Context} {src dst : IPv4Addr}
+theorem transition_receiveSequence {s : Socket} {cx : Context} {src dst : IPAddr}
     {repr : TcpRepr} {control : Control} {ackLen : Nat} {ackOfFin : Bool} {off n : Nat}
     (hw : s.remoteWinShift ≤ 14) (h : s.receiveSequence) (hf : s.finMatchesState)
     (hfit : RecvFits s off n) :
@@ -408,7 +408,7 @@ def OkShift : Except Outcome Socket → Prop
   | .ok s' => s'.remoteWinShift ≤ 14
   | .error _ => True
 
-theorem transition_remoteWinShift {s : Socket} {cx : Context} {src dst : IPv4Addr}
+theorem transition_remoteWinShift {s : Socket} {cx : Context} {src dst : IPAddr}
     {repr : TcpRepr} {control : Control} {ackLen : Nat} {ackOfFin : Bool}
     (hw : s.remoteWinShift ≤ 14) :
     OkShift (s.transition cx src dst repr control ackLen ackOfFin) := by
@@ -426,7 +426,7 @@ def CheckKeeps : Except Outcome Unit → Prop
   | .ok _ => True
   | .error o => o.1.receiveSequence
 
-theorem checkAck_keeps {s : Socket} {cx : Context} {src dst : IPv4Addr} {repr : TcpRepr}
+theorem checkAck_keeps {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpRepr}
     (hw : s.remoteWinShift ≤ 14) (h : s.receiveSequence) :
     CheckKeeps (s.checkAck cx src dst repr) := by
   unfold checkAck
@@ -438,7 +438,7 @@ theorem checkAck_keeps {s : Socket} {cx : Context} {src dst : IPv4Addr} {repr : 
     | exact h
     | exact challengeAckReply_receiveSequence hw h
 
-theorem process_receiveSequence {s : Socket} {cx : Context} {src dst : IPv4Addr}
+theorem process_receiveSequence {s : Socket} {cx : Context} {src dst : IPAddr}
     {repr : TcpRepr} (hr : repr.received) (hw : s.remoteWinShift ≤ 14)
     (hf : s.finMatchesState) (h : s.receiveSequence) :
     (s.process cx src dst repr).1.receiveSequence := by

@@ -13,7 +13,7 @@ set_option experimental.vcgen true
 namespace Smollet.TCP.Socket
 
 open Smollet.Storage Smollet.Wire Std.WP
-open Std.Net (IPv4Addr)
+open Std.Net (IPAddr)
 
 attribute [local simp] RingBuffer.wellFormed_enqueueSlice RingBuffer.wellFormed_dequeueMany
   RingBuffer.wellFormed_dequeueSlice
@@ -28,7 +28,7 @@ theorem takeAck_txBuffer_wellFormed {s : Socket} {cx : Context} {repr : TcpRepr}
 /-! ## Capacity -/
 
 /-- The receive buffer's capacity after `process`. -/
-theorem process_rxBuffer_capacity (s : Socket) (cx : Context) (src dst : IPv4Addr)
+theorem process_rxBuffer_capacity (s : Socket) (cx : Context) (src dst : IPAddr)
     (repr : TcpRepr) :
     (s.process cx src dst repr).1.rxBuffer.capacity = s.rxBuffer.capacity := by
   apply process_of_wp (fun o => o.1.rxBuffer.capacity = s.rxBuffer.capacity)
@@ -69,7 +69,7 @@ theorem Step.rxBuffer_capacity {s s' : Socket} (h : Step s s') :
   | _ => rfl
 
 /-- The transmit buffer's capacity after `process`. -/
-theorem process_txBuffer_capacity (s : Socket) (cx : Context) (src dst : IPv4Addr)
+theorem process_txBuffer_capacity (s : Socket) (cx : Context) (src dst : IPAddr)
     (repr : TcpRepr) :
     (s.process cx src dst repr).1.txBuffer.capacity = s.txBuffer.capacity := by
   apply process_of_wp (fun o => o.1.txBuffer.capacity = s.txBuffer.capacity)
@@ -111,7 +111,7 @@ theorem Step.txBuffer_capacity {s s' : Socket} (h : Step s s') :
 
 /-! ## Well-formedness -/
 
-theorem process_buffersWellFormed {s : Socket} {cx : Context} {src dst : IPv4Addr}
+theorem process_buffersWellFormed {s : Socket} {cx : Context} {src dst : IPAddr}
     {repr : TcpRepr} (h : s.buffersWellFormed) :
     (s.process cx src dst repr).1.buffersWellFormed := by
   simp only [buffersWellFormed, Bool.and_eq_true] at h
