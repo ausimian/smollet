@@ -17,3 +17,4 @@ import Smollet.TCP.Dispatch
 import Smollet.TCP.Invariants
 import Smollet.TCP.Isn
 import Smollet.Interface
+import Smollet.Link
