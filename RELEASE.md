@@ -83,3 +83,8 @@
   peer's SYN. smoltcp 0.14.0 measures it from the SYN itself, which puts
   RCV.NXT past the window's edge when our SYN advertised a zero window or
   had not yet gone, and can then panic.
+- Text that arrives after the peer's FIN is ignored, as RFC 9293 asks.
+  smoltcp 0.14.0 queues it, giving the reader bytes from past the end of
+  the peer's stream. After a FIN at the edge of the receive window it also
+  accepts a segment about 2³¹ further on, recording bytes that were never
+  written, and can then panic.

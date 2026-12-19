@@ -193,6 +193,33 @@ def relisten : TestM Unit := do
   checkEq "relisten: a new peer has been advertised nothing"
     (s.state, s.remoteLastAck, s.broken) (.synReceived, none, [])
 
+/-- smoltcp queues text that follows the peer's FIN. After a FIN at the
+window's edge RCV.NXT is one past it, and smoltcp's window test then accepts a
+segment about 2³¹ on, which its assembler records and its buffer has no room
+for; smoltcp 0.14.0 fails `len_written == payload_len` there in debug builds.
+smollet ignores text after the FIN, as RFC 9293 asks (ADR 0011). -/
+def textAfterFin : TestM Unit := do
+  let .ok s := (Socket.new 64 64).listen { port := 80 }
+    | check "text after FIN: listen" false
+  let (s, _) := s.process cx0 peer here (seg .syn 1000 none .empty)
+  let (s, _) := s.dispatch cx0
+  let (s, _) := s.process cx0 peer here (seg .none 1001 (some 10001) .empty)
+  -- The data fills the window, and the FIN takes RCV.NXT past its edge.
+  let (atEdge, _) := s.process cx0 peer here
+    (seg .fin 1001 (some 10001) ⟨Array.replicate 64 65⟩)
+  checkEq "text after FIN: a FIN at the edge takes RCV.NXT past it"
+    (atEdge.state, atEdge.rcvNxt.val, atEdge.advertisedEdge.val, atEdge.broken)
+    (.closeWait, 1066, 1065, [])
+  let (far, _) := atEdge.process cx0 peer here
+    (seg .none (1066 + 2147483647) (some 10001) ⟨#[88]⟩)
+  checkEq "text after FIN: a segment 2³¹ on is not recorded"
+    (far.rxBuffer.len, far.assembler.ranges, far.broken) (64, [], [])
+  -- A FIN mid-window: what follows it is not queued.
+  let (mid, _) := s.process cx0 peer here (seg .fin 1001 (some 10001) "abcd".toUTF8)
+  let (mid, _) := mid.process cx0 peer here (seg .none 1006 (some 10001) "efgh".toUTF8)
+  checkEq "text after FIN: data after a FIN mid-window is not queued"
+    (mid.state, mid.rxBuffer.len, mid.assembler.ranges, mid.broken) (.closeWait, 4, [], [])
+
 /-- smoltcp bug, kept (#35): `close` in SYN-RECEIVED moves to FIN-WAIT-1
 before our SYN is acknowledged, and the peer's ACK of the SYN is then taken
 for the ACK of a FIN never sent. The socket moves to FIN-WAIT-2 and never
@@ -226,6 +253,7 @@ def suite : TestM Unit := do
   synWindowUnscaled
   synAckWindow
   relisten
+  textAfterFin
   closeInSynReceived
   windowScaleAt2To30
   let mut t : Tally := {}

@@ -248,6 +248,9 @@ theorem trimToWindow_keeps {s : Socket} {cx : Context} {src dst : IPv4Addr} {rep
   · rename_i hin
     simp only [TrimKeeps, pure, Except.pure]
     refine ⟨by simp, ?_⟩
+    -- After the peer's FIN the text is ignored.
+    split
+    · exact Or.inl (by simp)
     unfold receiveWindow at hin ⊢
     simp only [receiveSequence, rcvNxt, Bool.and_eq_true] at h
     replace h := h.2
