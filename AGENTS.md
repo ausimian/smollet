@@ -1,0 +1,65 @@
+# AGENTS.md
+
+smollet is a user-mode TCP/IP stack in Lean 4, ported from smoltcp 0.14.0,
+with kernel-checked proofs about its TCP implementation.
+
+## Status
+
+M0 is merged: IPv4 and TCP wire formats, the Internet checksum and sequence
+numbers, with round-trip and checksum proofs. Next is M1: an `oracle/` Rust
+crate that records smoltcp's 238 `tcp.rs` tests as JSON vectors, and the
+pure TCP engine that replays them. Update this section when a milestone
+merges.
+
+## Design
+
+Each decision lives in an ADR in `docs/adr/`. Read the ADR for an area before
+changing it, and record a change of direction as a new ADR that supersedes
+the old one.
+
+- 0001: scope (TCP over IPv4), pure engine with an effectful shell, links
+- 0002: smoltcp as behavioural reference and oracle, test-vector format
+- 0003: what is proved, the axiom policy, sequence numbers
+- 0004: the socket API, mirroring `Std.Async.TCP`
+- 0005: milestones, toolchain, versioning, workflow
+
+## Porting from smoltcp
+
+- Port from pristine smoltcp 0.14.0. On the maintainer's machine:
+  `git -C ~/Code/smolnet/main show db218b3:native/vendor/smoltcp/src/<path>`;
+  elsewhere, the crates.io 0.14.0 source. smolnet's working tree carries
+  patches that belong to later milestones.
+- Keep smoltcp's behaviour, quirks included, and document each quirk at its
+  definition. Where a Lean representation differs from smoltcp's but yields
+  the same wire bytes, say so there too.
+- Map Rust's sequence-number operators one to one: `<` to `slt`, `<=` to
+  `sle`, `>` to `sgt`, `>=` to `sge`. At exactly 2³¹ apart `sgt a b` and
+  `slt b a` disagree, so each operator needs its own function.
+
+## Proofs
+
+- Proofs are kernel-checked, using only `propext`, `Quot.sound` and
+  `Classical.choice`. `lake build Checks` enforces this for every `Smollet`
+  declaration, so `sorry`, `native_decide` and `bv_decide` fail the build.
+  Prove bit-level facts through `toNat` with `omega`, `simp` and `decide`.
+- List each new headline theorem in `Checks/Axioms.lean` and in the
+  README's table.
+- Record claims that are not yet proved (runtime-checked invariants, proofs
+  in progress) in `PROOF_DEBT.md`, each with its issue.
+- Gotchas:
+  - `omega` ignores let-bound variables: run `clear_value` first.
+  - Unfold a well-founded definition with `rw [f.eq_def]`.
+  - State parser lemmas over cons-normal lists (`a :: b :: rest`), which is
+    the form `simp` leaves `[a, b] ++ rest` in.
+
+## Before committing
+
+`lake build Smollet Tests Checks --wfail && lake test` passes. CI runs the
+same, plus `leanchecker`. For user-visible changes, update `RELEASE.md` using
+Keep a Changelog sections.
+
+## Workflow
+
+`main` is protected: work on a feature branch, open a PR, wait for the
+`build` check to pass, and merge by rebase. Commit messages follow
+Conventional Commits.
