@@ -49,10 +49,13 @@ in `Smollet/TCP/Invariants/`, and `PROOF_DEBT.md` lists the rest.
 2. Merged: `tupleMatchesState` and `finMatchesState` (#14, #15), from
    `vcgen` specs for `transition` and a frame lemma for `prepare`
    (`Smollet.TCP.Invariants.State`).
-3. Next: `assemblerWellFormed` (#8).
-4. Then the sequence-number invariants (#10, #11) and `sendsQueuedData`
-   (#16). `assemblerFitsWindow` (#9) cannot be proved while the engine
-   keeps smoltcp's SYN window overreach (#6).
+3. Merged: `assemblerWellFormed` (#8), from the assembler's lemmas
+   (`Smollet.Storage.AssemblerWellFormed`): `addThenRemoveFront` keeps it,
+   though `add` alone may leave data at the front
+   (`Smollet.TCP.Invariants.Assembler`).
+4. Next: the sequence-number invariants (#10, #11).
+5. Then `sendsQueuedData` (#16). `assemblerFitsWindow` (#9) cannot be
+   proved while the engine keeps smoltcp's SYN window overreach (#6).
 
 Update this section when a slice or milestone merges.
 
