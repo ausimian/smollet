@@ -27,6 +27,7 @@ import Smollet.TCP.Invariants.Assembler
 import Smollet.TCP.Invariants.ReceiveSequence
 import Smollet.TCP.Invariants.SendSequence
 import Smollet.TCP.Invariants.QueuedData
+import Smollet.TCP.Invariants.ReceiveWindow
 import Smollet.TCP.Isn
 import Smollet.Interface
 import Smollet.Link

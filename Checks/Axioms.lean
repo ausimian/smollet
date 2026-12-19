@@ -66,6 +66,8 @@ elab "#check_smollet_axioms " headlines:ident* : command => do
   Smollet.TCP.Socket.Step.assemblerWellFormed
   Smollet.TCP.Socket.Step.receiveSequence
   Smollet.TCP.Socket.Step.sendSequence
+  Smollet.TCP.Socket.Step.advertisedFitsBuffer
+  Smollet.TCP.Socket.Step.assemblerFitsWindow
   Smollet.TCP.Socket.prepare_sendsQueuedData
   Smollet.TCP.Socket.new_buffersWellFormed
   Smollet.TCP.Socket.new_windowScalesInRange
@@ -75,3 +77,5 @@ elab "#check_smollet_axioms " headlines:ident* : command => do
   Smollet.TCP.Socket.new_assemblerWellFormed
   Smollet.TCP.Socket.new_receiveSequence
   Smollet.TCP.Socket.new_sendSequence
+  Smollet.TCP.Socket.new_advertisedFitsBuffer
+  Smollet.TCP.Socket.new_assemblerFitsWindow

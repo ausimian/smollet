@@ -16,23 +16,25 @@ The other 162 start from a state a test wrote directly that breaks one (a
 peer MSS below 48, CLOSE-WAIT without the peer's FIN, a 6-byte receive
 buffer under a 64-byte window), and must keep the rest. Each invariant also flags a socket built to break it.
 
-Eight are proved, for every step `Smollet.TCP.Socket.Step` lists, and are
+All ten are proved, for every step `Smollet.TCP.Socket.Step` lists, and are
 no longer debt: `buffersWellFormed` (`Step.buffersWellFormed`, closing #7),
 `assemblerWellFormed` (`Step.assemblerWellFormed`, #8),
 `windowScalesInRange` (`Step.windowScalesInRange`, #12, for a receive buffer
 under 2³⁰ bytes: see below), `remoteMssInRange` (`Step.remoteMssInRange`,
 #13), `tupleMatchesState` (`Step.tupleMatchesState`, #14),
 `finMatchesState` (`Step.finMatchesState`, #15), `receiveSequence`
-(`Step.receiveSequence`, #11) and `sendSequence` (`Step.sendSequence`,
-#10, for a transmit buffer of at most 2³⁰ bytes: see below). So is
-`sendsQueuedData`, a property of each segment `prepare` builds rather than
-of a step (`prepare_sendsQueuedData`, #16), for a transmit buffer of at most
-2³⁰ bytes while both buffers are well formed. The rest are not proved yet.
+(`Step.receiveSequence`, #11), `sendSequence` (`Step.sendSequence`, #10,
+for a transmit buffer of at most 2³⁰ bytes: see below), and
+`advertisedFitsBuffer` and `assemblerFitsWindow`
+(`Step.advertisedFitsBuffer` and `Step.assemblerFitsWindow`, #9). The
+last two hold while RCV.NXT lies between the last ACK and the edge and the
+window scales are in range, and the assembler fits while the window does.
+So is `sendsQueuedData`, a property of each segment `prepare` builds rather
+than of a step (`prepare_sendsQueuedData`, #16), for a transmit buffer of
+at most 2³⁰ bytes while both buffers are well formed.
 
-| Invariant | What it rules out | Issue |
-|---|---|---|
-| `assemblerFitsWindow` | Out-of-order data beyond the receive buffer's free space (smoltcp asserts `len_written == payload_len`). smoltcp breaks it; smollet does not since ADR 0010: see below | [#9](https://github.com/ausimian/smollet/issues/9) |
-| `advertisedFitsBuffer` | A window advertised beyond the receive buffer's free space, which is what keeps `assemblerFitsWindow` | [#9](https://github.com/ausimian/smollet/issues/9) |
+What is left is what the proofs assume of how a socket was made and what it
+is fed, below.
 
 **smoltcp's SYN window overreach, fixed.** smoltcp 0.14.0 works the receive
 window's right edge out from the last ACK and window sent, scaling the
@@ -46,7 +48,18 @@ was zero ([#34](https://github.com/ausimian/smollet/issues/34)), which made
 `receiveSequence` false of the engine. ADR 0010 departs from smoltcp and
 records the edge instead (`Socket.advertisedEdge`), so `advertisedFitsBuffer`
 and `receiveSequence` hold, and `Tests/Invariants.lean` pins both cases.
-`Step.receiveSequence` proves the second.
+`Step.advertisedFitsBuffer` and `Step.receiveSequence` prove them. In
+SYN-SENT the window our SYN carried becomes the edge when the peer's SYN|ACK
+arrives, so `advertisedFitsBuffer` asks that it fit the buffer too.
+
+**smoltcp's text after the peer's FIN, fixed.** smoltcp 0.14.0 queues text
+that arrives after the peer's FIN, giving the reader bytes from past the end
+of the peer's stream. After a FIN at the window's right edge RCV.NXT is one
+past the edge, and smoltcp's acceptability test then takes a segment about
+2³¹ further on, whose bytes the assembler records beyond the buffer's free
+space: `assemblerFitsWindow` was false of the engine. ADR 0011 departs from
+smoltcp and ignores the text, as RFC 9293 asks, and `Tests/Invariants.lean`
+pins the case.
 
 **smoltcp's window scale of 15.** Our window scale is the one the receive
 buffer's capacity needs, and smoltcp's `Socket::new` panics only above 2³⁰

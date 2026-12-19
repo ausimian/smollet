@@ -37,6 +37,8 @@ proving the step invariants, is under way: six of them are proved.
 | `Smollet.TCP.Socket.Step.finMatchesState` | Every engine step keeps the peer's FIN received in exactly the states after it, CLOSED aside |
 | `Smollet.TCP.Socket.Step.receiveSequence` | Every engine step keeps RCV.NXT between the last ACK sent and the right edge of the window last advertised, but for the peer's FIN, while the window scales are within 14 and the peer's FIN matches the state |
 | `Smollet.TCP.Socket.Step.sendSequence` | Every engine step keeps SND.NXT at or after SND.UNA, with no more in flight than the queued data and the SYN and FIN the state allows, for a transmit buffer of at most 2³⁰ bytes while both buffers are well formed |
+| `Smollet.TCP.Socket.Step.advertisedFitsBuffer` | Every engine step keeps the window last advertised within the receive buffer's free space, while RCV.NXT lies between the last ACK and the edge and the window scales are within 14 |
+| `Smollet.TCP.Socket.Step.assemblerFitsWindow` | Every engine step keeps the out-of-order data the assembler holds within the receive buffer's free space, while the window advertised fits it too |
 | `Smollet.TCP.Socket.prepare_sendsQueuedData` | Every data segment `prepare` builds is the queued bytes at its sequence number, inside the peer's window but for a zero-window probe and a fast retransmission, for a transmit buffer of at most 2³⁰ bytes while both buffers are well formed |
 | `Smollet.Wire.Ipv4Repr.parse_payload_size` | The payload of every IPv4 packet `parse` returns is at most 65,535 bytes |
 | `Smollet.Wire.TcpRepr.received_of_parse` | Every segment `parse` returns from an IPv4 packet has a window scale within 14 and at most 65,535 bytes of payload |
