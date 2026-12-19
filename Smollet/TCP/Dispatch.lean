@@ -57,10 +57,18 @@ def delayedAckExpired (s : Socket) (now : Instant) : Bool :=
   | .waiting t => decide (t ≤ now)
 
 /-- Whether the receive window has opened enough to be worth announcing:
-to at least twice what was last advertised. -/
+to at least twice what was last advertised.
+
+smoltcp asks in SYN-SENT and SYN-RECEIVED too, where the only segment to
+send is a SYN, whose window goes unscaled and so stays at most 65535. With
+the edge recorded as the peer reads it (ADR 0010), a buffer that needs
+scaling would then have a window to announce after every SYN|ACK, and send
+the SYN|ACK again at every poll. With smoltcp's own edge the question
+answers false in those states but in a simultaneous open with a receive
+buffer of one or two bytes, so here it is asked only once synchronized. -/
 def windowToUpdate (s : Socket) : Bool :=
   match s.state with
-  | .synSent | .synReceived | .established | .finWait1 | .finWait2 =>
+  | .established | .finWait1 | .finWait2 =>
     let newWin := s.scaledWindow
     match s.lastScaledWindow with
     | some lastWin => newWin > 0 && newWin / 2 ≥ lastWin
@@ -207,6 +215,11 @@ def afterSend (s : Socket) (cx : Context) (sent : Sent) : Socket := Id.run do
   -- `max`, so a fast retransmission does not rewind SND.NXT.
   s := { s with remoteLastSeq := s.remoteLastSeq.max (repr.seqNumber.add repr.segmentLen),
                 remoteLastAck := repr.ackNumber, remoteLastWin := repr.windowLen }
+  -- A SYN's window goes unscaled (ADR 0010).
+  if let some ack := repr.ackNumber then
+    let win := if repr.control == .syn then repr.windowLen.toNat
+      else repr.windowLen.toNat <<< s.remoteWinShift.toNat
+    s := { s with advertisedEdge := ack.add win }
   if repr.segmentLen > 0 then
     s := { s with rtte := s.rtte.onSend now (repr.seqNumber.add repr.segmentLen) }
     -- RFC 6298 (5.1).

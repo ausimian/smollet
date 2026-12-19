@@ -62,7 +62,9 @@ theorem listenEndpoint_ite (c : Prop) [Decidable c] (a b : Socket) :
 theorem ackReply_fst :
     (s.ackReply cx src dst repr).1 =
       { s with remoteLastAck := some (s.remoteSeqNo.add s.rxBuffer.len),
-               remoteLastWin := s.scaledWindow } := rfl
+               remoteLastWin := s.scaledWindow,
+               advertisedEdge := (s.remoteSeqNo.add s.rxBuffer.len).add
+                 (s.scaledWindow.toNat <<< s.remoteWinShift.toNat) } := rfl
 
 theorem challengeAckReply_fst :
     (s.challengeAckReply cx src dst repr).1 =

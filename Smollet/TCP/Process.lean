@@ -73,7 +73,8 @@ def ackReply (s : Socket) (cx : Context) (src dst : IPv4Addr) (repr : TcpRepr) :
   let ts := repr.timestamp.bind fun t =>
     if s.timestampsEnabled then some { tsval := cx.tsval, tsecr := t.tsval } else none
   let sack := if s.remoteHasSack then s.sackBlock ack else []
-  ({ s with remoteLastAck := some ack, remoteLastWin := win },
+  ({ s with remoteLastAck := some ack, remoteLastWin := win,
+             advertisedEdge := ack.add (win.toNat <<< s.remoteWinShift.toNat) },
    some { p with segment := { p.segment with seqNumber := s.remoteLastSeq, ackNumber := some ack,
                                              windowLen := win, sackRanges := sack,
                                              timestamp := ts } })
@@ -103,7 +104,13 @@ def accepts (s : Socket) (src dst : IPv4Addr) (repr : TcpRepr) : Bool :=
 
 /-! ## The phases of `process` -/
 
-/-- Whether a SYN and a FIN of ours are in flight in this state. -/
+/-- Whether a SYN and a FIN of ours are in flight in this state.
+
+smoltcp bug: `close` in SYN-RECEIVED moves to FIN-WAIT-1 with our SYN still
+unacknowledged and no FIN sent, but this answers a FIN in flight and no SYN.
+The peer's ACK of our SYN is then taken for the ACK of the FIN, and the
+socket moves to FIN-WAIT-2 without ever sending one (#35). Kept, and pinned
+by `closeInSynReceived` in `Tests/Invariants.lean`. -/
 def sentFlags : State → Bool × Bool
   | .synSent | .synReceived => (true, false)
   | .finWait1 | .lastAck | .closing => (false, true)
@@ -145,18 +152,18 @@ def checkAck (s : Socket) (cx : Context) (src dst : IPv4Addr) (repr : TcpRepr) :
     else pure ()
 
 /-- The receive window: from what has been queued to the right edge last
-advertised.
+advertised (`advertisedEdge`).
 
-smoltcp quirk: the last window advertised is scaled here even when it went
-out in a SYN, which is never scaled, so until the next ACK the edge is up to
-`2 ^ remoteWinShift` times too far. Data accepted beyond the buffer's free
-space is then recorded by the assembler but not written, and delivered
-stale once the gap fills (`Socket.advertisedFitsBuffer`, and upstream
-smoltcp-rs/smoltcp#1227). -/
+smoltcp works the edge out as `remote_last_ack + (remote_last_win <<
+remote_win_shift)`, which is wrong after a SYN (ADR 0010). A SYN's window
+goes unscaled, so until the next ACK smoltcp accepts data up to `2 ^
+remoteWinShift` times too far (smoltcp-rs/smoltcp#1227, #6). And after a
+SYN|ACK in SYN-SENT it measures our SYN's window from the peer's SYN rather
+than from the byte after it, one short. -/
 def receiveWindow (s : Socket) : SeqNum × SeqNum :=
   let start := s.remoteSeqNo.add s.rxBuffer.len
   match s.remoteLastAck with
-  | some lastAck => (start, lastAck.add (s.remoteLastWin.toNat <<< s.remoteWinShift.toNat))
+  | some _ => (start, s.advertisedEdge)
   | none => (start, start)
 
 /-- RFC 9293's segment acceptability test, as smoltcp orders its cases. The
@@ -275,12 +282,17 @@ def transition (s : Socket) (cx : Context) (src dst : IPv4Addr) (repr : TcpRepr)
   -- RFC 793's "SEGMENT ARRIVES" steps 7 and 8 allow a FIN here.
   | .synReceived, .fin => pure { finReceived s with state := .closeWait }
   -- SYN|ACK completes our open; a bare SYN is a simultaneous open.
+  -- smoltcp records the peer's SYN as the last ACK sent, so that an ACK is
+  -- owed (`ackToTransmit`). Our SYN's window, unscaled, runs from the byte
+  -- after the peer's SYN; our SYN may not have gone yet, and then the window
+  -- is the 0 that `reset` left (ADR 0010).
   | .synSent, .syn =>
     let s := (s.takeMss repr).takeSynOptions repr
     pure { s with
       remoteSeqNo := repr.seqNumber.add 1
       remoteLastSeq := s.localSeqNo.add 1
       remoteLastAck := some repr.seqNumber
+      advertisedEdge := (repr.seqNumber.add 1).add s.remoteLastWin.toNat
       state := if repr.ackNumber.isSome then .established else .synReceived }
   | .established, .none => pure s
   | .established, .fin => pure { finReceived s with state := .closeWait }

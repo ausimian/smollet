@@ -30,6 +30,12 @@ generator) is an explicit `Context` input here.
   cannot underflow, or that smoltcp relies on a precondition there.
 - smoltcp's `Socket::new` panics when the receive buffer exceeds 1 GiB.
   Here that is a precondition of `Socket.new`, which the shell enforces.
+
+## Departures from smoltcp
+
+- The socket records the right edge of the receive window last advertised
+  (`advertisedEdge`), which smoltcp works out, wrongly after a SYN, from
+  `remote_last_ack` and `remote_last_win` (ADR 0010).
 -/
 
 namespace Smollet.TCP
@@ -177,7 +183,8 @@ def assemblerContigs : Nat := 4
 def ipv4HeaderLen : Nat := 20
 def tcpHeaderLen : Nat := 20
 
-/-- A TCP socket: smoltcp's `socket::tcp::Socket`, field for field. -/
+/-- A TCP socket: smoltcp's `socket::tcp::Socket`, field for field, and the
+edge of the receive window last advertised (ADR 0010). -/
 structure Socket where
   state : State
   timer : Timer
@@ -204,6 +211,12 @@ structure Socket where
   remoteLastAck : Option SeqNum
   /-- The last window sent, as it went on the wire. -/
   remoteLastWin : UInt16
+  /-- The right edge of the receive window last advertised: the ACK number
+  sent plus the window, as the peer reads it. Meaningful while
+  `remoteLastAck` is set. Not in smoltcp, which works the edge out from
+  `remoteLastAck` and `remoteLastWin` and so gets it wrong after a SYN
+  (ADR 0010). -/
+  advertisedEdge : SeqNum
   /-- Our window scale. -/
   remoteWinShift : UInt8
   /-- The peer's window, scaled, in bytes from `localSeqNo`. -/
@@ -264,6 +277,7 @@ def new (rxCapacity txCapacity : Nat) : Socket where
   remoteLastSeq := ⟨0⟩
   remoteLastAck := none
   remoteLastWin := 0
+  advertisedEdge := ⟨0⟩
   remoteWinShift := winShiftFor rxCapacity
   remoteWinLen := 0
   remoteWinScale := none
@@ -334,14 +348,17 @@ def sat16 (n : Nat) : UInt16 := if n ≤ 0xFFFF then n.toUInt16 else 0xFFFF
 def scaledWindow (s : Socket) : UInt16 := sat16 (s.rxBuffer.window >>> s.remoteWinShift.toNat)
 
 /-- The window last advertised, as it stands now that `RCV.NXT` may have
-moved: smoltcp's `last_scaled_window`. smoltcp subtracts sequence numbers
-here unguarded, and so assumes the last advertised right edge is not behind
-`RCV.NXT`. -/
+moved: smoltcp's `last_scaled_window`, measured from the edge recorded
+(ADR 0010). smoltcp works the edge out as `remote_last_ack + (remote_last_win
+<< remote_win_shift)` and subtracts `RCV.NXT` from it unguarded, which panics
+after a SYN|ACK in SYN-SENT when our SYN advertised a zero window or never
+went out: the edge it works out is then one short of `RCV.NXT`. The edge
+recorded is never behind `RCV.NXT` but for the peer's FIN
+(`Socket.receiveSequence`), and this is not asked after the FIN. -/
 def lastScaledWindow (s : Socket) : Option UInt16 := do
-  let lastAck ← s.remoteLastAck
+  let _ ← s.remoteLastAck
   let nextAck := s.remoteSeqNo.add s.rxBuffer.len
-  let lastWin := s.remoteLastWin.toNat <<< s.remoteWinShift.toNat
-  let adjusted := (lastAck.add lastWin).diff nextAck
+  let adjusted := s.advertisedEdge.diff nextAck
   return sat16 (adjusted >>> s.remoteWinShift.toNat)
 
 /-- Bytes sent and not yet acknowledged. smoltcp relies on `SND.UNA ≤ SND.NXT`. -/
@@ -378,6 +395,7 @@ def reset (s : Socket) : Socket :=
     remoteLastSeq := ⟨0⟩
     remoteLastAck := none
     remoteLastWin := 0
+    advertisedEdge := ⟨0⟩
     remoteWinLen := 0
     remoteWinScale := none
     remoteWinShift := winShiftFor s.rxBuffer.capacity
