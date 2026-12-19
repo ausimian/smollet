@@ -1,0 +1,195 @@
+import Smollet
+import Tests.Harness
+
+/-!
+# The stack and its links
+
+The shell around the interface, driven through `Stack.step` and
+`Stack.waitUntil` with the interface's own calls, ahead of the socket API:
+a stack talking to itself over loopback, two stacks over a lossy pair, a
+lost SYN that only the timer task can recover, and stopping. Every wait is
+bounded, so a missed wake-up fails the test instead of hanging it.
+-/
+
+namespace Smollet.Tests.Stack
+
+open Smollet Smollet.TCP
+open Std.Async (Async)
+open Std.Net (IPv4Addr)
+
+def addr (a b c d : UInt8) : IPv4Addr := ⟨#v[a, b, c, d]⟩
+
+/-- Run `x`, giving up after `ms` milliseconds. -/
+def within {α : Type} (ms : UInt32) (x : Async α) : IO (Except String α) := do
+  let t ← x.toIO
+  let done : Task (Except String α) := Task.map (sync := true) (fun
+    | .ok a => .ok a
+    | .error e => .error (toString e)) t
+  -- A libuv timer, stopped afterwards: a sleeping thread would hold up the
+  -- process's exit.
+  let sleep ← (Std.Async.Sleep.mk (.ofNat ms.toNat)).block
+  let timeout ← sleep.wait.toIO
+  let timedOut : Task (Except String α) :=
+    Task.map (sync := true) (fun _ => .error s!"timed out after {ms} ms") timeout
+  let r ← IO.waitAny [done, timedOut]
+  sleep.stop
+  return r
+
+/-- A socket listening on `port`, accepting up to `backlog` connections. -/
+def listen (s : Stack) (port : UInt16) (backlog : Nat := 4) (buf : Nat := 65536) :
+    IO (Except Smollet.Error ListenerHandle) :=
+  s.step fun _ i =>
+    match (Socket.new buf buf).listen { port } with
+    | .error _ => (i, .error .invalidState)
+    | .ok t => match i.listen t backlog with
+      | .ok (i, h) => (i, .ok h)
+      | .error e => (i, .error e)
+
+/-- Open a connection to `remote`. -/
+def connect (s : Stack) (remote : Endpoint) (buf : Nat := 65536) :
+    IO (Except Smollet.Error SocketHandle) :=
+  s.step fun now i =>
+    match i.connect now (Socket.new buf buf) remote with
+    | .ok (i, h) => (i, .ok h)
+    | .error e => (i, .error e)
+
+/-- Wait for a connection on a listener. -/
+def accept (s : Stack) (l : ListenerHandle) : Async SocketHandle :=
+  s.waitUntil (.listener l) fun _ i => i.accept l
+
+/-- Wait until a connection leaves SYN-SENT, giving its state. -/
+def established (s : Stack) (h : SocketHandle) : Async (Option State) :=
+  s.waitUntil (.socket h) fun _ i =>
+    match i.socket? h with
+    | some sock => (i, if sock.state == .synSent then none else some (some sock.state))
+    | none => (i, some none)
+
+/-- Queue as much of `data` from `off` as fits, waiting for room, and give
+how much was queued: 0 when the connection cannot send. -/
+def sendSome (s : Stack) (h : SocketHandle) (data : ByteArray) (off : Nat) : Async Nat :=
+  s.waitUntil (.socket h) fun _ i =>
+    let (i, r) := i.withSlot h.idx (some 0) fun slot =>
+      let sock := slot.socket
+      if !sock.maySend then (some slot, some 0)
+      else if sock.txBuffer.isFull then (some slot, none)
+      else match sock.sendSlice (data.extract off data.size) with
+        | .ok (sock, n) => (some { slot with socket := sock }, some n)
+        | .error _ => (some { slot with socket := sock }, some 0)
+    (if r == some 0 || r.isNone then i else i.markSocket h.idx, r)
+
+/-- Queue all of `data`, waiting for room. -/
+partial def sendAll (s : Stack) (h : SocketHandle) (data : ByteArray) (off : Nat := 0) : Async Bool := do
+  if off ≥ data.size then return true
+  let n ← sendSome s h data off
+  if n == 0 then return false
+  sendAll s h data (off + n)
+
+/-- Wait for data, giving at most `n` bytes, or none at the end of the
+stream. -/
+def recvSome (s : Stack) (h : SocketHandle) (n : Nat) : Async (Option ByteArray) :=
+  s.waitUntil (.socket h) fun _ i =>
+    let (i, r) := i.withSlot h.idx (some none) fun slot =>
+      let sock := slot.socket
+      if !sock.canRecv then
+        (some slot, if sock.mayRecv then none else some none)
+      else match sock.recvSlice n with
+        | .ok (sock, b) => (some { slot with socket := sock }, some (some b))
+        | .error _ => (some slot, some none)
+    (match r with
+      | some (some _) => i.markSocket h.idx
+      | _ => i, r)
+
+/-- Read until the end of the stream. -/
+partial def recvAll (s : Stack) (h : SocketHandle) (acc : ByteArray := .empty) : Async ByteArray := do
+  match ← recvSome s h 65536 with
+  | some b => recvAll s h (acc ++ b)
+  | none => return acc
+
+/-- Close a connection's sending half. -/
+def close (s : Stack) (h : SocketHandle) : IO Unit :=
+  s.step fun _ i => (i.modifySocket h Socket.close, ())
+
+/-- `n` bytes of a pattern that does not repeat every 256. -/
+def pattern (n : Nat) : ByteArray := Id.run do
+  let mut b := ByteArray.emptyWithCapacity n
+  for k in [0:n] do b := b.push (k * 7 + k / 251).toUInt8
+  return b
+
+def expectOk {α : Type} (name : String) (r : Except String α) : TestM (Option α) :=
+  match r with
+  | .ok a => return some a
+  | .error e => do check name false e; return none
+
+/-- Connect `client` to `server`'s port 80 and send `data` across, closing
+afterwards: what arrives must be `data`, intact. -/
+def transfer (name : String) (client server : Stack) (serverAddr : IPv4Addr) (data : ByteArray)
+    (ms : UInt32) : TestM Unit := do
+  let .ok l ← listen server 80 | check s!"{name}: listen" false
+  let .ok c ← connect client { addr := serverAddr, port := 80 } | check s!"{name}: connect" false
+  let some st ← expectOk s!"{name}: established" (← within ms (established client c)) | return
+  checkEq s!"{name}: established" (st.map reprStr) (some (reprStr State.established))
+  let some a ← expectOk s!"{name}: accept" (← within ms (accept server l)) | return
+  let received ← IO.asTask (within ms (recvAll server a))
+  let some ok ← expectOk s!"{name}: send" (← within ms (sendAll client c data)) | return
+  check s!"{name}: send all" ok
+  close client c
+  let some got ← expectOk s!"{name}: receive" (← IO.ofExcept received.get) | return
+  checkEq s!"{name}: bytes received" got.size data.size
+  check s!"{name}: bytes intact" (got.data == data.data)
+
+def loopback : TestM Unit := do
+  let port ← Link.loopback
+  let s ← Stack.onPort port { addresses := [{ address := addr 127 0 0 1, prefixLen := 8 }] }
+  transfer "loopback" s s (addr 127 0 0 1) (pattern 100_000) 5_000
+  s.stop
+  port.shutdown
+
+def pair (name : String) (aToB bToA : Link.Impairment) (n : Nat) (ms : UInt32) : TestM Unit := do
+  let (pa, pb) ← Link.pair 1500 aToB bToA
+  let a ← Stack.onPort pa { addresses := [{ address := addr 10 0 0 1, prefixLen := 24 }] }
+  let b ← Stack.onPort pb { addresses := [{ address := addr 10 0 0 2, prefixLen := 24 }] }
+  transfer name a b (addr 10 0 0 2) (pattern n) ms
+  a.stop
+  b.stop
+  pa.shutdown
+
+/-- The first SYN is lost, so the connection needs the timer task to
+retransmit it. -/
+def lostSyn : TestM Unit := do
+  let (pa, pb) ← Link.pair
+  let first ← IO.mkRef true
+  let link : Link := { pa.link with send := fun p => do
+    if ← first.modifyGet (fun f => (f, false)) then pure () else pa.link.send p }
+  let a ← Stack.new link { addresses := [{ address := addr 10 0 0 1, prefixLen := 24 }] }
+  pa.attach fun f => a.ingress f
+  let b ← Stack.onPort pb { addresses := [{ address := addr 10 0 0 2, prefixLen := 24 }] }
+  let .ok _ ← listen b 80 | check "lost syn: listen" false
+  let .ok c ← connect a { addr := addr 10 0 0 2, port := 80 } | check "lost syn: connect" false
+  let some st ← expectOk "lost syn: established" (← within 10_000 (established a c)) | return
+  checkEq "lost syn: established" (st.map reprStr) (some (reprStr State.established))
+  a.stop
+  b.stop
+  pa.shutdown
+
+/-- Stopping fails waiting calls and later ones. -/
+def stopping : TestM Unit := do
+  let s ← Stack.new (Link.discard) { addresses := [{ address := addr 10 0 0 1, prefixLen := 24 }] }
+  let .ok l ← listen s 80 | check "stop: listen" false
+  let waiting ← IO.asTask (within 5_000 (accept s l))
+  s.stop
+  match waiting.get with
+  | .ok (.error e) => check "stop: waiting call fails" (!(e.startsWith "timed out")) e
+  | _ => check "stop: waiting call fails" false
+  match ← (listen s 81).toBaseIO with
+  | .error _ => check "stop: later call fails" true
+  | .ok _ => check "stop: later call fails" false
+
+def suite : TestM Unit := do
+  loopback
+  pair "pair" {} {} 200_000 5_000
+  pair "lossy pair" { loss := 20_000, duplicate := 10_000, reorder := 20_000, seed := 1 }
+    { loss := 20_000, duplicate := 10_000, reorder := 20_000, seed := 2 } 200_000 60_000
+  lostSyn
+  stopping
+
+end Smollet.Tests.Stack

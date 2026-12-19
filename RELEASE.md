@@ -38,3 +38,10 @@
 - Initial sequence numbers from RFC 6528's generator, keyed with
   SipHash-2-4, and ephemeral local ports for connections that do not
   choose one.
+- Links: how a stack sends IP packets, with a loopback link and an
+  in-memory link pair that can drop, duplicate and reorder packets at
+  random from a seed.
+- The stack: a task per stack that owns the interface, takes arriving
+  packets and calls, sends through its link, runs the TCP timers, and
+  holds a call that cannot finish yet until the socket or listener it
+  waits on changes.
