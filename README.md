@@ -10,13 +10,14 @@ for OS sockets can run over a smollet stack. The application supplies the
 link, which carries raw IP packets: a TUN device, a tunnel, or an in-memory
 pair for tests and simulations.
 
-**Status: early (milestone M3).** The IPv4 and TCP wire formats, the Internet
-checksum and TCP sequence-number arithmetic are implemented and proved. The
-pure TCP engine, ported from smoltcp 0.14.0, replays the 191 of smoltcp's
-195 socket tests that are recorded as vectors, and its step invariants are
-checked around every replayed step. The interface, the stack, the socket
-API and the throughput benchmark are written (milestone M2). Milestone M3,
-proving the step invariants, is under way: all ten are proved.
+**Status: early (milestone M3 merged).** The IPv4 and TCP wire formats, the
+Internet checksum and TCP sequence-number arithmetic are implemented and
+proved. The pure TCP engine, ported from smoltcp 0.14.0, replays the 191 of
+smoltcp's 195 socket tests that are recorded as vectors, and its step
+invariants are checked around every replayed step. The interface, the
+stack, the socket API and the throughput benchmark are written (milestone
+M2). All ten step invariants are proved for every engine step (milestone
+M3); refinement against RFC 9293 (milestone M4) is next.
 
 ## What is proved so far
 
