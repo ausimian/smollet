@@ -160,6 +160,8 @@ def decodeEngine (cx : Vectors.Context) (now : Instant) (tsval : UInt32) (j : Ve
     remoteLastSeq := ← withField j "remote_last_seq" seqNum
     remoteLastAck := ← optField j "remote_last_ack" seqNum
     remoteLastWin := ← withField j "remote_last_win" u16
+    -- smoltcp has no such field: its edge is what it works out from these.
+    advertisedEdge := ⟨0⟩
     remoteWinShift := ← withField j "remote_win_shift" u8
     remoteWinLen := ← natF j "remote_win_len"
     remoteWinScale := ← optField j "remote_win_scale" u8
@@ -177,6 +179,9 @@ def decodeEngine (cx : Vectors.Context) (now : Instant) (tsval : UInt32) (j : Ve
     congestion := ← withField j "congestion" decodeCongestion
     timestampsEnabled := ts.isSome
     lastRemoteTsval := ← withField j "last_remote_tsval" u32 }
+  let socket := { socket with
+    advertisedEdge := (socket.remoteLastAck.getD ⟨0⟩).add
+      (socket.remoteLastWin.toNat <<< socket.remoteWinShift.toNat) }
   let addresses ← (← arrF j "interface_addresses").toList.mapM fun a => do parseCidr (← a.getStr?)
   pure { socket, now, ipMtu := cx.ipMtu, addresses, isn := cx.initialSeqNo,
          tsval := ts.getD tsval }
@@ -365,6 +370,12 @@ def subject (cx : Vectors.Context) (fields : List String) : Subject Engine :=
       let socket := if keep "rx_buffer" then { socket with rxBuffer := e.socket.rxBuffer } else socket
       let socket := if keep "tx_buffer" then { socket with txBuffer := e.socket.txBuffer } else socket
       let socket := if keep "assembler" then { socket with assembler := e.socket.assembler } else socket
+      -- smoltcp has no field for the edge: a `set` of what it works the edge
+      -- out from sets it, as in smoltcp, and any other keeps the engine's.
+      let socket :=
+        if ["remote_last_ack", "remote_last_win", "remote_win_shift"].all keep then
+          { socket with advertisedEdge := e.socket.advertisedEdge }
+        else socket
       pure { e' with socket }
     input := fun e time src dst seg =>
       let e := { e with now := ⟨time⟩ }
@@ -468,7 +479,8 @@ def challengeAckExemption : TestM Unit := do
     state := .established
     tuple := some { localEp := { addr := a, port := 80 }, remoteEp := { addr := b, port := 49500 } }
     localSeqNo := ⟨500⟩, remoteLastSeq := ⟨500⟩, remoteSeqNo := ⟨100⟩
-    remoteLastAck := some ⟨100⟩, remoteLastWin := 64, challengeAckTimer := armed }
+    remoteLastAck := some ⟨100⟩, remoteLastWin := 64, advertisedEdge := ⟨164⟩,
+    challengeAckTimer := armed }
   let cx : TCP.Context := { now := ⟨1000000⟩, addresses := [{ address := a, prefixLen := 24 }],
                             isn := ⟨10000⟩ }
   let seg (control : Control) : TcpRepr :=

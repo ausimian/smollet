@@ -87,7 +87,7 @@ def established : TCP.Socket :=
     state := .established
     tuple := some { localEp := { addr := here, port := 80 }, remoteEp := { addr := peer, port := 49500 } }
     localSeqNo := ⟨10001⟩, remoteLastSeq := ⟨10001⟩, remoteSeqNo := ⟨5000⟩
-    remoteLastAck := some ⟨5000⟩, remoteLastWin := 64, remoteWinLen := 2
+    remoteLastAck := some ⟨5000⟩, remoteLastWin := 64, advertisedEdge := ⟨5064⟩, remoteWinLen := 2
     txBuffer := (s.txBuffer.enqueueSlice "abcd".toUTF8).1 }
 
 /-- Each invariant names a socket built to break it, and only it. -/
@@ -98,6 +98,7 @@ def eachInvariantBites : TestM Unit := do
     ("buffers well formed", { s with txBuffer := { s.txBuffer with length := 65 } }),
     ("assembler well formed", { s with assembler := { s.assembler with contigs := [⟨0, 5⟩] } }),
     ("assembler fits the window", { s with assembler := { s.assembler with contigs := [⟨60, 10⟩] } }),
+    ("advertised window fits the buffer", { s with advertisedEdge := s.advertisedEdge.add 1 }),
     ("send sequence", { s with remoteLastSeq := s.localSeqNo.add 5 }),
     ("receive sequence", { s with remoteLastAck := some (s.rcvNxt.add 1) }),
     ("window scales in range", { s with remoteWinShift := 15 }),
@@ -119,43 +120,80 @@ def eachInvariantBites : TestM Unit := do
   check "sendsQueuedData lets a fast retransmission past the window"
     (s.sendsQueuedData { send "abc" with isFastRetransmit := true })
 
+def cx0 : TCP.Context :=
+  { now := ⟨0⟩, addresses := [{ address := here, prefixLen := 24 }], isn := ⟨10000⟩ }
+
+/-- A segment from the peer, port 49500 to 80, offering window scaling on a
+SYN. -/
+def seg (control : Wire.Control) (seq : Nat) (ack : Option Nat) (payload : ByteArray) :
+    Wire.TcpRepr :=
+  { srcPort := 49500, dstPort := 80, control, seqNumber := ⟨seq.toUInt32⟩,
+    ackNumber := ack.map (⟨·.toUInt32⟩), windowLen := 1000,
+    windowScale := if control == .syn then some 0 else none, maxSegSize := none,
+    sackPermitted := false, sackRanges := [], timestamp := none, payload }
+
 /-- smoltcp scales the window of its SYN|ACK, which went unscaled, to find
-the edge of the receive window (`advertisedFitsBuffer`). With a 128 KiB
-buffer (scale 2), data 200,000 bytes ahead is accepted, recorded by the
-assembler and not written; once the peer fills the gap, it is delivered
-with the stale bytes the buffer held. smoltcp 0.14.0 fails `len_written ==
-payload_len` here in debug builds, and in release builds delivers the same
-stale bytes (smoltcp-rs/smoltcp#1227). -/
-def synWindowOverreach : TestM Unit := do
-  let cx : TCP.Context := { now := ⟨0⟩, addresses := [{ address := here, prefixLen := 24 }],
-                            isn := ⟨10000⟩ }
-  let seg (control : Wire.Control) (seq : Nat) (ack : Option Nat) (payload : ByteArray) : Wire.TcpRepr :=
-    { srcPort := 49500, dstPort := 80, control, seqNumber := ⟨seq.toUInt32⟩,
-      ackNumber := ack.map (⟨·.toUInt32⟩), windowLen := 1000,
-      windowScale := if control == .syn then some 0 else none, maxSegSize := none,
-      sackPermitted := false, sackRanges := [], timestamp := none, payload }
+the edge of the receive window. With a 128 KiB buffer (scale 2) it accepts
+data 200,000 bytes ahead, which its assembler records unwritten and later
+delivers stale; smoltcp 0.14.0 fails `len_written == payload_len` there in
+debug builds (smoltcp-rs/smoltcp#1227). smollet records the edge the peer
+reads, 65,535 bytes on (ADR 0010), and answers such data with an ACK.
+Once the handshake completes it announces its scaled window, twice that,
+with one ACK, which smoltcp never sends. -/
+def synWindowUnscaled : TestM Unit := do
   let .ok s := (Socket.new 131072 64).listen { port := 80 }
-    | check "overreach: listen" false
-  let (s, _) := s.process cx peer here (seg .syn 1000 none .empty)
-  let (s, _) := s.dispatch cx
-  check "overreach: the SYN|ACK's window is recorded unscaled and then scaled"
-    (s.remoteLastWin == 65535 && s.remoteWinShift == 2 && !s.advertisedFitsBuffer)
-  let (s, _) := s.process cx peer here (seg .none 1001 (some 10001) .empty)
-  let (s, _) := s.process cx peer here (seg .none (1001 + 200000) (some 10001) ⟨#[88, 88, 88, 88]⟩)
-  checkEq "overreach: the assembler holds bytes never written" (s.assembler.ranges, s.broken)
-    ([(200000, 200004)], ["assembler fits the window"])
-  -- The peer fills the gap with `A`s, and the application reads as it goes.
-  let chunk := ByteArray.mk (Array.replicate 1000 65)
-  let mut s := s
-  let mut got : ByteArray := .empty
-  for i in [0:200] do
-    let (s', _) := s.process cx peer here (seg .none (1001 + i * 1000) (some 10001) chunk)
-    let (s', _) := s'.dispatch cx
-    match s'.recvSlice 200000 with
-    | .ok (s', data) => s := s'; got := got ++ data
-    | .error _ => check "overreach: the gap's data is received" false
-  checkEq "overreach: the four bytes sent as `X` are delivered stale"
-    (got.size, (got.extract 200000 200004).toList) (200004, [65, 65, 65, 65])
+    | check "SYN window: listen" false
+  let (s, _) := s.process cx0 peer here (seg .syn 1000 none .empty)
+  let (s, _) := s.dispatch cx0
+  checkEq "SYN window: the SYN|ACK's window is read unscaled"
+    (s.remoteLastWin, s.remoteWinShift, s.receiveWindow.2.diff s.receiveWindow.1, s.broken)
+    (65535, 2, 65535, [])
+  let (s, _) := s.process cx0 peer here (seg .none 1001 (some 10001) .empty)
+  let (s, update) := s.dispatch cx0
+  let (s, again) := s.dispatch cx0
+  checkEq "SYN window: the scaled window is announced once the handshake completes"
+    (update.map (·.segment.windowLen), again.isSome, s.receiveWindow.2.diff s.receiveWindow.1)
+    (some 32768, false, 131072)
+  let (s, reply) := s.process cx0 peer here
+    (seg .none (1001 + 200000) (some 10001) ⟨#[88, 88, 88, 88]⟩)
+  checkEq "SYN window: data past the window is answered and not recorded"
+    (reply.isSome, s.assembler.ranges, s.broken) (true, [], [])
+
+/-- smoltcp records the peer's SYN as the last ACK sent after a SYN|ACK in
+SYN-SENT, so that an ACK is owed, and measures our SYN's window from there.
+When that window is zero, or our SYN has not gone yet, RCV.NXT is past the
+edge, and smoltcp's `last_scaled_window` panics if asked before the ACK
+goes. smollet measures the window from RCV.NXT (ADR 0010). -/
+def synAckWindow : TestM Unit := do
+  let remote : Endpoint := { addr := peer, port := 49500 }
+  -- The peer's SYN|ACK arrives before our SYN has gone.
+  let .ok s := (Socket.new 64 64).connect cx0 remote { port := 80 }
+    | check "SYN|ACK window: connect" false
+  let (s, _) := s.process cx0 peer here (seg .syn 1000 (some 10001) .empty)
+  checkEq "SYN|ACK window: before our SYN, nothing left of a zero window"
+    (s.state, s.ackToTransmit, s.lastScaledWindow, s.broken) (.established, true, some 0, [])
+  -- Our SYN advertised a zero window.
+  let .ok s := (Socket.new 0 64).connect cx0 remote { port := 80 }
+    | check "SYN|ACK window: connect" false
+  let (s, _) := s.dispatch cx0
+  let (s, _) := s.process cx0 peer here (seg .syn 1000 (some 10001) .empty)
+  checkEq "SYN|ACK window: after a zero window, nothing left of it"
+    (s.state, s.ackToTransmit, s.lastScaledWindow, s.broken) (.established, true, some 0, [])
+
+/-- smoltcp bug, kept (#35): `close` in SYN-RECEIVED moves to FIN-WAIT-1
+before our SYN is acknowledged, and the peer's ACK of the SYN is then taken
+for the ACK of a FIN never sent. The socket moves to FIN-WAIT-2 and never
+sends its FIN. -/
+def closeInSynReceived : TestM Unit := do
+  let .ok s := (Socket.new 64 64).listen { port := 80 }
+    | check "close in SYN-RECEIVED: listen" false
+  let (s, _) := s.process cx0 peer here (seg .syn 1000 none .empty)
+  let (s, _) := s.dispatch cx0
+  let s := s.close
+  let (s, _) := s.process cx0 peer here (seg .none 1001 (some 10001) .empty)
+  let (_, sent) := s.dispatch { cx0 with now := ⟨5000000⟩ }
+  checkEq "close in SYN-RECEIVED: FIN-WAIT-2 without a FIN sent"
+    (s.state, s.remoteLastSeq.val, sent.isSome, s.broken) (.finWait2, 10001, false, [])
 
 /-- smoltcp's window scale for a receive buffer of exactly 2³⁰ bytes, the
 largest `Socket::new` accepts, is 15, past RFC 7323's 14, so
@@ -172,7 +210,9 @@ def suite : TestM Unit := do
   check "a new socket satisfies the invariants" (Socket.new 64 64).broken.isEmpty
     s!"breaks {(Socket.new 64 64).broken}"
   eachInvariantBites
-  synWindowOverreach
+  synWindowUnscaled
+  synAckWindow
+  closeInSynReceived
   windowScaleAt2To30
   let mut t : Tally := {}
   for entry in (← loadIndex).filter (·.vector) do

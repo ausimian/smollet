@@ -23,8 +23,8 @@
   segment and field for field on the 191 of smoltcp's 195 socket tests that
   are recorded as vectors.
 - Step invariants for the TCP engine, as executable predicates: buffer and
-  assembler bounds, send and receive sequence numbers, window scales, the
-  peer's MSS, and agreement between the connection state, its endpoints and
+  assembler bounds, the advertised window fitting the receive buffer, send
+  and receive sequence numbers, window scales, the peer's MSS, and agreement between the connection state, its endpoints and
   the peer's FIN, plus that every data segment sent is queued data inside
   the peer's window. They are checked around every replayed test step.
 - Proofs that six of the step invariants hold after every engine step:
@@ -64,3 +64,17 @@
   fails with a timeout.
 - A throughput benchmark, `lake exe bench`, that moves data between two
   stacks over the in-memory link pair with buffers from 64 KiB to 4 MiB.
+
+### Fixed
+
+- A socket with a scaled window no longer accepts data past its receive
+  buffer's free space after its SYN or SYN|ACK, which smoltcp 0.14.0 does,
+  then panicking or delivering bytes it never received: a SYN's window is
+  read unscaled, as the peer reads it. A listener with a buffer of about
+  128 KiB or more announces its full window with one ACK once the handshake
+  completes, where smoltcp leaves the peer at 65,535 bytes until it next
+  ACKs.
+- After a SYN|ACK in SYN-SENT, the receive window now starts after the
+  peer's SYN. smoltcp 0.14.0 measures it from the SYN itself, which puts
+  RCV.NXT past the window's edge when our SYN advertised a zero window or
+  had not yet gone, and can then panic.

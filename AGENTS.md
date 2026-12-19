@@ -53,9 +53,11 @@ in `Smollet/TCP/Invariants/`, and `PROOF_DEBT.md` lists the rest.
    (`Smollet.Storage.AssemblerWellFormed`): `addThenRemoveFront` keeps it,
    though `add` alone may leave data at the front
    (`Smollet.TCP.Invariants.Assembler`).
-4. Next: the sequence-number invariants (#10, #11).
-5. Then `sendsQueuedData` (#16). `assemblerFitsWindow` (#9) cannot be
-   proved while the engine keeps smoltcp's SYN window overreach (#6).
+4. Next: the sequence-number invariants (#10, #11). ADR 0010 first fixes
+   the receive window's edge (#6, #34), without which `receiveSequence`
+   is false of the engine.
+5. Then `sendsQueuedData` (#16) and `assemblerFitsWindow` (#9), which the
+   fix makes provable.
 
 Update this section when a slice or milestone merges.
 
@@ -76,6 +78,8 @@ the old one.
   capacity
 - 0009: the socket API's errors and behaviour where 0004 and 0007 are
   silent: errors raised once, the user timeout, `close`, selectors
+- 0010: the receive window's right edge, recorded rather than worked out
+  as smoltcp does: the first departure from smoltcp
 
 ## Porting from smoltcp
 
@@ -87,8 +91,8 @@ the old one.
   definition. Where a Lean representation differs from smoltcp's but yields
   the same wire bytes, say so there too.
 - When smoltcp has a bug, keep its behaviour, document it at the definition,
-  pin it with a test, and open an issue linking the upstream report (#6,
-  smoltcp-rs/smoltcp#1227). Where smoltcp panics (`assert!`), the engine
+  pin it with a test, and open an issue, linking the upstream report if
+  there is one (#35). Where smoltcp panics (`assert!`), the engine
   stays total, by clamping for example, and says so. Fixing the bug departs
   from smoltcp and needs an ADR.
 - Map Rust's sequence-number operators one to one: `<` to `slt`, `<=` to

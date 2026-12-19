@@ -72,6 +72,7 @@ The design decisions are recorded in [`docs/adr`](docs/adr):
 7. [The IO.Error each socket failure raises](docs/adr/0007-socket-errors.md)
 8. [The shell is a task that owns the interface](docs/adr/0008-the-shell.md)
 9. [What the socket API does where ADR 0004 and ADR 0007 are silent](docs/adr/0009-socket-api-details.md)
+10. [The receive window's right edge is recorded, not worked out](docs/adr/0010-the-receive-window-edge.md)
 
 ## Licence
 

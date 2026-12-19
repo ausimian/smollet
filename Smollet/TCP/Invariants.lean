@@ -42,11 +42,8 @@ def assemblerWellFormed (s : Socket) : Bool := s.assembler.wellFormed
 
 /-- The out-of-order data fits in the receive buffer's free space, so
 writing it never truncates. smoltcp asserts as much when it writes a
-segment's payload (`len_written == payload_len`).
-
-smoltcp does not keep this against a peer that sends past its window just
-after the handshake (see `advertisedFitsBuffer`). The vectors keep it, so it
-is checked, but it cannot be proved of the engine as it stands. -/
+segment's payload (`len_written == payload_len`), and breaks it after a SYN
+(see `advertisedFitsBuffer`). -/
 def assemblerFitsWindow (s : Socket) : Bool :=
   (s.assembler.contigs.map Contig.total).sum ≤ s.rxBuffer.window
 
@@ -95,22 +92,13 @@ def receiveSequence (s : Socket) : Bool :=
 accepted inside it can always be written. smoltcp asserts as much when it
 writes a segment's payload (`len_written == payload_len`).
 
-**smoltcp breaks this, so it is not in `invariants`.** A SYN's window goes
-unscaled (RFC 7323), and smoltcp records it in `remote_last_win` as sent,
-but `process` scales that value to find the window's right edge. Until our
-next ACK, a socket whose window scale is `n` accepts data up to `2ⁿ` times
-further than its buffer has room for, and smoltcp 0.14.0 either panics or
-delivers bytes it never received:
-
-- in-order data past the free space fails the assertion above in debug
-  builds and `enqueue_unallocated`'s `assert!` in release builds;
-- out-of-order data past it fails the assertion above in debug builds; in
-  release builds the assembler records it unwritten, and once the gap fills
-  it is delivered with whatever the buffer held.
-
-smollet's `enqueueUnallocated` clamps where smoltcp asserts, so the engine
-never panics, but it delivers the stale bytes too. Reported upstream as
-smoltcp-rs/smoltcp#1227; `Tests/Invariants.lean` pins the case. -/
+smoltcp breaks this. A SYN's window goes unscaled (RFC 7323), but smoltcp
+scales it to find the window's right edge, so until its next ACK a socket
+whose window scale is `n` accepts data up to `2ⁿ` times further than its
+buffer has room for, and smoltcp 0.14.0 either panics or delivers bytes it
+never received (smoltcp-rs/smoltcp#1227). smollet records the edge as the
+peer reads it (`Socket.advertisedEdge`, ADR 0010) and keeps this;
+`Tests/Invariants.lean` pins the case. -/
 def advertisedFitsBuffer (s : Socket) : Bool :=
   let (start, edge) := s.receiveWindow
   !SeqNum.slt start edge || edge.diff start ≤ s.rxBuffer.window
@@ -150,6 +138,7 @@ def invariants (s : Socket) : List (String × Bool) := [
   ("buffers well formed", s.buffersWellFormed),
   ("assembler well formed", s.assemblerWellFormed),
   ("assembler fits the window", s.assemblerFitsWindow),
+  ("advertised window fits the buffer", s.advertisedFitsBuffer),
   ("send sequence", s.sendSequence),
   ("receive sequence", s.receiveSequence),
   ("window scales in range", s.windowScalesInRange),
