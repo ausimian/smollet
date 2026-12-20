@@ -141,6 +141,13 @@ theorem prepare_idle {s : Socket} {cx : Context} (h : (s.prepare cx).2 = none) :
   · rw [he, prepare_runTimers ht ha hc]
     exact Prod.ext he h
 
+/-- `pollAt` reads nothing of the context but the MTU: not the time, the
+addresses or the initial sequence number. -/
+theorem pollAt_of_ipMtu {s : Socket} {cx cx' : Context} (h : cx.ipMtu = cx'.ipMtu) :
+    s.pollAt cx = s.pollAt cx' := by
+  have : s.seqToTransmit cx = s.seqToTransmit cx' := by simp [seqToTransmit, effectiveMss, h]
+  simp [pollAt, this]
+
 /-- Before the instant `pollAt` gives, `prepare` builds no segment and
 leaves the socket as it was, if the socket's local address is still the
 interface's. -/

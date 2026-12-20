@@ -366,6 +366,13 @@ def connecting : TestM Unit := do
   checkEq "released: rsts sent" (out.toList.map fun p => (replyTcp (some p)).map (·.control))
     [some .rst, some .rst]
   checkEq "released: freed" (isNone (i.socket? h1), isNone (i.socket? h2)) (true, true)
+  -- A socket released already closed, with no tuple, is dropped at once:
+  -- egress would never visit it again (#62).
+  let (i, h3) := i.addSocket (Socket.new 64 64)
+  let i := i.release h3
+  checkEq "released closed: freed at once" (isNone (i.socket? h3)) true
+  checkEq "released closed: nothing prunable"
+    (i.sockets.toList.zipIdx.any fun | (some slot, k) => i.prunable k slot | _ => false) false
 
 /-! ## Two interfaces -/
 
@@ -388,10 +395,20 @@ def deliver (dst : Interface) (now : Instant) (pkts : Array IpPacket) :
 /-- The step invariants every socket of `i` breaks, named by slot, and the
 connection index if it disagrees with the socket set. -/
 def broken (i : Interface) : List String :=
-  (if i.indexWellFormed then [] else ["connection index"]) ++
+  (if i.indexWellFormed then [] else ["index or ready set"]) ++
   i.sockets.toList.zipIdx.flatMap fun
-    | (some slot, idx) => slot.socket.broken.map (s!"slot {idx}: " ++ ·)
+    | (some slot, idx) => slot.socket.broken.map (s!"slot {idx}: " ++ ·) ++
+      (if i.prunable idx slot then [s!"slot {idx}: left unpruned"] else [])
     | (none, _) => []
+
+/-- What the ready set got wrong just after an egress at `now` (#62): a
+socket a full pass finds something to do for, or a `pollAt` other than
+the socket set's. -/
+def unready (i : Interface) (now : Instant) : List String :=
+  let (x, _) := i.takeChanges
+  let (x, _, out, sent, _) := x.egressPass now (1 <<< 30) #[]
+  (if out.isEmpty && sent.isEmpty && x.changedSockets.isEmpty then [] else ["left for a full pass"]) ++
+  (if i.pollAt now == i.pollAtScan then [] else ["pollAt"])
 
 /-- Exchange packets between `a` and `b` until both are quiet, a round every
 millisecond from `now`, checking the step invariants of every socket after
@@ -412,7 +429,7 @@ def exchange (a b : Interface) (now : Instant) (rounds : Nat := 100) :
     a := a2
     b := b2
     bad := bad ++ broken a1 ++ broken a ++ broken b1 ++ broken b ++
-      (if okA && okB then [] else ["connection lookup"])
+      (if okA && okB then [] else ["connection lookup"]) ++ unready a now ++ unready b now
     toB := rA ++ outA
     toA := rB ++ outB
     if toA.isEmpty && toB.isEmpty && (a.pollAt now).isNone && (b.pollAt now).isNone then break
@@ -505,6 +522,7 @@ def exchangeWith (eg : Interface → Instant → Interface × Array IpPacket) (a
     let (b1, rB, okB) := deliver b now toB
     let (b2, outB) := eg b1 now
     if !(okA && okB && a2.indexWellFormed && b2.indexWellFormed) then leftover := true
+    if a2.pollAt now != a2.pollAtScan || b2.pollAt now != b2.pollAtScan then leftover := true
     for x in [a2, b2] do
       let (x, _) := x.takeChanges
       let (x, _, out, sent, _) := x.egressPass now (1 <<< 30) #[]
@@ -563,6 +581,68 @@ def egressPasses : TestM Unit := do
       check s!"{n} connections, budget {budget}: sent" (fast.any (!·.isEmpty))
       if budget == 1 <<< 30 then
         checkEq s!"{n} connections: nothing left for a full pass" leftover false
+
+/-- Egress `i` at each of `times`, delivering nothing, with `egress` and
+with `egressFull`. Gives whether both sent the same packets every time and
+the ready set held after each egress (`unready`, `indexWellFormed`), how
+many packets went, and the interface at the end. -/
+def sweep (i : Interface) (times : List Instant) : Bool × Nat × Interface := Id.run do
+  let mut fast := i
+  let mut full := i
+  let mut ok := true
+  let mut sent := 0
+  for t in times do
+    let (f1, o1) := fast.egress t
+    let (f2, o2) := egressFull full t (1 <<< 30)
+    if o1.map (·.emit.data) != o2.map (·.emit.data) then ok := false
+    if !(unready f1 t).isEmpty || !f1.indexWellFormed then ok := false
+    sent := sent + o1.size
+    fast := f1
+    full := f2
+  return (ok, sent, fast)
+
+/-- `n` instants `step` milliseconds apart, from `start` milliseconds. -/
+def instants (start step n : Nat) : List Instant :=
+  (List.range n).map fun k => Instant.ofMillis (start + k * step)
+
+/-- How many slots of `i` hold a socket in `st`. -/
+def inState (i : Interface) (st : State) : Nat :=
+  (i.sockets.filter fun | some slot => slot.socket.state == st | none => false).size
+
+/-- Timers egress must not miss: whatever comes due when nothing arrives
+is sent at the same instant with the ready set as with full passes. -/
+def readyTimers : TestM Unit := do
+  let (client, server) := busyPair 4 40_000
+  -- Data that never arrives: retransmissions backing off, then the user
+  -- timeout's RST on the sockets that have one.
+  let timed := [0, 2].foldl (fun i k => i.modifySocket ⟨k⟩ (·.setTimeout (some (Duration.ofMillis 20_000)))) client
+  let (ok, sent, after) := sweep timed (instants 100 250 240)
+  check "retransmissions and timeouts: as full passes" ok
+  check "retransmissions and timeouts: sent" (sent > 8) s!"sent {sent}"
+  checkEq "retransmissions and timeouts: timed out" ((after.socket? ⟨0⟩).map (·.state)) (some .closed)
+  -- Keep-alives on the idle connections.
+  let kept := [1, 3].foldl (fun i k => i.modifySocket ⟨k⟩ (·.setKeepAlive (some (Duration.ofMillis 1000)))) server
+  let (ok, sent, _) := sweep kept (instants 100 100 100)
+  check "keep-alives: as full passes" ok
+  check "keep-alives: sent" (sent > 4) s!"sent {sent}"
+  -- A delayed ACK, after one batch of the client's data arrives.
+  let (_, out) := client.egress (Instant.ofMillis 100)
+  let (acking, _, _) := deliver server (Instant.ofMillis 100) out
+  let (ok, sent, _) := sweep acking (instants 100 1 50)
+  check "delayed ack: as full passes" ok
+  check "delayed ack: sent" (sent > 0)
+  -- TIME-WAIT's end, which sends nothing but closes the socket.
+  let (c2, s2) := busyPair 2 0
+  let c2 := (c2.modifySocket ⟨0⟩ Socket.close).modifySocket ⟨1⟩ Socket.close
+  let s2 := [0, 1].foldl (fun i k => i.modifySocket ⟨k⟩ Socket.close) s2
+  let (c2, _, now, bad) := exchange c2 s2 (Instant.ofMillis 100) 50
+  checkEq "time-wait: invariants" bad []
+  -- The server's slots need not be the accepted sockets in order, so ask
+  -- only that some connection got there.
+  check "time-wait: reached" (inState c2 .timeWait > 0) s!"{inState c2 .timeWait} in time-wait"
+  let (ok, _, after) := sweep c2 (instants (now.micros.toNat / 1000) 500 30)
+  check "time-wait: as full passes" ok
+  checkEq "time-wait: over" (inState after .timeWait) 0
 
 /-! ## Finding a segment's socket
 
@@ -747,6 +827,7 @@ def suite : TestM Unit := do
   connecting
   twoInterfaces
   egressPasses
+  readyTimers
   connectionIndex
   closeReasons
   ids

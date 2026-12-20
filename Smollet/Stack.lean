@@ -25,7 +25,8 @@ The owner runs in batches:
 1. It takes a message already waiting, if there is one. Otherwise it
    waits for a message, or until `Interface.pollAt` says the interface
    next has work, whichever comes first. Only then does it ask
-   `pollAt`, which visits every socket, and arm a timer (#65).
+   `pollAt`, the earliest wake of the interface's ready set (#62), and
+   arm a timer (#65).
 2. It handles that message and any others already waiting, up to
    `batchLimit`: `Interface.ingress` for a packet, sending its reply at
    once as smoltcp does, and the call's own function for a call.

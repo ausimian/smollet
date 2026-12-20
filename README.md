@@ -52,6 +52,7 @@ comes refinement against RFC 9293 (milestone M4).
 | `Smollet.TCP.Socket.prepare_sendsQueuedData` | Every data segment `prepare` builds is the queued bytes at its sequence number, inside the peer's window but for a zero-window probe and a fast retransmission, for a transmit buffer of at most 2³⁰ bytes while both buffers are well formed |
 | `Smollet.TCP.Socket.prepare_idle` | A socket `prepare` builds no segment from builds none when asked again at the same instant, and is left as it was |
 | `Smollet.TCP.Socket.prepare_before_pollAt` | Before the instant `pollAt` gives, `prepare` builds no segment and leaves the socket as it was, while its local address is still the interface's |
+| `Smollet.Interface.prepare_of_wake_after` | Before the wake the interface records for a slot, its socket's `prepare` builds no segment and changes nothing, so egress asks only the slots that are due |
 | `Smollet.Wire.Ipv4Repr.parse_payload_size` | The payload of every IPv4 packet `parse` returns is at most 65,535 bytes |
 | `Smollet.Wire.Ipv6Repr.parse_payload_size` | The payload of every IPv6 packet `parse` returns is at most 65,535 bytes |
 | `Smollet.Wire.TcpRepr.received_of_parse` | Every segment `parse` returns from an IPv4 or IPv6 packet has a window scale within 14 and at most 65,535 bytes of payload |
