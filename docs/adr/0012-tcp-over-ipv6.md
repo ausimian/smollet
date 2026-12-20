@@ -184,6 +184,55 @@ listener, not by the engine's socket, so the engine stays smoltcp's.
 Cases the probe did not cover, such as a server bound to an IPv4-mapped
 address, are settled the same way when the socket API is written.
 
+**The cases the first probe left out** were probed when the socket API was
+written, with the same Lean on the same two OSes. In every port conflict
+below, and in the table above, both binds succeed, since `Server.bind`
+enables address reuse; the second `listen` is what fails.
+
+| Case | macOS | Linux | smollet |
+|---|---|---|---|
+| Server on `[::ffff:a.b.c.d]` | Takes IPv4 clients of `a.b.c.d` and refuses IPv6 ones (`ECONNREFUSED`); its names and its accepted sockets' are IPv4-mapped | Same | Same |
+| Server on `[::ffff:0.0.0.0]` | Takes IPv4 clients alone, its accepted sockets' names IPv4-mapped; named `[::]` | Same, but named `[::ffff:0.0.0.0]` | As Linux |
+| Client bound to `[::]`, connecting to `[::ffff:a.b.c.d]` | Connects over IPv4; its names are IPv4-mapped | Same | Same |
+| Client bound to `[::ffff:a.b.c.d]` | Named IPv4-mapped; connects to IPv4-mapped addresses; `EAFNOSUPPORT` for IPv6 or IPv4 ones | `EAFNOSUPPORT` for IPv6 ones, `EINVAL` for IPv4 ones | As macOS |
+| Client bound to `[::ffff:0.0.0.0]` | Named `[::]`; connects to IPv4-mapped addresses; `EAFNOSUPPORT` for IPv6 ones | Named `[::ffff:0.0.0.0]`; otherwise the same | As Linux |
+| Client bound to `[::1]`, connecting to `[::ffff:a.b.c.d]` | `EAFNOSUPPORT` | `ENETUNREACH` | `EAFNOSUPPORT` |
+| Binding `[::ffff:a.b.c.d]` where the host lacks `a.b.c.d` | `EADDRNOTAVAIL` | Same | Same |
+| Client to `0.0.0.0`, `[::]` or `[::ffff:0.0.0.0]` | Connects to the host's own loopback address | Same | `ENETUNREACH` |
+| Client refused over IPv6, then connecting over IPv4 | `EISCONN` | `ECONNABORTED` | `EAFNOSUPPORT` |
+| `[::ffff:127.0.0.1]` and `127.0.0.1`, or itself, on one port | `EADDRINUSE` either way | Same | Same |
+| `[::ffff:127.0.0.1]` and `[::]`, or `0.0.0.0`, on one port | Both listen | `EADDRINUSE` either way | `EADDRINUSE` either way |
+| `[::ffff:0.0.0.0]` and `0.0.0.0` on one port | `EADDRINUSE` either way | Same | Same |
+| `[::ffff:0.0.0.0]` and `[::]` on one port | `[::ffff:0.0.0.0]` second listens; `[::]` second fails with `EADDRINUSE` | `EADDRINUSE` either way | `EADDRINUSE` either way |
+| `[::ffff:0.0.0.0]` and `127.0.0.1` on one port | Both listen | `EADDRINUSE` either way | `EADDRINUSE` either way |
+| `[::ffff:127.0.0.1]` or `[::ffff:0.0.0.0]`, and `[::1]`, on one port | Both listen | Same | Same |
+| `[::]` and `[::1]` on one port | Both listen | `EADDRINUSE` either way | `EADDRINUSE` either way |
+
+Linux's conflicts all follow one rule, which smollet takes: two servers on
+one port conflict when the addresses they take overlap, where `[::]`
+takes every address of both families, `0.0.0.0` and `[::ffff:0.0.0.0]`
+every IPv4 address, and an address itself, an IPv4-mapped one being its
+IPv4 address. The errno rule settles the client bound to `[::1]`. The
+maintainer decided the rest, which neither rule settles:
+
+- **A socket bound to `[::ffff:0.0.0.0]` is named so, as on Linux.**
+  macOS's `[::]` names a dual-stack socket, and this one takes IPv4 alone.
+- **An unspecified destination is refused.** `[::]` and
+  `[::ffff:0.0.0.0]` raise `ENETUNREACH`, as `0.0.0.0` already does:
+  smoltcp's `connect` refuses an unspecified address, and a stack need not
+  have a loopback address to stand in for it.
+- **A socket keeps its family**, from its first bind or the first connect
+  that starts a connection, as an OS makes a descriptor with its family.
+  A bind or connect that fails at once leaves it without one, where
+  libuv's descriptor would already have a family. ADR 0009 lets a refused
+  socket connect again; in the other family that raises `EAFNOSUPPORT`,
+  by the errno rule. Lean's sockets refuse any second connect.
+- **A stack with no IPv6 address raises `ENETUNREACH` for an IPv6
+  destination**, as an OS with no route does. smoltcp's
+  `get_source_address_ipv6` falls back to `::1`, which is not the
+  interface's address, so the connection would vanish unsent and `connect`
+  would fail with `ENOTCONN`.
+
 ## Consequences
 
 - The core's public types change: `Endpoint.addr`, `ListenEndpoint.addr`,

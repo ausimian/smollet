@@ -2,7 +2,9 @@
 
 ## Status
 
-Accepted. Corrects the error constructors that ADR 0004 names.
+Accepted. Corrects the error constructors that ADR 0004 names. Now that
+IPv6 has landed, ADR 0012 gives `EAFNOSUPPORT` its meaning: a socket of
+one family connecting to an address of the other.
 
 ## Context
 

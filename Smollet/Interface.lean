@@ -391,9 +391,11 @@ for `connect`: `::1` for `::1` or when the interface has no IPv6 address,
 and otherwise RFC 6724's choice. smoltcp asserts that `dst` is specified;
 for `::`, which no caller passes, this gives `::1`.
 
-So an interface with IPv4 addresses alone, as every stack has until the
-stack takes IPv6 addresses (#42), answers an ICMPv6 message sent to a
-multicast group from `::1`, as smoltcp with `proto-ipv6` does. -/
+So an interface with IPv4 addresses alone answers an ICMPv6 message sent
+to a multicast group from `::1`, as smoltcp with `proto-ipv6` does. A
+connection it opens to an IPv6 address would start from `::1`, which
+`prepare` will not send from; the socket API refuses that connection
+first, with `ENETUNREACH` (ADR 0012). -/
 def sourceAddressV6 (i : Interface) (dst : IPv6Addr) : IPv6Addr :=
   match (i.context ⟨0⟩).sourceAddress (.v6 dst) with
   | some (.v6 a) => a

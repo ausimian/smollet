@@ -3,7 +3,9 @@
 ## Status
 
 Accepted. ADR 0007 corrects the error constructors named below, which
-`IO.Error` does not have, and lists the error for each failure.
+`IO.Error` does not have, and lists the error for each failure. ADR 0012
+replaces the last line of the semantics: IPv6 has landed, and the socket
+API takes IPv6 socket addresses, dual-stack, as Lean's own sockets do.
 
 ## Context
 

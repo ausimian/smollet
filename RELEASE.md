@@ -99,19 +99,27 @@
   functions and signatures of Lean's `Std.Async.TCP.Socket`, selectors
   included, and `AsyncRead` and `AsyncWrite` for clients. A socket is made
   on a stack with `mk stack`; everything else ports unchanged.
+- The socket API takes IPv4 and IPv6 socket addresses and is dual-stack,
+  as Lean's own sockets are. A server on `[::]` takes both families and
+  names its IPv4 peers IPv4-mapped (`[::ffff:a.b.c.d]`); one on `0.0.0.0`,
+  or listening unbound, takes IPv4 alone. A client connecting to
+  `[::ffff:a.b.c.d]` makes an IPv4 connection. Servers whose addresses
+  overlap on one port conflict, as on Linux, and a socket that connects
+  across families raises `EAFNOSUPPORT`, as on macOS.
 - Socket failures raise the `IO.Error` Lean's own sockets raise, with the
   host's errno in `osCode`: a reset, a refused connection, a timeout, an
   address in use, a closed socket, and so on.
 - `Stack.Config` sets the buffer sizes of the socket API's connections, each
   at most 1 GiB, and an optional user timeout, after which a connection
-  whose peer is silent fails with a timeout. Its addresses are IPv4 for
-  now: `Stack.new` refuses an IPv6 address, and the socket API raises
-  `EAFNOSUPPORT` for an IPv6 socket address.
+  whose peer is silent fails with a timeout. Its addresses may be of
+  either family.
 - A throughput benchmark, `lake exe bench`, that moves data between two
-  stacks over the in-memory link pair with buffers from 64 KiB to 4 MiB.
+  stacks over the in-memory link pair with buffers from 64 KiB to 4 MiB,
+  over IPv4 and over IPv6.
 - An example, `examples/tun`, that runs a stack on a macOS utun or Linux
-  TUN device. It talks TCP with the kernel's own stack, as an echo server
-  or as a client, and is tested against Linux's stack in CI.
+  TUN device. It talks TCP with the kernel's own stack over IPv4 and IPv6,
+  as an echo server or as a client, and is tested against Linux's stack
+  over both in CI.
 
 ### Fixed
 
