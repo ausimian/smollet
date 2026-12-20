@@ -22,7 +22,7 @@ namespace Socket
 /-- Whether the peer has been silent past the user timeout. -/
 def timedOut (s : Socket) (now : Instant) : Bool :=
   match s.remoteLastTs, s.timeout with
-  | some last, some timeout => decide (last + timeout ≤ now)
+  | some last, some timeout => last + timeout ≤ now
   | _, _ => false
 
 /-- Whether there is data, a SYN or a FIN to send now. smoltcp unwraps the
@@ -56,7 +56,7 @@ def seqToTransmit (s : Socket) (cx : Context) : Bool := Id.run do
 def delayedAckExpired (s : Socket) (now : Instant) : Bool :=
   match s.ackDelayTimer with
   | .idle | .immediate => true
-  | .waiting t => decide (t ≤ now)
+  | .waiting t => t ≤ now
 
 /-- Whether the receive window has opened enough to be worth announcing:
 to at least twice what was last advertised.

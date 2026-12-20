@@ -43,7 +43,7 @@ def min (a b : PollAt) : PollAt := if a.le b then a else b
 def after (p : PollAt) (now : Instant) : Bool :=
   match p with
   | .now => false
-  | .time t => decide (now < t)
+  | .time t => now < t
   | .ingress => true
 
 end PollAt
@@ -67,23 +67,23 @@ def new : Timer := .idle none
 
 def shouldKeepAlive (t : Timer) (now : Instant) : Bool :=
   match t with
-  | .idle (some when) => decide (when ≤ now)
+  | .idle (some when) => when ≤ now
   | _ => false
 
 def shouldRetransmit (t : Timer) (now : Instant) : Bool :=
   match t with
-  | .retransmit when => decide (when ≤ now)
+  | .retransmit when => when ≤ now
   | .fastRetransmit => true
   | _ => false
 
 def shouldClose (t : Timer) (now : Instant) : Bool :=
   match t with
-  | .close when => decide (when ≤ now)
+  | .close when => when ≤ now
   | _ => false
 
 def shouldZeroWindowProbe (t : Timer) (now : Instant) : Bool :=
   match t with
-  | .zeroWindowProbe when _ => decide (when ≤ now)
+  | .zeroWindowProbe when _ => when ≤ now
   | _ => false
 
 def pollAt : Timer → PollAt
