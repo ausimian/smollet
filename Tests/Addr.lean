@@ -59,9 +59,64 @@ def helpers : TestM Unit := do
       net24.containsAddr peer, net24.containsAddr ll1]
     [true, false, true, false, true, false, true, false]
   -- smoltcp's `get_source_address`: for IPv4, the first IPv4 address on the
-  -- subnet or else the first IPv4 address; none yet for IPv6.
+  -- subnet or else the first IPv4 address; for IPv6, by RFC 6724's rules
+  -- (`sourceAddresses` below).
   let cx : Context := { now := ⟨0⟩, addresses := [ll64, net24], isn := ⟨0⟩ }
-  checkEq "source address" ([peer, v4 10 0 0 1, ll2].map cx.sourceAddress) [some here, some here, none]
+  checkEq "source address" ([peer, v4 10 0 0 1, ll2].map cx.sourceAddress)
+    [some here, some here, some ll1]
+  checkEq "IPv6 scopes"
+    ([ll1, v6 0xfe80 0 0 1 0 0 0 1, v6 0xfd00 0 0 0 0 0 0 1, v6 0x2001 0xdb8 0 0 0 0 0 1,
+      v6 0 0 0 0 0 0 0 1, v6 0xff02 0 0 0 0 0 0 1, v6 0xff05 0 0 0 0 0 0 1,
+      v6 0xff03 0 0 0 0 0 0 1].map fun a => match a with
+        | .v6 a => multicastScope a
+        | .v4 _ => 0)
+    -- `fe80:0:0:1::1` is outside smoltcp's `fe80::/64`, so of unknown scope;
+    -- so is `::1`, and a multicast scope smoltcp does not name (3).
+    [0x2, 0xff, 0xe, 0xe, 0xff, 0x2, 0x5, 0xff]
+
+/-! ## IPv6 source addresses
+
+smoltcp 0.14.0's `get_source_address`, `get_source_address_only_link_local`
+and `get_source_address_empty_interface` tests
+(`src/iface/interface/tests/ipv6.rs`), each a list of destinations and the
+source address chosen for each. -/
+
+def cidr6 (a : IPAddr) (n : Nat) : Cidr := (Cidr.new? a n).getD default
+
+def sourceAddresses : TestM Unit := do
+  let ownLinkLocal := v6 0xfe80 0 0 0 0 0 0 1
+  let ownUniqueLocal1 := v6 0xfd00 0 0 201 1 1 1 2
+  let ownUniqueLocal2 := v6 0xfd01 0 0 201 1 1 1 2
+  let ownGlobal := v6 0x2001 0x0db8 0x0003 0 0 0 0 1
+  let loopback := v6 0 0 0 0 0 0 0 1
+  -- ::1, fe80::42, fd00::201:1:1:1:1, fd01::201:1:1:1:1, fd02::201:1:1:1:1,
+  -- fd01::201:1:1:1:3, ff02::1, 2001:db8:3::2, 2001:db9:3::2
+  let dsts := [loopback, v6 0xfe80 0 0 0 0 0 0 42, v6 0xfd00 0 0 201 1 1 1 1,
+    v6 0xfd01 0 0 201 1 1 1 1, v6 0xfd02 0 0 201 1 1 1 1, v6 0xfd01 0 0 201 1 1 1 3,
+    v6 0xff02 0 0 0 0 0 0 1, v6 0x2001 0x0db8 0x0003 0 0 0 0 2,
+    v6 0x2001 0x0db9 0x0003 0 0 0 0 2]
+  let chosen (addresses : List Cidr) : List (Option IPAddr) :=
+    let cx : Context := { now := ⟨0⟩, addresses, isn := ⟨0⟩ }
+    dsts.map cx.sourceAddress
+  checkEq "source address: get_source_address"
+    (chosen [cidr6 ownLinkLocal 64, cidr6 ownUniqueLocal1 64, cidr6 ownUniqueLocal2 64,
+      cidr6 ownGlobal 64])
+    ([loopback, ownLinkLocal, ownUniqueLocal1, ownUniqueLocal2, ownUniqueLocal1, ownUniqueLocal2,
+      ownLinkLocal, ownGlobal, ownGlobal].map some)
+  checkEq "source address: get_source_address_only_link_local"
+    (chosen [cidr6 ownLinkLocal 64])
+    (loopback :: List.replicate 8 ownLinkLocal |>.map some)
+  checkEq "source address: get_source_address_empty_interface"
+    (chosen []) (List.replicate 9 (some loopback))
+  -- An interface with IPv4 addresses only has no IPv6 address: smoltcp
+  -- answers ::1, and has no IPv4 address for an IPv4 destination on one with
+  -- IPv6 addresses only. The unspecified destination, where smoltcp asserts,
+  -- has none.
+  let only (c : Cidr) : Context := { now := ⟨0⟩, addresses := [c], isn := ⟨0⟩ }
+  checkEq "source address: across families"
+    ((only (cidr6 here 24)).sourceAddress ll2, (only (cidr6 ll1 64)).sourceAddress peer,
+     (only (cidr6 ll1 64)).sourceAddress (v6 0 0 0 0 0 0 0 0))
+    (some loopback, none, none)
 
 /-! ## The checksum's pseudo-header -/
 
@@ -152,6 +207,7 @@ def mixed : TestM Unit := do
 
 def suite : TestM Unit := do
   helpers
+  sourceAddresses
   checksums
   mss
   isn

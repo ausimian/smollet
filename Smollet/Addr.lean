@@ -13,7 +13,9 @@ pseudo-header and in the four-tuple `isnFor` hashes (`ipBytes`).
 
 The address classes serve `connect` and the interface. On an IPv4 address
 each computes exactly what smollet computed before it took `IPAddr`; the
-IPv6 cases are smoltcp's, for the IPv6 layer to come (#42).
+IPv6 cases are smoltcp's, for the IPv6 layer to come (#42). The IPv6
+scopes serve `sourceAddressIPv6`, smoltcp's choice of a source address for
+an IPv6 destination, which `Context.sourceAddress` makes for `connect`.
 -/
 
 namespace Smollet
@@ -83,5 +85,94 @@ def isUnicast (a : IPAddr) : Bool :=
   match a with
   | .v4 v => !(isBroadcast v || isMulticast a || isUnspecified a)
   | .v6 _ => !(isMulticast a || isUnspecified a)
+
+/-! ## IPv6 scopes
+
+What smoltcp's `get_source_address_ipv6` asks of an IPv6 address. -/
+
+/-- `::1`, IPv6's loopback address. -/
+def ipv6Loopback : IPv6Addr := IPv6Addr.ofParts 0 0 0 0 0 0 0 1
+
+/-- smoltcp's `is_link_local`: the first 64 bits are `fe80::`. RFC 4291
+reserves all of `fe80::/10` for link-local addresses, but smoltcp takes
+only `fe80::/64`, and this keeps its test. -/
+def isLinkLocal (a : IPv6Addr) : Bool :=
+  a.segments.toList.take 4 == [0xfe80, 0, 0, 0]
+
+/-- `fc00::/7`, a unique local address: Rust's `Ipv6Addr::is_unique_local`. -/
+def isUniqueLocal (a : IPv6Addr) : Bool := a.segments[0] &&& 0xfe00 == 0xfc00
+
+/-- `2000::/3`: smoltcp's `is_global_unicast`. -/
+def isGlobalUnicast (a : IPv6Addr) : Bool := a.segments[0] >>> 13 == 1
+
+/-- smoltcp's `x_multicast_scope`, as the number its `MulticastScope` has:
+1 interface-local, 2 link-local, 4 admin-local, 5 site-local,
+8 organization-local, 14 global, 255 unknown. A multicast address has the
+scope its scope field gives, or unknown for a value smoltcp does not name.
+A unicast address is link-local, global if unique local (RFC 6724 §3.1) or
+global unicast, and unknown otherwise, `::1` included. -/
+def multicastScope (a : IPv6Addr) : UInt8 :=
+  if isMulticast (.v6 a) then
+    match (a.segments[0] &&& 0xf).toUInt8 with
+    | 0x1 => 0x1
+    | 0x2 => 0x2
+    | 0x4 => 0x4
+    | 0x5 => 0x5
+    | 0x8 => 0x8
+    | 0xe => 0xe
+    | _ => 0xff
+  else if isLinkLocal a then 0x2
+  else if isUniqueLocal a || isGlobalUnicast a then 0xe
+  else 0xff
+
+/-- The number of leading bits `a` and `b` share, at most `limit`: RFC 6724
+§2.2's common prefix length, as smoltcp's `common_prefix_length` counts it
+against a CIDR's prefix. -/
+def commonPrefixLen (a b : IPv6Addr) (limit : Nat) : Nat :=
+  let rec go : List UInt8 → List UInt8 → Nat
+    | x :: xs, y :: ys =>
+      if x == y then 8 + go xs ys
+      else (List.range 8).find? (fun i => ((x ^^^ y) >>> (7 - i).toUInt8) &&& 1 == 1) |>.getD 8
+    | _, _ => 0
+  min (go (ipv6Bytes a) (ipv6Bytes b)) limit
+
+/-! ## Source addresses -/
+
+/-- smoltcp's `get_source_address_ipv6`, for a specified destination: RFC
+6724's source address selection, as far as smoltcp takes it. `cands` are
+the interface's IPv6 addresses with their prefixes, in order, and the
+first of them starts as the choice, even if it could not be a source.
+
+Each address that could be a source replaces the choice by rule 1 (it is
+the destination), rule 2 (its scope suits the destination's better) and
+rule 8 (it shares a longer prefix with the destination), tested in turn
+against the choice as each earlier rule left it, as smoltcp does. An
+address cannot be a source if it is unspecified or multicast, or if the
+destination is link-local and it is not. Rules 3 to 7 are not
+implemented, as in smoltcp.
+
+smoltcp's `is_candidate_source_address` says a link-local multicast
+destination may take a link-local multicast source, but its code refuses
+every multicast source, so no destination takes one. Its test of a
+link-local multicast destination against a multicast source of wider scope
+refuses nothing the multicast test does not, and is left out here. -/
+def sourceAddressIPv6 (cands : List (IPv6Addr × Nat)) (dst : IPv6Addr) : IPv6Addr :=
+  match cands with
+  | [] => ipv6Loopback
+  | first :: _ =>
+    let possible (src : IPv6Addr) : Bool :=
+      !(isLinkLocal dst && !isLinkLocal src) && !(isUnspecified (.v6 src) || isMulticast (.v6 src))
+    let scope := multicastScope
+    let cpl (c : IPv6Addr × Nat) : Nat := commonPrefixLen c.1 dst c.2
+    let choose (cand addr : IPv6Addr × Nat) : IPv6Addr × Nat := Id.run do
+      if !possible addr.1 then return cand
+      let mut cand := cand
+      if cand.1 != dst && addr.1 == dst then cand := addr
+      if scope cand.1 < scope addr.1 then
+        if scope cand.1 < scope dst then cand := addr
+      else if scope addr.1 > scope dst then cand := addr
+      if cpl cand < cpl addr then cand := addr
+      return cand
+    (cands.foldl choose first).1
 
 end Smollet

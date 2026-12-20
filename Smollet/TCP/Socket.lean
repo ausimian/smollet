@@ -114,16 +114,27 @@ namespace Context
 either family.
 
 - For IPv4, `get_source_address_ipv4`: the first IPv4 address on the
-  destination's subnet, or else the first IPv4 address.
-- For IPv6, none yet. smoltcp's `get_source_address_ipv6` (RFC 6724's
-  rules) comes with the IPv6 interface (#42). -/
+  destination's subnet, or else the first IPv4 address, or none.
+- For IPv6, `get_source_address_ipv6` (`Smollet.sourceAddressIPv6`):
+  `::1` for `::1` or when the interface has no IPv6 address, as in
+  smoltcp, and otherwise the address RFC 6724's rules choose. smoltcp
+  asserts that the destination is specified; this stays total and gives
+  none for `::`, which `connect` and `Interface.connectSocket` refuse
+  before asking. -/
 def sourceAddress (cx : Context) (dst : IPAddr) : Option IPAddr :=
   match dst with
   | .v4 _ =>
     match cx.addresses.find? (·.containsAddr dst) with
     | some c => some c.address
     | none => (cx.addresses.find? (·.address.family == .ipv4)).map (·.address)
-  | .v6 _ => none
+  | .v6 d =>
+    if isUnspecified dst then none
+    else
+      let cands := cx.addresses.filterMap fun c => match c.address with
+        | .v6 a => some (a, c.prefixLen)
+        | .v4 _ => none
+      if d == ipv6Loopback then some (.v6 ipv6Loopback)
+      else some (.v6 (sourceAddressIPv6 cands d))
 
 /-- smoltcp's `has_ip_addr`. -/
 def hasIpAddr (cx : Context) (a : IPAddr) : Bool := cx.addresses.any (·.address == a)
