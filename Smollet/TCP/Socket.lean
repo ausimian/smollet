@@ -455,7 +455,7 @@ def listen (s : Socket) (ep : ListenEndpoint) : Except ListenError Socket :=
   if ep.port == 0 then .error .unaddressable
   else if s.isOpen then
     if s.state == .listen && s.listenEndpoint == ep then .ok s else .error .invalidState
-  else .ok { s.reset with listenEndpoint := ep, tuple := none, state := .listen }
+  else .ok { s.reset with listenEndpoint := ep, state := .listen }
 
 /-- Connect to `remote` from `localEp`, choosing the local address when it
 is not given. -/
