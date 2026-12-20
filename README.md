@@ -31,6 +31,8 @@ follows.
 | `Smollet.Wire.Ipv4Repr.parse_emit` | Parsing an emitted IPv4 packet recovers its header and payload |
 | `Smollet.Wire.Ipv6Repr.parse_emit` | Parsing an emitted IPv6 packet recovers its header and payload |
 | `Smollet.Wire.Icmpv4Repr.parse_emit` | Parsing an emitted ICMPv4 message recovers it: any echo, and any error message quoting a complete packet |
+| `Smollet.Wire.Icmpv6Repr.parse_emit` | Parsing an emitted ICMPv6 message (checksum verified) recovers it: any echo, and any error message whose quote fits IPv6's minimum MTU |
+| `Smollet.Wire.Ipv6HopByHopRepr.parse_emit` | Parsing an emitted hop-by-hop header's options recovers them, for one to four options of which none is an unknown option with a known type |
 | `Smollet.Checksum.verify_fill`, `verify_fill_pseudo` | Filling a zeroed checksum field makes verification pass, with or without a pseudo-header |
 | `Smollet.Checksum.sumFrom_eq` | The executable checksum loop computes the specified sum |
 | `Smollet.SeqNum.slt_iff_dist`, `slt_trans`, `sle_trans` | Wrapping sequence-number comparison, characterised by forward distance, and transitivity within 2³¹ |

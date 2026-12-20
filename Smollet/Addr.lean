@@ -93,6 +93,9 @@ What smoltcp's `get_source_address_ipv6` asks of an IPv6 address. -/
 /-- `::1`, IPv6's loopback address. -/
 def ipv6Loopback : IPv6Addr := IPv6Addr.ofParts 0 0 0 0 0 0 0 1
 
+/-- `::1` alone: Rust's `Ipv6Addr::is_loopback`, which smoltcp uses. -/
+def isLoopback (a : IPv6Addr) : Bool := a == ipv6Loopback
+
 /-- smoltcp's `is_link_local`: the first 64 bits are `fe80::`. RFC 4291
 reserves all of `fe80::/10` for link-local addresses, but smoltcp takes
 only `fe80::/64`, and this keeps its test. -/

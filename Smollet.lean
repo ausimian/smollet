@@ -13,6 +13,10 @@ import Smollet.Time
 import Smollet.Wire.IPv4
 import Smollet.Wire.IPv6
 import Smollet.Wire.ICMPv4
+import Smollet.Wire.ICMPv6
+import Smollet.Wire.IPv6ExtHeader
+import Smollet.Wire.IPv6Option
+import Smollet.Wire.IPv6HopByHop
 import Smollet.Wire.TCP
 import Smollet.Wire.TCPRoundTrip
 import Smollet.TCP.Socket
