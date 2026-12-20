@@ -12,7 +12,7 @@ import Tests.Socket
 
 open Smollet.Tests in
 def main : IO UInt32 :=
-  run [("ipv4", Wire.ipv4), ("icmpv4", Wire.icmpv4), ("tcp", Wire.tcp), ("seq", Wire.seq),
+  run [("ipv4", Wire.ipv4), ("ipv6", Wire.ipv6), ("icmpv4", Wire.icmpv4), ("tcp", Wire.tcp), ("seq", Wire.seq),
     ("address families", Addr.suite),
     ("ring buffer", Storage.ringBuffer), ("assembler", Storage.assembler),
     ("ring buffer vs vectors", RingVectors.suite),

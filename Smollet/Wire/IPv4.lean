@@ -31,15 +31,26 @@ inductive ParseError where
   | unsupported
   deriving DecidableEq, Repr, Inhabited
 
-/-- An IP protocol number (the IPv4 `protocol` / IPv6 `next header` field). -/
+/-- An IP protocol number (the IPv4 `protocol` / IPv6 `next header` field).
+Mirrors smoltcp's `IpProtocol`, whose names are below. It holds any number:
+one without a name is carried as is, as smoltcp's `Unknown` carries it. -/
 structure IpProtocol where
   val : UInt8
   deriving DecidableEq, Repr, Inhabited
 
 namespace IpProtocol
+def hopByHop : IpProtocol := ⟨0⟩
 def icmp : IpProtocol := ⟨1⟩
+def igmp : IpProtocol := ⟨2⟩
 def tcp : IpProtocol := ⟨6⟩
 def udp : IpProtocol := ⟨17⟩
+def ipv6Route : IpProtocol := ⟨43⟩
+def ipv6Frag : IpProtocol := ⟨44⟩
+def ipSecEsp : IpProtocol := ⟨50⟩
+def ipSecAh : IpProtocol := ⟨51⟩
+def icmpv6 : IpProtocol := ⟨58⟩
+def ipv6NoNxt : IpProtocol := ⟨59⟩
+def ipv6Opts : IpProtocol := ⟨60⟩
 end IpProtocol
 
 /-- Read an IPv4 address at offset `i`. -/

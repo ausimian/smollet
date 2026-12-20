@@ -11,6 +11,7 @@ import Smollet.TCP.Rtt
 import Smollet.TCP.Timer
 import Smollet.Time
 import Smollet.Wire.IPv4
+import Smollet.Wire.IPv6
 import Smollet.Wire.ICMPv4
 import Smollet.Wire.TCP
 import Smollet.Wire.TCPRoundTrip
