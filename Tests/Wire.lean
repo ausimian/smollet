@@ -5,8 +5,9 @@ import Tests.Harness
 # Wire-format fixtures
 
 Byte fixtures lifted from smoltcp 0.14.0's own `wire::ipv4`, `wire::ipv6`,
-`wire::icmpv4` and `wire::tcp` unit tests, checking that the Lean encoders and decoders agree with smoltcp
-byte for byte.
+`wire::icmpv4`, `wire::icmpv6`, `wire::ipv6ext_header`, `wire::ipv6option`,
+`wire::ipv6hbh` and `wire::tcp` unit tests, checking that the Lean encoders
+and decoders agree with smoltcp byte for byte.
 -/
 
 namespace Smollet.Tests.Wire
@@ -73,15 +74,19 @@ def ipv4 : TestM Unit := do
 
 /-! ## IPv6 (smoltcp `wire::ipv6::test`)
 
-The packet tests and the `Repr` tests are ported. Left out:
+The packet tests, the `Repr` tests and the address classes the interface
+and source-address selection use (`test_basic_multicast`,
+`test_basic_link_local`, `test_basic_loopback`, `test_unique_local`,
+`test_global_unicast` and `test_scope`) are ported. Left out:
 
-- `test_basic_multicast`, `test_basic_link_local`, `test_basic_loopback`,
-  `test_unique_local`, `test_global_unicast`,
-  `test_sollicited_node_multicast`, `test_mask`, `test_cidr`,
-  `test_from_eui_64` and `test_scope`: the address classes, prefixes,
-  scopes and link-layer EUI-64 addresses belong to the interface's IPv6
-  layer and source-address selection (#42's fifth slice).
-  `Tests/Addr.lean` checks what `Smollet.Addr` has of them so far.
+- the address classes' `is_solicited_node_multicast` assertions, and
+  `test_sollicited_node_multicast`: smollet has no such test. The interface
+  asks `has_solicited_node` instead, which compares the low bytes alone
+  (`Interface.hasSolicitedNode`).
+- `test_mask` and `test_cidr`: smoltcp's prefix arithmetic, of which
+  smollet has `Cidr.containsAddr` and `Smollet.prefixMatches`, checked in
+  `Tests/Addr.lean`.
+- `test_from_eui_64`: link-layer addresses, which an IP medium has none of.
 - `test_pretty_print`: smollet has no pretty printer.
 
 smollet has no `Packet` with setters, so `test_packet_construction`'s
@@ -178,6 +183,265 @@ def ipv6 : TestM Unit := do
     (ipBytes (.v6 addrs.src) ++ ipBytes (.v6 addrs.dst))
   check "addresses round trip"
     (okEq (Ipv6Repr.parse (addrs.emit (ba ipv6Payload))) (addrs, ba ipv6Payload))
+  -- test_basic_multicast, test_basic_link_local, test_basic_loopback,
+  -- test_unique_local and test_global_unicast: each address against
+  -- unspecified, multicast, link-local, loopback, unique local and global unicast
+  let classes (a : IPv6Addr) : List Bool :=
+    [isUnspecified (.v6 a), isMulticast (.v6 a), isLinkLocal a, isLoopback a, isUniqueLocal a,
+      isGlobalUnicast a]
+  checkEq "class: all routers" (classes (v6 0xff02 0 0 0 0 0 0 2))
+    [false, true, false, false, false, false]
+  checkEq "class: all nodes" (classes (v6 0xff02 0 0 0 0 0 0 1))
+    [false, true, false, false, false, false]
+  checkEq "class: link-local" (classes (v6 0xfe80 0 0 0 0 0 0 1))
+    [false, false, true, false, false, false]
+  checkEq "class: loopback" (classes ipv6Loopback) [false, false, false, true, false, false]
+  checkEq "class: unique local" (classes (v6 0xfd00 0 0 201 1 1 1 1))
+    [false, false, false, false, true, false]
+  checkEq "class: global unicast" (classes (v6 0x2001 0xdb8 0x3 0 0 0 0 1))
+    [false, false, false, false, false, true]
+  -- test_scope
+  checkEq "scope"
+    ([v6 0xff01 0 0 0 0 0 0 1, v6 0xff02 0 0 0 0 0 0 1, v6 0xff03 0 0 0 0 0 0 1,
+      v6 0xff04 0 0 0 0 0 0 1, v6 0xff05 0 0 0 0 0 0 1, v6 0xff08 0 0 0 0 0 0 1,
+      v6 0xff0e 0 0 0 0 0 0 1, v6 0xfe80 0 0 0 0 0 0 1, v6 0x2001 0xdb8 0x3 0 0 0 0 1,
+      v6 0xfd00 0 0 201 1 1 1 1].map multicastScope)
+    [0x1, 0x2, 0xff, 0x4, 0x5, 0x8, 0xe, 0x2, 0xe, 0xe]
+
+/-! ## ICMPv6 (smoltcp `wire::icmpv6::test`)
+
+All of smoltcp's tests are ported. smollet has no `Packet` with accessors
+and setters, so the `deconstruct` tests parse the fixture and the
+`construct` tests emit it. `test_truncated_payload_ipv6_header_parse_fails`
+ignores the checksum; smollet always verifies it, so the truncated message
+gets a fresh one, and fails for its short quote alone. -/
+
+def mock1 : IPv6Addr := v6 0xfe80 0 0 0 0 0 0 1
+def mock2 : IPv6Addr := v6 0xfe80 0 0 0 0 0 0 2
+
+def echoV6Bytes : List UInt8 := [0x80, 0x00, 0x19, 0xb3, 0x12, 0x34, 0xab, 0xcd, 0xaa, 0x00, 0x00, 0xff]
+
+def echoV6 : Icmpv6Repr := .echoRequest 0x1234 0xabcd (ba [0xaa, 0x00, 0x00, 0xff])
+
+def tooBigBytes : List UInt8 :=
+  [0x02, 0x00, 0x0f, 0xc9, 0x00, 0x00, 0x05, 0xdc, 0x60, 0x00, 0x00, 0x00, 0x00, 0x0c, 0x11,
+   0x40, 0xfe, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+   0x00, 0x01, 0xfe, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+   0x00, 0x00, 0x02, 0xbf, 0x00, 0x00, 0x35, 0x00, 0x0c, 0x12, 0x4d, 0xaa, 0x00, 0x00, 0xff]
+
+def tooBigUdpPayload : List UInt8 :=
+  [0xbf, 0x00, 0x00, 0x35, 0x00, 0x0c, 0x12, 0x4d, 0xaa, 0x00, 0x00, 0xff]
+
+def tooBigHeader : Ipv6Repr :=
+  { src := mock1, dst := mock2, nextHeader := .udp, payloadLen := 12, hopLimit := 0x40 }
+
+def tooBig : Icmpv6Repr := .pktTooBig 1500 tooBigHeader (ba tooBigUdpPayload)
+
+/-- Whether parsing from `mock1` to `mock2` gave exactly `r`. -/
+def parsesAs6 (b : List UInt8) (r : Icmpv6Repr) : Bool :=
+  match Icmpv6Repr.parse mock1 mock2 (ba b) with
+  | .ok r' => r' == r
+  | .error _ => false
+
+def fails6 (b : List UInt8) : Bool := !(isOk (Icmpv6Repr.parse mock1 mock2 (ba b)))
+
+/-- The bytes with a fresh checksum from `mock1` to `mock2`. -/
+def refill6 (b : List UInt8) : List UInt8 :=
+  let z := (b.set 2 0).set 3 0
+  let c := ~~~ Checksum.combine [pseudoHeader (.v6 mock1) (.v6 mock2) .icmpv6 z.length,
+    Checksum.data (ba z)]
+  (z.set 2 (hi8 c)).set 3 (lo8 c)
+
+def icmpv6 : TestM Unit := do
+  -- test_echo_deconstruct and test_echo_repr_parse
+  check "echo parse" (parsesAs6 echoV6Bytes echoV6)
+  checkEq "echo checksum field" (echoV6Bytes[2]!, echoV6Bytes[3]!) (0x19, 0xb3)
+  -- test_echo_construct and test_echo_emit
+  checkEq "echo emit" (echoV6.emit mock1 mock2).bytes echoV6Bytes
+  checkEq "echo buffer_len" echoV6.bufferLen 12
+  -- test_too_big_deconstruct and test_too_big_repr_parse
+  check "too big parse" (parsesAs6 tooBigBytes tooBig)
+  -- test_too_big_construct and test_too_big_emit
+  checkEq "too big emit" (tooBig.emit mock1 mock2).bytes tooBigBytes
+  checkEq "too big buffer_len" tooBig.bufferLen 60
+  -- test_buffer_length_is_truncated_to_mtu
+  let unspec := v6 0 0 0 0 0 0 0 0
+  let big : Icmpv6Repr := .pktTooBig 1280
+    { src := unspec, dst := unspec, nextHeader := .tcp, hopLimit := 64, payloadLen := 1280 }
+    (ByteArray.mk (Array.replicate 9999 0))
+  checkEq "buffer_len truncated to the minimum MTU" big.bufferLen (1280 - 40)
+  checkEq "emit truncated to the minimum MTU" (big.emit mock1 mock2).size (1280 - 40)
+  -- test_mtu_truncated_payload_roundtrip: the quote smoltcp's buffer_len leaves room for
+  let header : Ipv6Repr :=
+    { src := unspec, dst := unspec, nextHeader := .tcp, hopLimit := 64, payloadLen := 1280 - 40 }
+  let quoted := ((header.emit (ByteArray.mk (Array.replicate (1280 - 40) 0))).extract 40 1280).extract 0
+    (1240 - 8 - 40)
+  let r1 : Icmpv6Repr := .pktTooBig 1280 header quoted
+  check "mtu-truncated round trip" (parsesAs6 (r1.emit mock1 mock2).bytes r1)
+  -- test_truncated_payload_ipv6_header_parse_fails: 39 bytes of the quoted header
+  checkEq "truncated quoted header"
+    (match Icmpv6Repr.parse mock1 mock2 (ba (refill6 ((tooBig.emit mock1 mock2).bytes.take (8 + 40 - 1)))) with
+      | .error .truncated => true | _ => false) true
+  -- smollet's own: the parameter problem the interface sends round-trips,
+  -- with a quote shorter than its header's payload length
+  let pp : Icmpv6Repr := .paramProblem Icmpv6ParamProblem.unrecognizedNxtHdr 40
+    { tooBigHeader with payloadLen := 300 } (ba [1, 2, 3])
+  check "parameter problem round trip" (parsesAs6 (pp.emit mock1 mock2).bytes pp)
+  checkEq "parameter problem buffer_len" pp.bufferLen (8 + 40 + 3)
+  -- the quoted header's version is not checked
+  let v4quote := (pp.emit mock1 mock2).bytes.set 8 0x45
+  check "quote's version unchecked" (parsesAs6 (refill6 v4quote) pp)
+  -- a bad checksum, a short message, an echo with code 1, MLD and an unknown type are rejected
+  check "bad checksum" (fails6 (echoV6Bytes.set 2 0))
+  check "short" (fails6 (refill6 (echoV6Bytes.take 7)))
+  check "echo code 1" (fails6 (refill6 (echoV6Bytes.set 1 1)))
+  check "too big code 1" (fails6 (refill6 (tooBigBytes.set 1 1)))
+  check "MLD query" (fails6 (refill6 (0x82 :: 0 :: 0 :: 0 :: List.replicate 24 0)))
+  check "MLD report" (fails6 (refill6 [0x8f, 0, 0, 0, 0, 0, 0, 0]))
+  check "neighbour solicitation" (fails6 (refill6 (0x87 :: 0 :: 0 :: 0 :: List.replicate 20 0)))
+  check "unknown type" (fails6 (refill6 [0x05, 0, 0, 0, 0, 0, 0, 0]))
+
+/-! ## IPv6 extension headers (smoltcp `wire::ipv6ext_header::test`)
+
+All of smoltcp's tests are ported; the `deconstruct` and `overlong` tests
+parse the header, as smollet has no `Header` with accessors. -/
+
+def extPad4 : List UInt8 := [0x6, 0x0, 0x1, 0x4, 0x0, 0x0, 0x0, 0x0]
+def extPad12 : List UInt8 := [0x06, 0x1, 0x1, 0x0C, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0]
+
+def extParses (b : List UInt8) (nh : IpProtocol) (length : UInt8) (data : List UInt8) : Bool :=
+  match Ipv6ExtHeaderRepr.parse (ba b) with
+  | .ok r => r.nextHeader == nh && r.length == length && r.data.bytes == data
+  | .error _ => false
+
+def ipv6Ext : TestM Unit := do
+  -- test_check_len
+  checkEq "check_len"
+    ([extPad4.take 0, extPad4.take 1, extPad4.take 7, extPad4, extPad12,
+      [0x06, 0x2, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0]].map fun b => isOk (Ipv6ExtHeaderRepr.parse (ba b)))
+    [false, false, false, true, true, false]
+  -- test_header_deconstruct and test_repr_parse_valid
+  check "pad4" (extParses extPad4 .tcp 0 (extPad4.drop 2))
+  check "pad12" (extParses extPad12 .tcp 1 (extPad12.drop 2))
+  -- test_overlong: a byte past the header is not its data
+  check "overlong pad4" (extParses (extPad4 ++ [0]) .tcp 0 (extPad4.drop 2))
+  check "overlong pad12" (extParses (extPad12 ++ [0]) .tcp 1 (extPad12.drop 2))
+  -- test_header_len_overflow
+  checkEq "length overflow"
+    ([extPad4.set 1 (extPad4.length.toUInt8 + 1), extPad12.set 1 (extPad12.length.toUInt8 + 1)].map
+      fun b => isOk (Ipv6ExtHeaderRepr.parse (ba b))) [false, false]
+  -- test_repr_emit: the two bytes alone
+  checkEq "emit pad4" ({ nextHeader := .tcp, length := 0, data := ba (extPad4.drop 2) } : Ipv6ExtHeaderRepr).emit
+    (extPad4.take 2)
+  checkEq "emit pad12" ({ nextHeader := .tcp, length := 1, data := ba (extPad12.drop 2) } : Ipv6ExtHeaderRepr).emit
+    (extPad12.take 2)
+
+/-! ## IPv6 options (smoltcp `wire::ipv6option::test`)
+
+Ported but for `test_data_len`, which checks that an accessor panics. The
+`check_len` and `deconstruct` tests parse the option, as smollet has no
+`Ipv6Option` with accessors. The RPL option is left out with `proto-rpl`. -/
+
+def optPad1 : List UInt8 := [0x0]
+def optPadN : List UInt8 := [0x1, 0x1, 0x0]
+def optUnknown : List UInt8 := [0xff, 0x3, 0x0, 0x0, 0x0]
+def optRaMld : List UInt8 := [0x05, 0x02, 0x00, 0x00]
+def optRaRsvp : List UInt8 := [0x05, 0x02, 0x00, 0x01]
+def optRaActive : List UInt8 := [0x05, 0x02, 0x00, 0x02]
+def optRaUnknown : List UInt8 := [0x05, 0x02, 0xbe, 0xef]
+
+instance : Repr Ipv6OptionRepr where
+  reprPrec
+    | .pad1, _ => "pad1"
+    | .padN n, _ => s!"padN {n}"
+    | .routerAlert v, _ => s!"routerAlert {v}"
+    | .unknown t l d, _ => s!"unknown {t} {l} {d.bytes}"
+
+/-- The option parsed from `b`, if it parses, with the bytes after it. -/
+def opt (b : List UInt8) : Option (Ipv6OptionRepr × List UInt8) := (Ipv6OptionRepr.parse b).toOption
+
+instance : BEq (Ipv6OptionRepr × List UInt8) where
+  beq a b := a.1 == b.1 && a.2 == b.2
+
+/-- smoltcp's `Ipv6OptionsIterator`: each option in turn, stopping after the
+first that fails. -/
+def iterOptions (b : List UInt8) (fuel : Nat := 64) : List (Option Ipv6OptionRepr) :=
+  match fuel, b with
+  | 0, _ | _, [] => []
+  | fuel + 1, b => match Ipv6OptionRepr.parse b with
+    | .ok (o, rest) => some o :: iterOptions rest fuel
+    | .error _ => [none]
+
+def ipv6Option : TestM Unit := do
+  -- test_check_len
+  checkEq "check_len"
+    ([[], optPad1, optPadN.take 2, optPadN, optRaMld.take 3, optRaMld, optUnknown.take 4,
+      optUnknown.take 1, optUnknown].map fun b => (opt b).isSome)
+    [false, true, false, true, false, true, false, false, true]
+  -- test_option_deconstruct
+  checkEq "pad1" (opt optPad1) (some (.pad1, []))
+  checkEq "two octets of padding" (opt [0x1, 0x0]) (some (.padN 0, []))
+  checkEq "three octets of padding" (opt optPadN) (some (.padN 1, []))
+  checkEq "extra bytes" (opt [0x1, 0x7, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0xff]) (some (.padN 7, [0xff]))
+  checkEq "router alert" (opt optRaMld) (some (.routerAlert 0, []))
+  checkEq "unknown without length and data" (opt [0xff]).isSome false
+  -- test_option_parse
+  checkEq "parse pad1" ((opt optPad1).map (·.1.bufferLen)) (some 1)
+  checkEq "parse padN" ((opt optPadN).map (·.1.bufferLen)) (some 3)
+  checkEq "parse router alerts"
+    ([optRaMld, optRaRsvp, optRaActive, optRaUnknown].map fun b => (opt b).map (·.1))
+    [some (.routerAlert RouterAlert.multicastListenerDiscovery), some (.routerAlert RouterAlert.rsvp),
+      some (.routerAlert RouterAlert.activeNetworks), some (.routerAlert 0xbeef)]
+  checkEq "router alert buffer_len" ((opt optRaUnknown).map (·.1.bufferLen)) (some 4)
+  checkEq "router alert, wrong length" (opt [0x05, 0x03, 0x00, 0x00, 0x00]).isSome false
+  checkEq "parse unknown" (opt optUnknown) (some (.unknown 255 3 (ba [0, 0, 0]), []))
+  -- test_option_emit
+  checkEq "emit pad1" Ipv6OptionRepr.pad1.emit optPad1
+  checkEq "emit padN" (Ipv6OptionRepr.padN 1).emit optPadN
+  checkEq "emit router alert" (Ipv6OptionRepr.routerAlert RouterAlert.multicastListenerDiscovery).emit optRaMld
+  checkEq "emit unknown" (Ipv6OptionRepr.unknown 255 3 (ba [0, 0, 0])).emit optUnknown
+  -- test_failure_type
+  checkEq "failure type"
+    ([0, 1, 5, 0b01000001, 0b10100000, 0b11000100].map Ipv6OptionFailureType.ofType)
+    [.skip, .skip, .skip, .discard, .discardSendAll, .discardSendUnicast]
+  -- test_options_iter
+  checkEq "options iterator"
+    (iterOptions [0x00, 0x01, 0x01, 0x00, 0x01, 0x02, 0x00, 0x00, 0x01, 0x00, 0x00, 0x11, 0x00, 0x05,
+      0x02, 0x00, 0x01, 0x01, 0x08, 0x00])
+    [some .pad1, some (.padN 1), some (.padN 2), some (.padN 0), some .pad1,
+      some (.unknown 0x11 0 .empty), some (.routerAlert RouterAlert.rsvp), none]
+
+/-! ## The hop-by-hop header (smoltcp `wire::ipv6hbh::tests`)
+
+All of smoltcp's tests are ported, then smollet's own on the cap of four
+options. -/
+
+def hbhPad4 : List UInt8 := [0x1, 0x4, 0x0, 0x0, 0x0, 0x0]
+def hbhPad12 : List UInt8 := [0x1, 0x0C, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0]
+
+def hbhOptions (b : List UInt8) : Option (List Ipv6OptionRepr) :=
+  (Ipv6HopByHopRepr.parse b).toOption.map (·.options)
+
+def ipv6HopByHop : TestM Unit := do
+  -- test_check_len
+  checkEq "check_len" ([[], hbhPad4, hbhPad12].map fun b => (hbhOptions b).isSome) [false, true, true]
+  -- test_repr_parse_valid
+  checkEq "parse pad4" (hbhOptions hbhPad4) (some [.padN 4])
+  checkEq "parse pad12" (hbhOptions hbhPad12) (some [.padN 12])
+  -- test_repr_emit
+  checkEq "emit pad4" ({ options := [.padN 4] } : Ipv6HopByHopRepr).emit hbhPad4
+  checkEq "emit pad12" ({ options := [.padN 12] } : Ipv6HopByHopRepr).emit hbhPad12
+  -- smoltcp keeps four options. The fifth is parsed, so a malformed one fails
+  -- the header, and then parsing stops: a sixth is never read.
+  let unknown := [0xc5, 0x00]
+  checkEq "four options kept" (hbhOptions ([0, 0, 0, 0] ++ unknown))
+    (some [.pad1, .pad1, .pad1, .pad1])
+  checkEq "a malformed fifth option fails" (hbhOptions [0, 0, 0, 0, 0x05, 0x03, 0, 0, 0]) none
+  checkEq "a malformed sixth option is not read" (hbhOptions [0, 0, 0, 0, 0, 0x05, 0x03, 0, 0, 0])
+    (some [.pad1, .pad1, .pad1, .pad1])
+  -- a malformed option fails the header
+  checkEq "malformed option" (hbhOptions [0x01, 0x04, 0, 0]) none
+  checkEq "router alert, wrong length" (hbhOptions [0x05, 0x01, 0]) none
 
 /-! ## TCP (smoltcp `wire::tcp::test`) -/
 
