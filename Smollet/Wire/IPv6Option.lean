@@ -43,18 +43,9 @@ inductive Ipv6OptionRepr where
   | padN (length : UInt8)
   | routerAlert (value : UInt16)
   | unknown (type : UInt8) (length : UInt8) (data : ByteArray)
-  deriving Inhabited
+  deriving BEq, Inhabited
 
 namespace Ipv6OptionRepr
-
-/-- `ByteArray` has no `DecidableEq`; compare the bytes. -/
-instance : BEq Ipv6OptionRepr where
-  beq
-    | .pad1, .pad1 => true
-    | .padN a, .padN b => a == b
-    | .routerAlert a, .routerAlert b => a == b
-    | .unknown t l d, .unknown t' l' d' => t == t' && l == l' && d.data == d'.data
-    | _, _ => false
 
 /-- The option's type byte. -/
 def type : Ipv6OptionRepr → UInt8

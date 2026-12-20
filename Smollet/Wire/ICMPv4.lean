@@ -51,18 +51,9 @@ inductive Icmpv4Repr where
   | echoReply (ident seqNo : UInt16) (data : ByteArray)
   | dstUnreachable (reason : UInt8) (header : Ipv4Repr) (data : ByteArray)
   | timeExceeded (reason : UInt8) (header : Ipv4Repr) (data : ByteArray)
-  deriving Inhabited
+  deriving BEq, Inhabited
 
 namespace Icmpv4Repr
-
-/-- `ByteArray` has no `DecidableEq`; compare the bytes. -/
-instance : BEq Icmpv4Repr where
-  beq
-    | .echoRequest i s d, .echoRequest i' s' d' => i == i' && s == s' && d.data == d'.data
-    | .echoReply i s d, .echoReply i' s' d' => i == i' && s == s' && d.data == d'.data
-    | .dstUnreachable r h d, .dstUnreachable r' h' d' => r == r' && h == h' && d.data == d'.data
-    | .timeExceeded r h d, .timeExceeded r' h' d' => r == r' && h == h' && d.data == d'.data
-    | _, _ => false
 
 /-- The type and code bytes. -/
 def typeCode : Icmpv4Repr → UInt8 × UInt8

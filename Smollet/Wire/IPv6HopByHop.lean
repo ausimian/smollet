@@ -30,12 +30,9 @@ def Ipv6HopByHopRepr.maxOptions : Nat := 4
 with a list where smoltcp has a vector of at most `maxOptions`. -/
 structure Ipv6HopByHopRepr where
   options : List Ipv6OptionRepr
-  deriving Inhabited
+  deriving BEq, Inhabited
 
 namespace Ipv6HopByHopRepr
-
-instance : BEq Ipv6HopByHopRepr where
-  beq a b := a.options == b.options
 
 /-- Read options until the bytes run out, keeping at most `n` more. Once
 `n` are kept, one more is parsed, and then parsing stops. -/
