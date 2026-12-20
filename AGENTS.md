@@ -286,6 +286,13 @@ the old one.
   the fields, and prove it equal to the specification (`addrSum_eq`).
   Building IPv6 addresses' bytes this way cost IPv6 9–14% of its
   throughput (#52).
+- `Std.Net`'s derived `DecidableEq` compares an address's vector through
+  `Array.isEqv` with boxed closures. `Smollet.Addr` swaps in field-wise
+  comparisons with `@[csimp]` lemmas (#63), which hold for code compiled
+  after it: a module that compares addresses must import `Smollet.Addr`,
+  directly or not. Where else a derived or library instance shows up in a
+  profile, prove a fast one equal to it and `@[csimp]` it rather than
+  changing what the specification says.
 - The shell's `IO` code (channels, `IO.Promise`, `partial` loops) passes
   the axioms check, so it lives in `Smollet` with the engine.
 
