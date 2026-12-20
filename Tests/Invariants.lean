@@ -13,7 +13,7 @@ socket in a state, sometimes one the engine could not reach (an MSS below
 `minRemoteMss`, or CLOSE-WAIT without the peer's FIN). They are not checked.
 A step from such a state is checked on the invariants that held before it:
 each must still hold after. The suite reports how many steps start from such
-states, and why.
+states, and why. Both feature sets' vectors are checked, and counted apart.
 -/
 
 namespace Smollet.Tests.Invariants
@@ -76,6 +76,22 @@ def checkSocket (cx : Vectors.Context) (name : String) (s : Vectors.Socket) (t :
         let msg := s!"{name} step {i} ({step.action.op}): breaks {why}"
         t := { t with failed := t.failed.push msg }
   return t
+
+/-- Check one feature set's vectors, reporting its counts. -/
+def checkSet (set : FeatureSet) : TestM Unit := do
+  let mut t : Tally := {}
+  for entry in (← loadIndex set).tests.filter (·.vector) do
+    let v ← loadVector set entry.test
+    for s in v.sockets do
+      t := checkSocket v.context s!"{entry.test}#{s.index}" s t
+  let label := s!"{set.name}: invariants"
+  for f in t.failed.toList.take 40 do check label false f
+  if t.failed.size > 40 then check label false s!"... and {t.failed.size - 40} more"
+  let fromFixtures := (t.fixtureSteps.map (·.2)).sum
+  let why := ", ".intercalate (t.fixtureSteps.map fun (k, n) => s!"{n} breaking {k}")
+  check s!"{label} preserved by {t.checked + fromFixtures} steps ({fromFixtures} from \
+    states a test made, checked on the invariants they keep: {why}), and {t.sends} \
+    segments sent are queued data" t.failed.isEmpty
 
 def here : Std.Net.IPv4Addr := ⟨#v[192, 168, 1, 1]⟩
 def peer : Std.Net.IPv4Addr := ⟨#v[192, 168, 1, 2]⟩
@@ -257,17 +273,6 @@ def suite : TestM Unit := do
   textAfterFin
   closeInSynReceived
   windowScaleAt2To30
-  let mut t : Tally := {}
-  for entry in (← loadIndex).filter (·.vector) do
-    let v ← loadVector entry.test
-    for s in v.sockets do
-      t := checkSocket v.context s!"{entry.test}#{s.index}" s t
-  for f in t.failed.toList.take 40 do check "invariants" false f
-  if t.failed.size > 40 then check "invariants" false s!"... and {t.failed.size - 40} more"
-  let fromFixtures := (t.fixtureSteps.map (·.2)).sum
-  let why := ", ".intercalate (t.fixtureSteps.map fun (k, n) => s!"{n} breaking {k}")
-  check s!"invariants preserved by {t.checked + fromFixtures} steps ({fromFixtures} from \
-    states a test made, checked on the invariants they keep: {why}), and {t.sends} \
-    segments sent are queued data" t.failed.isEmpty
+  for set in featureSets do checkSet set
 
 end Smollet.Tests.Invariants

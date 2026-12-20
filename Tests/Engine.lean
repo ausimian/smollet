@@ -18,6 +18,9 @@ The suite checks the engine three ways:
   is skipped here, because the vectors record only the received bytes that
   are queued, not those waiting in the assembler.
 - **Replays.** Every socket, replayed whole from its initial state.
+
+Each check runs over the vectors of both feature sets, IPv4 and IPv6, and
+reports each set's count apart.
 -/
 
 namespace Smollet.Tests.Engine
@@ -42,12 +45,9 @@ def Engine.context (e : Engine) : TCP.Context :=
 
 /-! ## Decoding -/
 
-def parseEndpoint (s : String) : Except String Endpoint :=
-  match s.splitOn ":" with
-  | [a, p] => do
-    let some port := p.toNat? | throw s!"bad port in {s}"
-    pure { addr := ← parseAddr a, port := port.toUInt16 }
-  | _ => throw s!"not an endpoint: {s}"
+def parseEndpoint (s : String) : Except String Endpoint := do
+  let (addr, port) ← splitEndpoint s
+  pure { addr, port }
 
 def parseCidr (s : String) : Except String Cidr :=
   match s.splitOn "/" with
@@ -495,13 +495,13 @@ def challengeAckExemption : TestM Unit := do
   let (s', reply) := s.process cx b a (seg .syn)
   check "out-of-window SYN is rate-limited" (reply.isNone && s'.challengeAckTimer == armed)
 
-def suite : TestM Unit := do
-  challengeAckExemption
+/-- Check one feature set's vectors. -/
+def checkSet (set : FeatureSet) : TestM Unit := do
   let mut states : Tally := {}
   let mut steps : Tally := {}
   let mut replays : Tally := {}
-  for entry in (← loadIndex).filter (·.vector) do
-    let v ← loadVector entry.test
+  for entry in (← loadIndex set).tests.filter (·.vector) do
+    let v ← loadVector set entry.test
     for s in v.sockets do
       let name := s!"{entry.test}#{s.index}"
       states := checkStates v.context name s states
@@ -516,8 +516,12 @@ def suite : TestM Unit := do
       match replay (subject v.context fields) v.context s with
       | .ok () => replays := { replays with passed := replays.passed + 1 }
       | .error m => replays := { replays with failed := replays.failed.push s!"{name}: {m.render}" }
-  report "recorded states round-trip" states
-  report "steps from recorded states" steps
-  report "whole replays" replays
+  report s!"{set.name}: recorded states round-trip" states
+  report s!"{set.name}: steps from recorded states" steps
+  report s!"{set.name}: whole replays" replays
+
+def suite : TestM Unit := do
+  challengeAckExemption
+  for set in featureSets do checkSet set
 
 end Smollet.Tests.Engine

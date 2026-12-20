@@ -4,9 +4,10 @@ import Smollet
 /-!
 # smoltcp test vectors
 
-Decodes the TCP test vectors in `Tests/vectors/tcp`, which `oracle/generate.py`
-records from smoltcp 0.14.0's own socket tests. `oracle/README.md` documents the
-format; this module is its reader.
+Decodes the TCP test vectors, which `oracle/generate.py` records from smoltcp
+0.14.0's own socket tests, once for each feature set (`featureSets`): over
+IPv4 in `Tests/vectors/tcp` and over IPv6 in `Tests/vectors/tcp-ipv6`.
+`oracle/README.md` documents the format; this module is its reader.
 
 Segments decode to `Smollet.Wire.TcpRepr`. Socket state stays JSON here, keyed
 by smoltcp's field names; `Tests/Engine.lean` decodes it into the engine's.
@@ -19,7 +20,7 @@ namespace Smollet.Tests.Vectors
 
 open Lean (Json)
 open Smollet.Wire
-open Std.Net (IPAddr)
+open Std.Net (IPAddr IPv4Addr IPv6Addr)
 
 /-! ## JSON helpers -/
 
@@ -67,22 +68,81 @@ def encodeHex (b : ByteArray) : String :=
   let digit (n : Nat) : Char := "0123456789abcdef".toList.getD n '0'
   String.ofList (b.toList.flatMap fun x => [digit (x.toNat / 16), digit (x.toNat % 16)])
 
-/-- An address as smoltcp's `Display` prints it. Only the IPv4 vectors are
-recorded so far, so only a dotted quad is parsed (#42). -/
-def parseAddr (s : String) : Except String IPAddr := do
-  match s.splitOn "." with
-  | [a, b, c, d] =>
-    let octet (p : String) : Except String UInt8 :=
-      match p.toNat? with
-      | some n => if n < 256 then pure (UInt8.ofNat n) else throw s!"bad octet in {s}"
-      | none => throw s!"bad octet in {s}"
-    pure (.v4 ⟨#v[← octet a, ← octet b, ← octet c, ← octet d]⟩)
-  | _ => throw s!"not an IPv4 address: {s}"
+/-! ## Addresses
 
-/-- The address as `parseAddr` reads it: a dotted quad for IPv4. -/
+The vectors hold addresses as smoltcp prints them, through Rust's `Display`
+for `core::net`'s addresses: IPv4 as a dotted quad, IPv6 as RFC 5952 says.
+An endpoint is `address:port`, with no brackets around an IPv6 address
+(`fe80::1:80`, and `:::0` for `::` port 0), and a CIDR `address/prefix`. -/
+
+def renderIPv4 (a : IPv4Addr) : String :=
+  ".".intercalate (a.octets.toList.map fun o => toString o.toNat)
+
+/-- The longest run of zero segments, the first of the longest on a tie, as
+`(start, length)`: Rust's `Ipv6Addr` `Display` finds it so. -/
+def longestZeros (segments : List UInt16) : Nat × Nat := Id.run do
+  let mut best := (0, 0)
+  let mut current := (0, 0)
+  for (x, i) in segments.zipIdx do
+    if x == 0 then
+      current := if current.2 == 0 then (i, 1) else (current.1, current.2 + 1)
+      if current.2 > best.2 then best := current
+    else current := (0, 0)
+  return best
+
+/-- An IPv6 address as Rust's `Display` prints it. An IPv4-mapped address is
+`::ffff:` and a dotted quad. Otherwise each segment is lowercase hex without
+leading zeros, and the longest run of two or more zero segments is `::`.
+
+Lean's `toString` (libuv's `inet_ntop`) agrees except on IPv4-compatible
+addresses, the deprecated `::a.b.c.d`, which it prints dotted and Rust does
+not: `::102:304` in Rust, `::1.2.3.4` in Lean. -/
+def renderIPv6 (a : IPv6Addr) : String :=
+  let segs := a.segments.toList
+  let hex (l : List UInt16) : String :=
+    ":".intercalate (l.map fun x => String.ofList (Nat.toDigits 16 x.toNat))
+  if segs.take 6 == [0, 0, 0, 0, 0, 0xffff] then
+    let quad := segs.drop 6 |>.flatMap fun (x : UInt16) => [(x >>> 8).toUInt8, x.toUInt8]
+    "::ffff:" ++ ".".intercalate (quad.map fun o => toString o.toNat)
+  else
+    let (start, len) := longestZeros segs
+    if len > 1 then hex (segs.take start) ++ "::" ++ hex (segs.drop (start + len))
+    else hex segs
+
+/-- The address as smoltcp prints it. -/
 def renderAddr : IPAddr → String
-  | .v4 a => ".".intercalate (a.octets.toList.map fun o => toString o.toNat)
-  | .v6 a => toString a
+  | .v4 a => renderIPv4 a
+  | .v6 a => renderIPv6 a
+
+/-- An address as smoltcp prints it, and only so: text that `renderAddr`
+would print differently, such as `FE80::1` or `fe80:0::1`, is refused. An
+IPv6 address has a colon; libuv parses it, and the check against
+`renderAddr` keeps to smoltcp's form. -/
+def parseAddr (s : String) : Except String IPAddr := do
+  let a ← if s.contains ':' then
+      match IPv6Addr.ofString s with
+      | some a => pure (IPAddr.v6 a)
+      | none => throw s!"not an IPv6 address: {s}"
+    else match s.splitOn "." with
+      | [a, b, c, d] =>
+        let octet (p : String) : Except String UInt8 :=
+          match p.toNat? with
+          | some n => if n < 256 then pure (UInt8.ofNat n) else throw s!"bad octet in {s}"
+          | none => throw s!"bad octet in {s}"
+        pure (.v4 ⟨#v[← octet a, ← octet b, ← octet c, ← octet d]⟩)
+      | _ => throw s!"not an IP address: {s}"
+  unless renderAddr a == s do throw s!"not as smoltcp prints it: {s}, not {renderAddr a}"
+  pure a
+
+/-- An endpoint's address and port, as smoltcp prints them: split at the last
+colon, since an IPv6 address has colons of its own and no brackets. -/
+def splitEndpoint (s : String) : Except String (IPAddr × UInt16) := do
+  match s.splitOn ":" |>.reverse with
+  | p :: rest@(_ :: _) =>
+    let some port := p.toNat? | throw s!"bad port in {s}"
+    unless port < 65536 do throw s!"bad port in {s}"
+    pure (← parseAddr (":".intercalate rest.reverse), port.toUInt16)
+  | _ => throw s!"not an endpoint: {s}"
 
 /-! ## Segments -/
 
@@ -261,33 +321,62 @@ structure IndexEntry where
   note : Option String
   panics : Bool
 
-def decodeIndex (j : Json) : Except String (Array IndexEntry) := do
+/-- A feature set's index: the smoltcp features it was recorded with, and
+every test. -/
+structure Index where
+  features : Array String
+  tests : Array IndexEntry
+
+def decodeIndex (j : Json) : Except String Index := do
   unless (← strF j "format") == "smollet.tcp_vector_index" && (← natF j "version") == 1 do
     throw "unsupported index format"
-  (← arrF j "tests").mapM fun e => do
+  let features ← (← arrF j "features").mapM Json.getStr?
+  let tests ← (← arrF j "tests").mapM fun e => do
     let note ← if (e.getObjVal? "note").isOk then some <$> strF e "note" else pure none
     let panics ← if (e.getObjVal? "panics").isOk then boolF e "panics" else pure false
     pure { test := ← strF e "test", vector := ← boolF e "vector", note, panics }
+  pure { features, tests }
 
 /-! ## Loading -/
 
-/-- Where the vectors live, relative to the package root, which is where
+/-- A feature set `oracle/generate.py` records smoltcp's tests under, and
+where its vectors live, relative to the package root, which is where
 `lake test` runs the tests. -/
-def directory : System.FilePath := "Tests" / "vectors" / "tcp"
+structure FeatureSet where
+  /-- The set's name, as `generate.py` takes it and messages give it. -/
+  name : String
+  directory : System.FilePath
+  /-- The protocol feature the set enables, which its index lists. -/
+  proto : String
+  /-- The tests' addresses for the remote and the local end. -/
+  remote : IPAddr
+  localAddr : IPAddr
+
+def ipv4 : FeatureSet :=
+  { name := "ipv4", directory := "Tests" / "vectors" / "tcp", proto := "proto-ipv4",
+    remote := .v4 ⟨#v[192, 168, 1, 2]⟩, localAddr := .v4 ⟨#v[192, 168, 1, 1]⟩ }
+
+def ipv6 : FeatureSet :=
+  { name := "ipv6", directory := "Tests" / "vectors" / "tcp-ipv6", proto := "proto-ipv6",
+    remote := .v6 (IPv6Addr.ofParts 0xfe80 0 0 0 0 0 0 2),
+    localAddr := .v6 (IPv6Addr.ofParts 0xfe80 0 0 0 0 0 0 1) }
+
+/-- Every set the oracle records, each replayed alike. -/
+def featureSets : List FeatureSet := [ipv4, ipv6]
 
 def readJson (path : System.FilePath) : IO Json := do
   match Json.parse (← IO.FS.readFile path) with
   | .ok j => pure j
   | .error e => throw (IO.userError s!"{path}: {e}")
 
-def loadIndex : IO (Array IndexEntry) := do
-  let path := directory / "index.json"
+def loadIndex (set : FeatureSet) : IO Index := do
+  let path := set.directory / "index.json"
   match decodeIndex (← readJson path) with
   | .ok i => pure i
   | .error e => throw (IO.userError s!"{path}: {e}")
 
-def loadVector (test : String) : IO Vector := do
-  let path := directory / s!"{test}.json"
+def loadVector (set : FeatureSet) (test : String) : IO Vector := do
+  let path := set.directory / s!"{test}.json"
   match decodeVector (← readJson path) with
   | .ok v => pure v
   | .error e => throw (IO.userError s!"{path}: {e}")
