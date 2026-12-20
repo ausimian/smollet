@@ -201,11 +201,16 @@ def mixed : TestM Unit := do
       | .error e => some e
       | .ok _ => none)
     [some .unaddressable, some .unaddressable]
-  -- The interface sends IPv4 only, until it has an IPv6 layer.
+  -- The interface sends a segment in a packet of its addresses' family, and
+  -- drops one between two families, which smoltcp's `IpRepr::new` panics on.
   let packet (src dst : IPAddr) : TCP.Packet := { src, dst, hopLimit := 64, segment := syn }
-  checkEq "interface sends IPv4 only"
-    ([(here, peer), (ll1, ll2), (here, ll2)].map fun (s, d) => (IpPacket.ofTcp (packet s d)).isSome)
-    [true, false, false]
+  checkEq "interface sends either family, not both"
+    ([(here, peer), (ll1, ll2), (here, ll2), (ll1, peer)].map fun (s, d) =>
+      match IpPacket.ofTcp (packet s d) with
+      | some (.ipv4 _ _) => "ipv4"
+      | some (.ipv6 _ _) => "ipv6"
+      | none => "none")
+    ["ipv4", "ipv6", "none", "none"]
 
 /-! ## Addresses as smoltcp prints them -/
 

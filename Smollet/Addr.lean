@@ -13,9 +13,10 @@ pseudo-header and in the four-tuple `isnFor` hashes (`ipBytes`).
 
 The address classes serve `connect` and the interface. On an IPv4 address
 each computes exactly what smollet computed before it took `IPAddr`; the
-IPv6 cases are smoltcp's, for the IPv6 layer to come (#42). The IPv6
-scopes serve `sourceAddressIPv6`, smoltcp's choice of a source address for
-an IPv6 destination, which `Context.sourceAddress` makes for `connect`.
+IPv6 cases are smoltcp's, and serve the interface's IPv6 layer too. The
+IPv6 scopes serve `sourceAddressIPv6`, smoltcp's choice of a source address
+for an IPv6 destination, which `Context.sourceAddress` makes for `connect`
+and the interface for an ICMPv6 reply.
 -/
 
 namespace Smollet
@@ -88,7 +89,8 @@ def isUnicast (a : IPAddr) : Bool :=
 
 /-! ## IPv6 scopes
 
-What smoltcp's `get_source_address_ipv6` asks of an IPv6 address. -/
+What smoltcp's `get_source_address_ipv6` and its IPv6 layer ask of an
+IPv6 address. -/
 
 /-- `::1`, IPv6's loopback address. -/
 def ipv6Loopback : IPv6Addr := IPv6Addr.ofParts 0 0 0 0 0 0 0 1

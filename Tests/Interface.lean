@@ -52,7 +52,7 @@ def tcpFrame (src dst : IPv4Addr) (r : TcpRepr) : ByteArray :=
   frame src dst .tcp (r.emit src dst)
 
 def replyTcp : Option IpPacket → Option TcpRepr
-  | some { payload := .tcp r, .. } => some r
+  | some (.ipv4 _ (.tcp r)) | some (.ipv6 _ (.tcp r)) => some r
   | _ => none
 
 def isNone {α : Type} : Option α → Bool
@@ -149,7 +149,7 @@ def ip : TestM Unit := do
   -- UDP draws a protocol unreachable quoting at most 528 bytes.
   let big := ByteArray.mk (Array.replicate 600 7)
   match (setup.ingress t0 (frame peer me .udp big)).2 with
-  | some { payload := .icmpv4 (.dstUnreachable code h d), header } =>
+  | some (.ipv4 header (.icmpv4 (.dstUnreachable code h d))) =>
     checkEq "udp: code" code DstUnreachable.protoUnreachable
     checkEq "udp: quote" d.size 528
     checkEq "udp: quoted length" h.payloadLen 600
@@ -312,10 +312,10 @@ def connecting : TestM Unit := do
     (match ({ setup with addresses := [] } : Interface).connect t0 (Socket.new 64 64) remote with
       | .error e => some e
       | .ok _ => none) (some .unaddressable)
-  -- An IPv6 remote, which the interface cannot carry until its IPv6 layer
-  -- (#42). With no IPv6 address the source chosen is ::1, as smoltcp
-  -- chooses, and the SYN is not sent. The socket API refuses the family
-  -- before it reaches the interface (EAFNOSUPPORT).
+  -- An IPv6 remote from an interface with no IPv6 address: the source chosen
+  -- is ::1, as smoltcp chooses, which is not the interface's, so `prepare`
+  -- forgets the connection without sending its SYN. The socket API refuses
+  -- the family before it reaches the interface (EAFNOSUPPORT).
   let v6peer : Endpoint := { addr := .v6 (Std.Net.IPv6Addr.ofParts 0xfe80 0 0 0 0 0 0 2), port := 80 }
   let .ok (six, h6) := setup.connect t0 (Socket.new 64 64) v6peer | check "IPv6 remote: connect" false
   checkEq "IPv6 remote: source address"
