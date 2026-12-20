@@ -6,8 +6,9 @@ import Tests.Harness
 
 The shell around the interface, driven through `Stack.step` and
 `Stack.waitUntil` with the interface's own calls, ahead of the socket API:
-a stack talking to itself over loopback, two stacks over a lossy pair, a
-lost SYN that only the timer task can recover, and stopping. Every wait is
+a stack talking to itself over loopback, two stacks over a lossy pair, over
+IPv4 and over IPv6, a lost SYN that only the timer task can recover, and
+stopping. Every wait is
 bounded, so a missed wake-up fails the test instead of hanging it.
 -/
 
@@ -15,9 +16,12 @@ namespace Smollet.Tests.Stack
 
 open Smollet Smollet.TCP
 open Std.Async (Async)
-open Std.Net (IPv4Addr)
+open Std.Net (IPAddr IPv4Addr IPv6Addr)
 
 def addr (a b c d : UInt8) : IPv4Addr := ⟨#v[a, b, c, d]⟩
+
+/-- `fd00::n`, a unique local address. -/
+def ula (n : UInt16) : IPv6Addr := IPv6Addr.ofParts 0xfd00 0 0 0 0 0 0 n
 
 /-- Run `x`, giving up after `ms` milliseconds. -/
 def within {α : Type} (ms : UInt32) (x : Async α) : IO (Except String α) := do
@@ -122,7 +126,7 @@ def expectOk {α : Type} (name : String) (r : Except String α) : TestM (Option 
 
 /-- Connect `client` to `server`'s port 80 and send `data` across, closing
 afterwards: what arrives must be `data`, intact. -/
-def transfer (name : String) (client server : Stack) (serverAddr : IPv4Addr) (data : ByteArray)
+def transfer (name : String) (client server : Stack) (serverAddr : IPAddr) (data : ByteArray)
     (ms : UInt32) : TestM Unit := do
   let .ok l ← listen server 80 | check s!"{name}: listen" false
   let .ok c ← connect client { addr := serverAddr, port := 80 } | check s!"{name}: connect" false
@@ -144,14 +148,24 @@ def loopback : TestM Unit := do
   s.stop
   port.shutdown
 
-def pair (name : String) (aToB bToA : Link.Impairment) (n : Nat) (ms : UInt32) : TestM Unit := do
+/-- Two stacks over a pair, with addresses `a` and `b` of one family. -/
+def pairOf (name : String) (a b : Cidr) (aToB bToA : Link.Impairment) (n : Nat) (ms : UInt32) :
+    TestM Unit := do
   let (pa, pb) ← Link.pair 1500 aToB bToA
-  let a ← Stack.onPort pa { addresses := [{ address := addr 10 0 0 1, prefixLen := 24 }] }
-  let b ← Stack.onPort pb { addresses := [{ address := addr 10 0 0 2, prefixLen := 24 }] }
-  transfer name a b (addr 10 0 0 2) (pattern n) ms
-  a.stop
-  b.stop
+  let sa ← Stack.onPort pa { addresses := [a] }
+  let sb ← Stack.onPort pb { addresses := [b] }
+  transfer name sa sb b.address (pattern n) ms
+  sa.stop
+  sb.stop
   pa.shutdown
+
+def pair (name : String) (aToB bToA : Link.Impairment) (n : Nat) (ms : UInt32) : TestM Unit :=
+  pairOf name { address := addr 10 0 0 1, prefixLen := 24 } { address := addr 10 0 0 2, prefixLen := 24 }
+    aToB bToA n ms
+
+def pairIpv6 (name : String) (aToB bToA : Link.Impairment) (n : Nat) (ms : UInt32) : TestM Unit :=
+  pairOf name { address := .v6 (ula 1), prefixLen := 64 } { address := .v6 (ula 2), prefixLen := 64 }
+    aToB bToA n ms
 
 /-- The first SYN is lost, so the connection needs the timer task to
 retransmit it. -/
@@ -217,27 +231,29 @@ def capacityLimits : TestM Unit := do
       s.stop
       check s!"limits: a {name} buffer over 1 GiB is refused" false
 
-/-- The stack and the socket API do not carry IPv6 yet, so a stack refuses
-an IPv6 address (#42). -/
-def ipv6Refused : TestM Unit := do
+/-- A stack takes addresses of both families (ADR 0012). -/
+def ipv6Accepted : TestM Unit := do
   let cfg : Stack.Config :=
     { addresses := [{ address := addr 10 0 0 1, prefixLen := 24 },
-                    { address := .v6 (Std.Net.IPv6Addr.ofParts 0xfe80 0 0 0 0 0 0 1), prefixLen := 64 }] }
+                    { address := .v6 (IPv6Addr.ofParts 0xfe80 0 0 0 0 0 0 1), prefixLen := 64 }] }
   match ← (Stack.new Link.discard cfg).toBaseIO with
-  | .error _ => check "an IPv6 address is refused" true
+  | .error e => check "an IPv6 address is accepted" false (toString e)
   | .ok s =>
     s.stop
-    check "an IPv6 address is refused" false
+    check "an IPv6 address is accepted" true
 
 def suite : TestM Unit := do
   loopback
   pair "pair" {} {} 200_000 5_000
   pair "lossy pair" { loss := 20_000, duplicate := 10_000, reorder := 20_000, seed := 1 }
     { loss := 20_000, duplicate := 10_000, reorder := 20_000, seed := 2 } 200_000 60_000
+  pairIpv6 "pair over ipv6" {} {} 200_000 5_000
+  pairIpv6 "lossy pair over ipv6" { loss := 20_000, duplicate := 10_000, reorder := 20_000, seed := 5 }
+    { loss := 20_000, duplicate := 10_000, reorder := 20_000, seed := 6 } 200_000 60_000
   lostSyn
   waiting
   stopping
   capacityLimits
-  ipv6Refused
+  ipv6Accepted
 
 end Smollet.Tests.Stack
