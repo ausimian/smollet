@@ -39,6 +39,13 @@ def le : PollAt → PollAt → Bool
 /-- The earlier of two. -/
 def min (a b : PollAt) : PollAt := if a.le b then a else b
 
+/-- Whether `p` comes after `now`, so that nothing is due at `now`. -/
+def after (p : PollAt) (now : Instant) : Bool :=
+  match p with
+  | .now => false
+  | .time t => decide (now < t)
+  | .ingress => true
+
 end PollAt
 
 /-- smoltcp's `Timer`. -/
