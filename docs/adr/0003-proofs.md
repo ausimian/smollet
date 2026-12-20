@@ -2,7 +2,8 @@
 
 ## Status
 
-Accepted.
+Accepted. ADR 0013 amends the refinement: its relaxations are the
+departures from RFC 9293 that smollet keeps, not all of smoltcp's.
 
 ## Context
 

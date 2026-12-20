@@ -21,8 +21,9 @@ proved for every engine step (milestone M3). TCP runs over IPv6 as well as
 IPv4 (ADR 0012): the TCP core takes addresses of either family and matches
 smoltcp over IPv6, the interface carries IPv6 with ICMPv6 and hop-by-hop
 headers, and the stack and the socket API take both families, dual-stack
-as Lean's own sockets are. Refinement against RFC 9293 (milestone M4)
-follows.
+as Lean's own sockets are. Where smoltcp departs from the RFCs, smollet
+now follows the RFCs (ADR 0013): the known cases are fixed first, then
+comes refinement against RFC 9293 (milestone M4).
 
 ## What is proved so far
 
@@ -95,6 +96,7 @@ The design decisions are recorded in [`docs/adr`](docs/adr):
 10. [The receive window's right edge is recorded, not worked out](docs/adr/0010-the-receive-window-edge.md)
 11. [Text after the peer's FIN is ignored](docs/adr/0011-text-after-the-peers-fin.md)
 12. [TCP over IPv6, before refinement](docs/adr/0012-tcp-over-ipv6.md)
+13. [The RFCs before smoltcp](docs/adr/0013-the-rfcs-before-smoltcp.md)
 
 ## Licence
 
