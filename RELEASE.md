@@ -2,6 +2,12 @@
 
 - IPv4 packet parsing and emission, mirroring smoltcp 0.14.0, with a proof
   that parsing an emitted packet recovers it.
+- IPv6 packet parsing and emission (`Smollet.Wire.Ipv6Repr`), mirroring
+  smoltcp 0.14.0, with proofs that parsing an emitted packet recovers it
+  and that the payload a parse returns is at most 65,535 bytes. As in
+  smoltcp, the traffic class and flow label are not kept and are emitted
+  as 0, bytes past the payload length are ignored, and the next header is
+  kept whatever its number. The interface does not carry IPv6 packets yet.
 - ICMPv4 message parsing and emission (echo, destination unreachable and
   time exceeded), mirroring smoltcp 0.14.0, with a proof that parsing an
   emitted message recovers it.
