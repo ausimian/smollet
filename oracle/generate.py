@@ -4,10 +4,13 @@
 Downloads smoltcp 0.14.0 from crates.io, checks it against a pinned SHA-256,
 overlays the recorder (recorder/vectors.rs and recorder/smoltcp.patch), runs
 the crate's TCP socket tests with SMOLTCP_VECTOR_DIR set, and writes one JSON
-vector per test plus index.json to Tests/vectors/tcp. See oracle/README.md.
+vector per test plus index.json for each feature set: the IPv4 set to
+Tests/vectors/tcp, the IPv6 set to Tests/vectors/tcp-ipv6. See
+oracle/README.md.
 
-    python3 oracle/generate.py           # rewrite Tests/vectors/tcp
-    python3 oracle/generate.py --check   # fail if the committed vectors are stale
+    python3 oracle/generate.py                # rewrite the vectors of both sets
+    python3 oracle/generate.py ipv6           # rewrite one set's
+    python3 oracle/generate.py --check        # fail if either set's vectors are stale
     python3 oracle/generate.py --edit           # unpack a copy to change the recorder in
     python3 oracle/generate.py --update-patch   # save that copy's edits as the recorder
 
@@ -34,8 +37,14 @@ SHA256 = "b6f8b28ad56c6e35524a37dd492af5d1a47e31e1a4d175cd12f89c075f01980f"
 URL = f"https://static.crates.io/crates/{CRATE}/{CRATE}-{VERSION}.crate"
 
 # smoltcp's own medium and protocol for the tests, plus Reno (ADR 0002). With
-# Reno enabled and CUBIC not, every socket starts with Reno.
-FEATURES = ["std", "medium-ip", "proto-ipv4", "socket-tcp", "socket-tcp-reno"]
+# Reno enabled and CUBIC not, every socket starts with Reno. The IPv6 set
+# swaps proto-ipv4 for proto-ipv6 (ADR 0012), and the tests then use fe80::1
+# and fe80::2 with a base MSS of 1440 in place of 192.168.1.1 and 192.168.1.2
+# with 1460.
+FEATURES = {
+    "ipv4": ["std", "medium-ip", "proto-ipv4", "socket-tcp", "socket-tcp-reno"],
+    "ipv6": ["std", "medium-ip", "proto-ipv6", "socket-tcp", "socket-tcp-reno"],
+}
 TEST_FILTER = "socket::tcp::test::"
 
 INDEX_FORMAT = "smollet.tcp_vector_index"
@@ -55,7 +64,10 @@ NOTES = {
 ORACLE = Path(__file__).resolve().parent
 ROOT = ORACLE.parent
 WORK = ORACLE / "work"
-OUT = ROOT / "Tests" / "vectors" / "tcp"
+OUT = {
+    "ipv4": ROOT / "Tests" / "vectors" / "tcp",
+    "ipv6": ROOT / "Tests" / "vectors" / "tcp-ipv6",
+}
 
 
 def fetch_crate() -> Path:
@@ -173,10 +185,10 @@ def update_patch(crate: Path) -> None:
     print("updated oracle/recorder")
 
 
-def cargo(source: Path, *args: str, env=None) -> str:
+def cargo(source: Path, features: list, *args: str, env=None) -> str:
     command = [
         "cargo", "test", "--lib", "--no-default-features",
-        "--features", ",".join(FEATURES), TEST_FILTER, *args,
+        "--features", ",".join(features), TEST_FILTER, *args,
     ]
     environment = dict(os.environ, CARGO_TARGET_DIR=str(WORK / "target"))
     environment.update(env or {})
@@ -187,14 +199,14 @@ def cargo(source: Path, *args: str, env=None) -> str:
     return result.stdout
 
 
-def record(source: Path, pristine_tests: list, out: Path) -> None:
-    listed = cargo(source, "--", "--list")
+def record(source: Path, pristine_tests: list, features: list, out: Path) -> None:
+    listed = cargo(source, features, "--", "--list")
     compiled = {
         line.split("::")[-1].removesuffix(": test")
         for line in listed.splitlines()
         if line.endswith(": test")
     }
-    cargo(source, "--", "--test-threads=1", env={"SMOLTCP_VECTOR_DIR": str(out)})
+    cargo(source, features, "--", "--test-threads=1", env={"SMOLTCP_VECTOR_DIR": str(out)})
 
     unknown = set(NOTES) - {t["test"] for t in pristine_tests}
     if unknown:
@@ -206,7 +218,7 @@ def record(source: Path, pristine_tests: list, out: Path) -> None:
         has_vector = (out / f"{name}.json").exists()
         entry = {"test": name, "vector": has_vector}
         if name not in compiled:
-            missing = [f for f in t["features"] if f not in FEATURES]
+            missing = [f for f in t["features"] if f not in features]
             entry["note"] = f"compiled out: needs {', '.join(missing) or 'another feature set'}"
         elif not has_vector:
             entry["note"] = "builds no socket through the test harness"
@@ -225,7 +237,7 @@ def record(source: Path, pristine_tests: list, out: Path) -> None:
         "version": INDEX_VERSION,
         "crate": f"{CRATE} {VERSION}",
         "sha256": SHA256,
-        "features": FEATURES,
+        "features": features,
         "tests": entries,
     }
     lines = ",\n".join(json.dumps(e, separators=(",", ":")) for e in entries)
@@ -235,6 +247,10 @@ def record(source: Path, pristine_tests: list, out: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument(
+        "sets", nargs="*", metavar="SET",
+        help=f"the feature sets to record or check: {', '.join(FEATURES)} (default: all)",
+    )
     parser.add_argument("--check", action="store_true", help="fail if the vectors are stale")
     parser.add_argument(
         "--edit", action="store_true", help="unpack a copy of the crate to edit the recorder in"
@@ -243,6 +259,9 @@ def main() -> None:
         "--update-patch", action="store_true", help="save the edited copy's changes as the recorder"
     )
     args = parser.parse_args()
+    unknown = [name for name in args.sets if name not in FEATURES]
+    if unknown:
+        parser.error(f"unknown feature set {', '.join(unknown)}: choose from {', '.join(FEATURES)}")
 
     crate = fetch_crate()
     if args.edit:
@@ -251,23 +270,35 @@ def main() -> None:
     if args.update_patch:
         update_patch(crate)
         return
+    sets = list(dict.fromkeys(args.sets)) or list(FEATURES)
     source, pristine_tests = unpack(crate, BUILD)
-    with tempfile.TemporaryDirectory(dir=WORK) as scratch:
-        out = Path(scratch)
-        record(source, pristine_tests, out)
-        if args.check:
-            fresh = {p.name: p.read_bytes() for p in out.iterdir()}
-            committed = {p.name: p.read_bytes() for p in OUT.iterdir()} if OUT.exists() else {}
-            stale = sorted(n for n in fresh.keys() | committed.keys() if fresh.get(n) != committed.get(n))
-            if stale:
-                sys.exit(f"stale vectors ({len(stale)}): {', '.join(stale[:10])}")
-            print(f"{len(fresh)} files up to date")
-        else:
-            if OUT.exists():
-                shutil.rmtree(OUT)
-            OUT.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(out, OUT)
-            print(f"wrote {len(list(OUT.iterdir()))} files to {OUT.relative_to(ROOT)}")
+    stale_sets = []
+    for name in sets:
+        target = OUT[name]
+        with tempfile.TemporaryDirectory(dir=WORK) as scratch:
+            out = Path(scratch)
+            record(source, pristine_tests, FEATURES[name], out)
+            if args.check:
+                fresh = {p.name: p.read_bytes() for p in out.iterdir()}
+                committed = (
+                    {p.name: p.read_bytes() for p in target.iterdir()} if target.exists() else {}
+                )
+                stale = sorted(
+                    n for n in fresh.keys() | committed.keys() if fresh.get(n) != committed.get(n)
+                )
+                if stale:
+                    print(f"{name}: stale vectors ({len(stale)}): {', '.join(stale[:10])}")
+                    stale_sets.append(name)
+                else:
+                    print(f"{name}: {len(fresh)} files up to date")
+            else:
+                if target.exists():
+                    shutil.rmtree(target)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(out, target)
+                print(f"{name}: wrote {len(list(target.iterdir()))} files to {target.relative_to(ROOT)}")
+    if stale_sets:
+        sys.exit(f"stale vectors in {', '.join(stale_sets)}")
 
 
 if __name__ == "__main__":
