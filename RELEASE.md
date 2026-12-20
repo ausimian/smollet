@@ -37,7 +37,8 @@
   fast retransmit, zero-window probes, keep-alives, delayed and challenge
   ACKs, SACK, window scaling and timestamps. It matches smoltcp segment for
   segment and field for field on the 191 of smoltcp's 195 socket tests that
-  are recorded as vectors, recorded once over IPv4 and once over IPv6. A
+  are recorded as vectors, recorded once over IPv4 and once over IPv6,
+  except where it departs from smoltcp to follow the RFCs (see Fixed). A
   connection with no local address chooses one as smoltcp does: for IPv6
   by RFC 6724's rules as far as smoltcp takes them, falling back to `::1`
   when there is no IPv6 address.
@@ -139,3 +140,16 @@
   the peer's stream. After a FIN at the edge of the receive window it also
   accepts a segment about 2³¹ further on, recording bytes that were never
   written, and can then panic.
+- Closing a connection in SYN-RECEIVED now sends a FIN. The socket stays in
+  SYN-RECEIVED, sending and resending its SYN|ACK, until the peer
+  acknowledges it, then sends its FIN after the SYN and moves to
+  FIN-WAIT-1, or to LAST-ACK if the peer's FIN came first. smoltcp 0.14.0
+  moves to FIN-WAIT-1 at once and loses track of the SYN: a SYN|ACK not yet
+  sent, or lost, is replaced by a FIN at the initial sequence number, and
+  the peer's ACK of the SYN is taken for the ACK of the FIN, so no FIN is
+  ever sent. RFC 9293 sends the FIN at once; smollet sends it one round
+  trip later (ADR 0014). An RST after the close closes the socket rather than
+  returning it to LISTEN. Through the socket API, this is a client shut
+  down during a simultaneous open: sending then fails at once, as after
+  any shutdown, and an RST before the handshake completes fails it with
+  ECONNREFUSED, as in any other handshake, rather than ECONNRESET.

@@ -519,6 +519,59 @@ def portConflicts : TestM Unit := withDual fun _ b => do
       s2.close
       p := p + 1
 
+/-- A simultaneous open shut down in SYN-RECEIVED (#35), with the peer
+played by hand on the far end of the link. Sending fails at once, and our
+FIN follows our SYN once the peer acknowledges it. smoltcp would take that
+ACK for the ACK of a FIN never sent, and never send one. -/
+def shutdownMidHandshake : TestM Unit := do
+  let (pa, pb) ← Link.pair
+  let a ← Stack.onPort pa { addresses := [cidr (addr 10 0 0 1)] }
+  let me := addr 10 0 0 1
+  let peer := addr 10 0 0 2
+  let seen ← IO.mkRef (#[] : Array Wire.TcpRepr)
+  pb.attach fun bytes => do
+    if let .ok (h, payload) := Wire.Ipv4Repr.parse bytes then
+      if let .ok r := Wire.TcpRepr.parse (.v4 h.src) (.v4 h.dst) payload then
+        seen.modify (·.push r)
+  let inject (control : Wire.Control) (seq : UInt32) (ack : Option UInt32) : IO Unit := do
+    let segment : Wire.TcpRepr :=
+      { srcPort := 80, dstPort := 40000, control, seqNumber := ⟨seq⟩, ackNumber := ack.map (⟨·⟩),
+        windowLen := 1024, windowScale := none, maxSegSize := none, sackPermitted := false,
+        sackRanges := [], timestamp := none, payload := .empty }
+    if let some p := IpPacket.ofTcp { src := .v4 peer, dst := .v4 me, hopLimit := 64, segment } then
+      pb.link.send p.emit
+  let c ← Client.mk a
+  c.bind (sa me 40000)
+  let connecting ← IO.asTask (await (c.connect (sa peer 80)))
+  IO.sleep 50
+  -- The peer's SYN crosses ours: SYN-RECEIVED, and our SYN|ACK.
+  inject .syn 5000 none
+  IO.sleep 50
+  let sent ← seen.get
+  match sent.find? (·.control == .syn) with
+  | none => check "shutdown mid-handshake: our SYN" false
+  | some syn =>
+    checkEq "shutdown mid-handshake: our SYN|ACK"
+      ((sent.filter (·.control == .syn)).map (·.ackNumber.map (·.val)))
+      #[none, some 5001]
+    let some () ← expectOk "shutdown mid-handshake: shutdown" (← await c.shutdown) | pure ()
+    expectErr "shutdown mid-handshake: send" (← await (c.send (pattern 1)) 1_000)
+      "resourceVanished" epipe
+    checkEq "shutdown mid-handshake: no FIN before our SYN is acknowledged"
+      ((← seen.get).any (·.control == .fin)) false
+    -- The peer acknowledges our SYN: the FIN goes, after it.
+    inject .none 5001 (some (syn.seqNumber.val + 1))
+    let some () ← expectOk "shutdown mid-handshake: connect" (← IO.ofExcept connecting.get)
+      | pure ()
+    IO.sleep 50
+    checkEq "shutdown mid-handshake: our FIN follows our SYN"
+      (((← seen.get).filter (·.control == .fin)).map fun r =>
+        (r.seqNumber.val, r.ackNumber.map (·.val)))
+      #[(syn.seqNumber.val + 1, some 5001)]
+  c.close
+  a.stop
+  pa.shutdown
+
 /-- Cases ADR 0012's table leaves out, settled by what Lean's own sockets
 did on macOS and Linux, or by ADR 0012 where they differ. -/
 def settled : TestM Unit := withDual fun a b => do
@@ -626,5 +679,6 @@ def suite : TestM Unit := do
   crossFamily
   portConflicts
   settled
+  shutdownMidHandshake
 
 end Smollet.Tests.Socket

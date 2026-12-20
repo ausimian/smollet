@@ -1,5 +1,6 @@
 import Tests.Harness
 import Tests.Replay
+import Tests.Departures
 
 /-!
 # smollet's engine against the vectors
@@ -18,6 +19,10 @@ The suite checks the engine three ways:
   is skipped here, because the vectors record only the received bytes that
   are queued, not those waiting in the assembler.
 - **Replays.** Every socket, replayed whole from its initial state.
+
+A step listed in `Tests/Departures.lean` is checked against its entry
+rather than its recording, in all three. Each entry must still be needed:
+the step as recorded, from the state before it, must fail.
 
 Each check runs over the vectors of both feature sets, IPv4 and IPv6, and
 reports each set's count apart.
@@ -150,6 +155,8 @@ def decodeEngine (cx : Vectors.Context) (now : Instant) (tsval : UInt32) (j : Ve
     assembler := ← withField j "assembler" (decodeAssembler cx.assemblerCapacity)
     rxBuffer := ← withField j "rx_buffer" decodeRing
     rxFinReceived := ← boolF j "rx_fin_received"
+    -- smoltcp has no such field: its `close` leaves SYN-RECEIVED at once.
+    closeQueued := false
     txBuffer := ← withField j "tx_buffer" decodeRing
     timeout := ← optField j "timeout" duration
     keepAlive := ← optField j "keep_alive" duration
@@ -495,15 +502,42 @@ def challengeAckExemption : TestM Unit := do
   let (s', reply) := s.process cx b a (seg .syn)
   check "out-of-window SYN is rate-limited" (reply.isNone && s'.challengeAckTimer == armed)
 
+/-- Check that a departure names a step of `recorded`, and that the step
+as recorded fails from the state before it in `taken`, the socket as smollet
+takes it: otherwise smollet now does as smoltcp there, and the entry should
+go. -/
+def checkDeparture (cx : Vectors.Context) (recorded taken : Vectors.Socket)
+    (d : Departures.Departure) (t : Tally) : Tally :=
+  let name := s!"{d.test}#{d.socket} step {d.step} (#{d.issue})"
+  match recorded.steps[d.step]? with
+  | none => { t with failed := t.failed.push s!"{name}: no such step" }
+  | some step =>
+    let one : Vectors.Socket :=
+      { index := recorded.index, initial := (statesOf taken).getD d.step Json.null,
+        steps := #[step] }
+    let subj := { subject cx (fieldNames recorded.initial) with
+      init := fun _ st => decodeEngine cx ⟨timeBefore recorded.steps d.step⟩ 0 st }
+    match replay subj cx one with
+    | .ok () => { t with failed := t.failed.push s!"{name}: the engine now does as recorded" }
+    | .error _ => { t with passed := t.passed + 1 }
+
 /-- Check one feature set's vectors. -/
 def checkSet (set : FeatureSet) : TestM Unit := do
   let mut states : Tally := {}
   let mut steps : Tally := {}
   let mut replays : Tally := {}
-  for entry in (← loadIndex set).tests.filter (·.vector) do
-    let v ← loadVector set entry.test
-    for s in v.sockets do
-      let name := s!"{entry.test}#{s.index}"
+  let mut departures : Tally := {}
+  let tests := (← loadIndex set).tests.filter (·.vector) |>.map (·.test)
+  for d in Departures.departures.filter (·.set == set.name) do
+    unless tests.contains d.test do
+      departures := { departures with failed := departures.failed.push s!"{d.test}: no such vector" }
+  for test in tests do
+    let v ← loadVector set test
+    for recorded in v.sockets do
+      let s := Departures.apply set.name test recorded
+      for d in Departures.of set.name test recorded.index do
+        departures := checkDeparture v.context recorded s d departures
+      let name := s!"{test}#{s.index}"
       states := checkStates v.context name s states
       steps := checkSteps v.context name s steps
       -- Every recorded field is compared, and the engine encodes no other.
@@ -519,6 +553,7 @@ def checkSet (set : FeatureSet) : TestM Unit := do
   report s!"{set.name}: recorded states round-trip" states
   report s!"{set.name}: steps from recorded states" steps
   report s!"{set.name}: whole replays" replays
+  report s!"{set.name}: departures still needed" departures
 
 def suite : TestM Unit := do
   challengeAckExemption

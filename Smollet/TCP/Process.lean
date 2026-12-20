@@ -110,11 +110,10 @@ def accepts (s : Socket) (src dst : IPAddr) (repr : TcpRepr) : Bool :=
 
 /-- Whether a SYN and a FIN of ours are in flight in this state.
 
-smoltcp bug: `close` in SYN-RECEIVED moves to FIN-WAIT-1 with our SYN still
-unacknowledged and no FIN sent, but this answers a FIN in flight and no SYN.
-The peer's ACK of our SYN is then taken for the ACK of the FIN, and the
-socket moves to FIN-WAIT-2 without ever sending one (#35). Kept, and pinned
-by `closeInSynReceived` in `Tests/Invariants.lean`. -/
+This holds because no state after SYN-RECEIVED is entered before our SYN is
+acknowledged. smoltcp's `close` breaks that, moving from SYN-RECEIVED to
+FIN-WAIT-1 at once, and this then answers a FIN in flight and no SYN (#35);
+smollet's queues the close until the SYN is acknowledged (`Socket.close`). -/
 def sentFlags : State → Bool × Bool
   | .synSent | .synReceived => (true, false)
   | .finWait1 | .lastAck | .closing => (false, true)
@@ -278,9 +277,12 @@ def transition (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr)
   | .listen, .rst => throw (s, none)
   -- An RST in SYN-RECEIVED goes back to LISTEN, if that is where we came from
   -- and not from a simultaneous open.
+  -- A socket closed in SYN-RECEIVED goes to CLOSED, as it would from
+  -- FIN-WAIT-1.
   | .synReceived, .rst =>
-    if s.listenEndpoint.port != 0 then throw ({ s with tuple := none, state := .listen }, none)
-    else throw ({ s with state := .closed, tuple := none }, none)
+    if s.listenEndpoint.port != 0 && !s.closeQueued then
+      throw ({ s with tuple := none, state := .listen }, none)
+    else throw ({ s with state := .closed, tuple := none, closeQueued := false }, none)
   | _, .rst => throw ({ s with state := .closed, tuple := none }, none)
   -- Nothing is advertised to a new peer yet. smoltcp keeps the last ACK
   -- sent, which an RST in SYN-RECEIVED leaves from the connection before,
@@ -296,9 +298,15 @@ def transition (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr)
       remoteLastAck := none
       state := .synReceived
       timer := Timer.setForIdle cx.now s.keepAlive }
-  | .synReceived, .none => pure { s with state := .established }
+  -- A close queued in SYN-RECEIVED is carried out once our SYN is
+  -- acknowledged (#35).
+  | .synReceived, .none =>
+    pure { s with state := if s.closeQueued then .finWait1 else .established,
+                  closeQueued := false }
   -- RFC 793's "SEGMENT ARRIVES" steps 7 and 8 allow a FIN here.
-  | .synReceived, .fin => pure { finReceived s with state := .closeWait }
+  | .synReceived, .fin =>
+    pure { finReceived s with state := if s.closeQueued then .lastAck else .closeWait,
+                              closeQueued := false }
   -- SYN|ACK completes our open; a bare SYN is a simultaneous open.
   -- smoltcp records the peer's SYN as the last ACK sent, so that an ACK is
   -- owed (`ackToTransmit`). Our SYN's window, unscaled, runs from the byte

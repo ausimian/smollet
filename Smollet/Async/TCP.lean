@@ -273,7 +273,11 @@ private def sendFrom (c : Client) (data : ByteArray) (off : Nat) : Async Nat :=
   c.wait fun slot =>
     if !slot.opened then (slot, some (false, .error notConnected))
     else match slot.socket.state with
-      | .synSent | .synReceived => (slot, none)
+      | .synSent => (slot, none)
+      -- Shut down mid-handshake: the FIN waits for the handshake, but
+      -- nothing more may be sent.
+      | .synReceived =>
+        if slot.socket.closeQueued then (slot, some (false, .error brokenPipe)) else (slot, none)
       | _ =>
         if !slot.socket.maySend then
           match pendingError slot with
