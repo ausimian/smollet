@@ -22,8 +22,10 @@ and its buffers are updated in place, as `Interface` expects.
 
 The owner runs in batches:
 
-1. It waits for a message, or until `Interface.pollAt` says the
-   interface next has work, whichever comes first.
+1. It takes a message already waiting, if there is one. Otherwise it
+   waits for a message, or until `Interface.pollAt` says the interface
+   next has work, whichever comes first. Only then does it ask
+   `pollAt`, which visits every socket, and arm a timer (#65).
 2. It handles that message and any others already waiting, up to
    `batchLimit`: `Interface.ingress` for a packet, sending its reply at
    once as smoltcp does, and the call's own function for a call.
@@ -252,7 +254,9 @@ partial def settle (s : Stack) (now : Instant) (i : Interface) (w : Waiters)
 
 /-- Wait for the next message, or until `deadline`. Gives `none` when the
 deadline comes first, with the receive still outstanding, and
-`some none` once the inbox is closed and empty. -/
+`some none` once the inbox is closed and empty. Arms a timer for a
+deadline still to come, so the owner asks only once no message is
+waiting (`ownerLoop`). -/
 def next (recv : Task (Option Message)) (now : Instant) (deadline : Option Instant) :
     IO (Option (Option Message)) := do
   match deadline with
@@ -284,7 +288,11 @@ partial def ownerLoop (s : Stack) (i : Interface) (w : Waiters) (recv : Option (
   let recv ← match recv with
     | some r => pure r
     | none => s.inbox.recv
-  let first ← next recv now (i.pollAt now)
+  -- A message already waiting needs neither the deadline nor a timer:
+  -- under load there nearly always is one, and arming and stopping a timer
+  -- for it took a tenth of the owner's time (#65).
+  let first ← if ← IO.hasFinished recv then pure (some recv.get)
+    else next recv now (i.pollAt now)
   -- Time has passed while waiting.
   let now ← s.clock
   let (i, w, done, recv) ← match first with
