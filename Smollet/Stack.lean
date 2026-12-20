@@ -62,12 +62,7 @@ def monotonicClock : IO Instant := do
 /-- A random secret for RFC 6528's generator. -/
 def randomIsnSecret : IO IsnSecret := do
   let b ← IO.getRandomBytes 16
-  let word (i : Nat) : UInt64 := Id.run do
-    let mut w : UInt64 := 0
-    for j in [0:8] do
-      w := w ||| ((b.get! (i + j)).toUInt64 <<< (8 * j).toUInt64)
-    return w
-  return { k0 := word 0, k1 := word 8 }
+  return { k0 := (b.extract 0 8).toUInt64LE!, k1 := (b.extract 8 16).toUInt64LE! }
 
 /-- A random first ephemeral port. -/
 def randomPort : IO UInt16 := do

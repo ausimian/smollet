@@ -30,20 +30,21 @@ def sipHash24 (k0 k1 : UInt64) (msg : ByteArray) : UInt64 := Id.run do
     let v1 := rotl v1 17 ^^^ v2
     let v2 := rotl v2 32
     (v0, v1, v2, v3)
-  let word (i n : Nat) : UInt64 := Id.run do
+  let full := msg.size / 8
+  -- The 0 to 7 bytes after the last full word, read little-endian.
+  let tail : UInt64 := Id.run do
     let mut w : UInt64 := 0
-    for j in [0:n] do
-      w := w ||| ((msg.get! (i + j)).toUInt64 <<< (8 * j).toUInt64)
+    for j in [0:msg.size % 8] do
+      w := w ||| ((msg.get! (8 * full + j)).toUInt64 <<< (8 * j).toUInt64)
     return w
   let mut v := (k0 ^^^ 0x736f6d6570736575, k1 ^^^ 0x646f72616e646f6d,
                 k0 ^^^ 0x6c7967656e657261, k1 ^^^ 0x7465646279746573)
-  let full := msg.size / 8
   for k in [0:full] do
-    let m := word (8 * k) 8
+    let m := (msg.extract (8 * k) (8 * k + 8)).toUInt64LE!
     v := (v.1, v.2.1, v.2.2.1, v.2.2.2 ^^^ m)
     v := round (round v)
     v := (v.1 ^^^ m, v.2)
-  let last := word (8 * full) (msg.size % 8) ||| (msg.size.toUInt64 <<< 56)
+  let last := tail ||| (msg.size.toUInt64 <<< 56)
   v := (v.1, v.2.1, v.2.2.1, v.2.2.2 ^^^ last)
   v := round (round v)
   v := (v.1 ^^^ last, v.2.1, v.2.2.1 ^^^ 0xff, v.2.2.2)
