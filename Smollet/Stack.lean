@@ -100,6 +100,7 @@ structure Config where
 inductive Waitable where
   | socket (h : SocketHandle)
   | listener (h : ListenerHandle)
+  deriving BEq, Hashable
 
 /-- A call for the owner to run. -/
 structure Call where
@@ -125,48 +126,40 @@ inductive Message where
 
 /-- The calls waiting in the owner, by what they wait on. -/
 structure Waiters where
-  sockets : Std.HashMap SocketHandle (Array Call) := {}
-  listeners : Std.HashMap ListenerHandle (Array Call) := {}
+  calls : Std.HashMap Waitable (Array Call) := {}
 
 namespace Waiters
 
 def add (w : Waiters) (on : Waitable) (c : Call) : Waiters :=
-  match on with
-  | .socket h => { w with sockets := w.sockets.alter h fun cs => some ((cs.getD #[]).push c) }
-  | .listener h => { w with listeners := w.listeners.alter h fun cs => some ((cs.getD #[]).push c) }
+  { calls := w.calls.alter on fun cs => some ((cs.getD #[]).push c) }
 
-/-- Remove and return the calls waiting on what changed. -/
-def take (w : Waiters) (changes : Interface.Changes) : Array Call × Waiters := Id.run do
-  let mut out := #[]
-  let mut w := w
-  for h in changes.sockets do
-    if let some cs := w.sockets[h]? then
-      out := out ++ cs
-      w := { w with sockets := w.sockets.erase h }
-  for h in changes.listeners do
-    if let some cs := w.listeners[h]? then
-      out := out ++ cs
-      w := { w with listeners := w.listeners.erase h }
-  return (out, w)
+/-- Remove and return the calls waiting on `on`. -/
+def takeOn (w : Waiters) (on : Waitable) : Array Call × Waiters :=
+  match w.calls[on]? with
+  | some cs => (cs, { calls := w.calls.erase on })
+  | none => (#[], w)
+
+/-- Remove and return the calls waiting on what changed: those on the
+sockets, then those on the listeners, in the order the changes give. -/
+def take (w : Waiters) (changes : Interface.Changes) : Array Call × Waiters :=
+  let step (acc : Array Call × Waiters) (on : Waitable) :=
+    let (out, w) := acc
+    let (cs, w) := w.takeOn on
+    (out ++ cs, w)
+  let acc := changes.sockets.foldl (fun acc h => step acc (.socket h)) (#[], w)
+  changes.listeners.foldl (fun acc h => step acc (.listener h)) acc
 
 /-- Remove and return the cancellable calls waiting on `on`. -/
 def cancel (w : Waiters) (on : Waitable) : Array Call × Waiters :=
-  let split (cs : Array Call) := (cs.filter (·.cancellable), cs.filter (!·.cancellable))
-  let keep {κ : Type} [BEq κ] [Hashable κ] (m : Std.HashMap κ (Array Call)) (k : κ) :
-      Array Call × Std.HashMap κ (Array Call) :=
-    match m[k]? with
-    | none => (#[], m)
-    | some cs =>
-      let (gone, rest) := split cs
-      (gone, if rest.isEmpty then m.erase k else m.insert k rest)
-  match on with
-  | .socket h => let (gone, m) := keep w.sockets h; (gone, { w with sockets := m })
-  | .listener h => let (gone, m) := keep w.listeners h; (gone, { w with listeners := m })
+  match w.calls[on]? with
+  | none => (#[], w)
+  | some cs =>
+    let (gone, rest) := cs.partition (·.cancellable)
+    (gone, { calls := if rest.isEmpty then w.calls.erase on else w.calls.insert on rest })
 
 /-- Every waiting call. -/
 def all (w : Waiters) : Array Call :=
-  let out := w.sockets.fold (init := #[]) fun acc _ cs => acc ++ cs
-  w.listeners.fold (init := out) fun acc _ cs => acc ++ cs
+  w.calls.fold (init := #[]) fun acc _ cs => acc ++ cs
 
 end Waiters
 
@@ -186,8 +179,11 @@ structure Stack where
 
 namespace Stack
 
+/-- What a call on a stopped stack says. -/
+def stoppedMessage : String := "smollet: the stack has been stopped"
+
 /-- The error a call on a stopped stack raises. -/
-def stoppedError : IO.Error := .userError "smollet: the stack has been stopped"
+def stoppedError : IO.Error := .userError stoppedMessage
 
 /-- The error a cancelled wait fails with. Nobody sees it: a wait is
 cancelled once its selector has lost. -/
@@ -248,23 +244,35 @@ partial def settle (s : Stack) (now : Instant) (i : Interface) (w : Waiters)
   if done.size == before then return (i, w, done)
   settle s now i w done
 
-/-- Wait for the next message, or until `deadline`. Gives `none` when the
-deadline comes first, with the receive still outstanding, and
-`some none` once the inbox is closed and empty. Arms a timer for a
+/-- What the owner's wait for a message ends with. -/
+inductive Wake where
+  /-- A message arrived. -/
+  | message (m : Message)
+  /-- The inbox is closed and empty: the stack has stopped. -/
+  | closed
+  /-- The deadline came first, with the receive still outstanding. -/
+  | timeout
+
+/-- What a finished receive from the inbox ends the wait with. -/
+def Wake.ofReceived : Option Message → Wake
+  | some m => .message m
+  | none => .closed
+
+/-- Wait for the next message, or until `deadline`. Arms a timer for a
 deadline still to come, so the owner asks only once no message is
 waiting (`ownerLoop`). -/
 def next (recv : Task (Option Message)) (now : Instant) (deadline : Option Instant) :
-    IO (Option (Option Message)) := do
+    IO Wake := do
   match deadline with
-  | none => return some (← IO.wait recv)
+  | none => return .ofReceived (← IO.wait recv)
   | some d =>
     if d ≤ now then
-      return if ← IO.hasFinished recv then some recv.get else none
+      return if ← IO.hasFinished recv then .ofReceived recv.get else .timeout
     let ms := (d.micros - now.micros + 999) / 1000
     let sleep ← (Std.Async.Sleep.mk (.ofNat ms.toNat)).block
     let slept ← sleep.wait.toIO
-    let r ← IO.waitAny [recv.map (sync := true) some,
-      Task.map (sync := true) (fun _ => none) slept]
+    let r ← IO.waitAny [recv.map (sync := true) Wake.ofReceived,
+      Task.map (sync := true) (fun _ => .timeout) slept]
     sleep.stop
     return r
 
@@ -281,26 +289,24 @@ when the timer came first: it may already hold the next message. -/
 partial def ownerLoop (s : Stack) (i : Interface) (w : Waiters) (recv : Option (Task (Option Message))) :
     IO Unit := do
   let now ← s.clock
-  let recv ← match recv with
-    | some r => pure r
-    | none => s.inbox.recv
+  let recv ← recv.getDM s.inbox.recv
   -- A message already waiting needs neither the deadline nor a timer:
   -- under load there nearly always is one, and arming and stopping a timer
   -- for it took a tenth of the owner's time (#65).
-  let first ← if ← IO.hasFinished recv then pure (some recv.get)
+  let first ← if ← IO.hasFinished recv then pure (Wake.ofReceived recv.get)
     else next recv now (i.pollAt now)
   -- Time has passed while waiting.
   let now ← s.clock
   let (i, w, done, recv) ← match first with
-    | some none =>
+    | .closed =>
       -- Stopped: fail the waiting calls and finish.
       for c in w.all do c.fail stoppedError
       return
-    | some (some m) => do
+    | .message m => do
       let (i, w, done) ← s.handle now i w #[] m
       let (i, w, done) ← s.drain now i w done (batchLimit - 1)
       pure (i, w, done, none)
-    | none => pure (i, w, #[], some recv)
+    | .timeout => pure (i, w, #[], some recv)
   let (i, w, done) ← s.settle now i w done
   for k in done do k
   ownerLoop s i w recv
@@ -328,12 +334,8 @@ def new (link : Link) (cfg : Config) : IO Stack := do
     throw (.userError "smollet: a receive buffer is limited to 1 GiB")
   if cfg.txCapacity > 1 <<< 30 then
     throw (.userError "smollet: a send buffer is limited to 1 GiB")
-  let isnSecret ← match cfg.isnSecret with
-    | some k => pure k
-    | none => randomIsnSecret
-  let nextPort ← match cfg.firstPort with
-    | some p => pure p
-    | none => randomPort
+  let isnSecret ← cfg.isnSecret.getDM randomIsnSecret
+  let nextPort ← cfg.firstPort.getDM randomPort
   let iface : Interface := { addresses := cfg.addresses, ipMtu := link.mtu, isnSecret, nextPort }
   let s : Stack := { inbox := ← Std.CloseableChannel.new, link, clock := cfg.clock,
                      finished := ← IO.Promise.new, rxCapacity := cfg.rxCapacity,
@@ -344,8 +346,8 @@ def new (link : Link) (cfg : Config) : IO Stack := do
 
 /-- Hand the stack an arriving IP packet. It never blocks. Once the stack
 has stopped, the packet is dropped. -/
-def ingress (s : Stack) (frame : ByteArray) : BaseIO Unit := do
-  let _ ← s.inbox.trySend (.packet frame)
+def ingress (s : Stack) (frame : ByteArray) : BaseIO Unit :=
+  discard <| s.inbox.trySend (.packet frame)
 
 /-- Make a stack on one end of an in-memory link, attached to it. -/
 def onPort (port : Link.Port) (cfg : Config) : IO Stack := do
@@ -369,11 +371,16 @@ def submit {α : Type} (s : Stack) (on : Option Waitable)
   unless ← s.inbox.trySend (.call call) do p.resolve (.error stoppedError)
   return p
 
+/-- Post a call that always finishes, with the result `f` gives. -/
+def submitStep {α : Type} (s : Stack) (f : Instant → Interface → Interface × α) :
+    BaseIO (IO.Promise (Except IO.Error α)) :=
+  s.submit none fun now i => let (i, a) := f now i; (i, some a)
+
 /-- Run `f` in the owner, waiting for its result. Fails once the stack has
 stopped. It blocks its thread, so it must not run on the owner's: as a
 continuation of a promise the owner resolves, run with `sync := true`. -/
 def step {α : Type} (s : Stack) (f : Instant → Interface → Interface × α) : IO α := do
-  let p ← s.submit none fun now i => let (i, a) := f now i; (i, some a)
+  let p ← s.submitStep f
   match ← IO.wait p.result? with
   | some r => MonadExcept.ofExcept r
   | none => throw stoppedError
@@ -384,13 +391,12 @@ finish yet, in which case it must leave the interface unchanged. Fails
 once the stack has stopped. -/
 def waitUntil {α : Type} (s : Stack) (on : Waitable)
     (f : Instant → Interface → Interface × Option α) : Async α :=
-  Async.ofPromise (s.submit (some on) f) (error := "smollet: the stack has been stopped")
+  Async.ofPromise (s.submit (some on) f) (error := stoppedMessage)
 
 /-- Run `f` in the owner, without blocking a thread for its result. Fails
 once the stack has stopped. Use this rather than `step` inside `Async`. -/
 def stepAsync {α : Type} (s : Stack) (f : Instant → Interface → Interface × α) : Async α :=
-  Async.ofPromise (s.submit none fun now i => let (i, a) := f now i; (i, some a))
-    (error := "smollet: the stack has been stopped")
+  Async.ofPromise (s.submitStep f) (error := stoppedMessage)
 
 /-- As `waitUntil`, for a selector's wait for readiness: the promise of its
 result, which `cancelWaits` fails if it is still waiting. -/
@@ -400,15 +406,15 @@ def waitCancellable {α : Type} (s : Stack) (on : Waitable)
 
 /-- Fail every cancellable wait on `on` still waiting, as a selector's
 `unregisterFn` does once another has won. It never blocks. -/
-def cancelWaits (s : Stack) (on : Waitable) : BaseIO Unit := do
-  let _ ← s.inbox.trySend (.cancel on)
+def cancelWaits (s : Stack) (on : Waitable) : BaseIO Unit :=
+  discard <| s.inbox.trySend (.cancel on)
 
 /-- Read the interface, for inspection and tests. What `f` gives reaches
 another thread and is marked multi-threaded, so a part of the interface,
 such as a socket, is copied the next time it changes (ADR 0008): give
 small, fresh values. -/
 def inspect {α : Type} (s : Stack) (f : Interface → α) : IO α :=
-  s.step fun _ i => let a := f i; (i, a)
+  s.step fun _ i => (i, f i)
 
 /-- Stop the stack and wait for its owner to finish. Calls already posted
 run, waiting calls fail, and later calls fail at once. Arriving packets
