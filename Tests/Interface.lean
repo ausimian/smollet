@@ -339,7 +339,7 @@ def connecting : TestM Unit := do
       | .error e => some e
       | .ok _ => none) (some .unaddressable)
   -- A new connection has its SYN to send now.
-  checkEq "poll at" (i.pollAt t0) (some ⟨0⟩)
+  checkEq "poll at" i.pollAt (some ⟨0⟩)
   -- With no budget, nothing goes and the socket keeps `prepare`'s state.
   let .ok (one, h) := setup.connect t0 (Socket.new 64 64) remote | check "connect" false
   let (one', out) := one.egress t0 0
@@ -406,9 +406,9 @@ socket a full pass finds something to do for, or a `pollAt` other than
 the socket set's. -/
 def unready (i : Interface) (now : Instant) : List String :=
   let (x, _) := i.takeChanges
-  let (x, _, out, sent, _) := x.egressPass now (1 <<< 30) #[]
+  let { iface := x, out, sent, .. } := x.egressPass now (1 <<< 30) #[]
   (if out.isEmpty && sent.isEmpty && x.changedSockets.isEmpty then [] else ["left for a full pass"]) ++
-  (if i.pollAt now == i.pollAtScan then [] else ["pollAt"])
+  (if i.pollAt == i.pollAtScan then [] else ["pollAt"])
 
 /-- Exchange packets between `a` and `b` until both are quiet, a round every
 millisecond from `now`, checking the step invariants of every socket after
@@ -432,7 +432,7 @@ def exchange (a b : Interface) (now : Instant) (rounds : Nat := 100) :
       (if okA && okB then [] else ["connection lookup"]) ++ unready a now ++ unready b now
     toB := rA ++ outA
     toA := rB ++ outB
-    if toA.isEmpty && toB.isEmpty && (a.pollAt now).isNone && (b.pollAt now).isNone then break
+    if toA.isEmpty && toB.isEmpty && a.pollAt.isNone && b.pollAt.isNone then break
     now := now + Duration.ofMillis 1
   return (a, b, now, bad)
 
@@ -491,16 +491,11 @@ the same order, every round. -/
 /-- `egress` as smoltcp's `poll` does it: full passes over the socket set
 until one sends nothing or the budget runs out. -/
 def egressFull (i : Interface) (now : Instant) (budget : Nat) : Interface × Array IpPacket := Id.run do
-  let mut i := i
-  let mut budget := budget
-  let mut out := #[]
-  for _ in [0:budget + 1] do
-    let (i', budget', out', sent, exhausted) := i.egressPass now budget out
-    i := i'
-    budget := budget'
-    out := out'
-    if sent.isEmpty || exhausted then break
-  return (i, out)
+  let mut r := i.egressPass now budget #[]
+  for _ in [0:budget] do
+    if r.sent.isEmpty || r.exhausted then break
+    r := r.iface.egressPass now r.budget r.out
+  return (r.iface, r.out)
 
 /-- Exchange packets between `a` and `b` as `exchange` does, egressing with
 `eg`, and give every round's packets from each side. Also gives whether
@@ -522,17 +517,17 @@ def exchangeWith (eg : Interface → Instant → Interface × Array IpPacket) (a
     let (b1, rB, okB) := deliver b now toB
     let (b2, outB) := eg b1 now
     if !(okA && okB && a2.indexWellFormed && b2.indexWellFormed) then leftover := true
-    if a2.pollAt now != a2.pollAtScan || b2.pollAt now != b2.pollAtScan then leftover := true
+    if a2.pollAt != a2.pollAtScan || b2.pollAt != b2.pollAtScan then leftover := true
     for x in [a2, b2] do
       let (x, _) := x.takeChanges
-      let (x, _, out, sent, _) := x.egressPass now (1 <<< 30) #[]
+      let { iface := x, out, sent, .. } := x.egressPass now (1 <<< 30) #[]
       if !out.isEmpty || !sent.isEmpty || !x.changedSockets.isEmpty then leftover := true
     a := a2
     b := b2
     trace := trace.push ((outA ++ outB).map (·.emit))
     toB := rA ++ outA
     toA := rB ++ outB
-    if toA.isEmpty && toB.isEmpty && (a.pollAt now).isNone && (b.pollAt now).isNone then break
+    if toA.isEmpty && toB.isEmpty && a.pollAt.isNone && b.pollAt.isNone then break
     now := now + Duration.ofMillis 1
   return (a, b, trace, leftover)
 
