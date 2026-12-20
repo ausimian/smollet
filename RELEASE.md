@@ -78,7 +78,8 @@
   requests are answered; sockets send through it, and it says when it
   next has work. Over IPv6 it processes a hop-by-hop header's options as
   their types say, answers a next header other than ICMPv6 and TCP with a
-  parameter problem, ignores neighbour discovery and MLD, and sends
+  parameter problem unless the packet was sent to a multicast group,
+  ignores neighbour discovery and MLD, and sends
   segments with a hop limit of 64 and a flow label of 0. As in smoltcp, it
   drops IPv6 packets longer than the MTU, since it does not fragment them.
 - Listeners with a backlog: each SYN a listener accepts gets a fresh
@@ -165,3 +166,20 @@
   parameter problem. Such packets are now dropped, as is a packet to a
   solicited-node group that matches one of its addresses in the last 16
   bits but not in the 8 before them.
+- The interface's ICMPv6 errors follow RFC 4443 and RFC 8200 where
+  smoltcp 0.14.0's do not:
+  - A parameter problem points at the octet in error: an unrecognised
+    hop-by-hop option's type, or the next header field that named an
+    unrecognised next header, byte 6 of the IPv6 header or byte 40 of a
+    hop-by-hop header. smoltcp pointed every one at byte 40.
+  - A parameter problem for an unrecognised next header after a
+    hop-by-hop header quotes the packet from its start, hop-by-hop header
+    included. smoltcp quoted the IPv6 header, then what followed the
+    hop-by-hop header.
+  - A packet with an unrecognised next header, UDP among them, sent to a
+    multicast group such as `ff02::1` is dropped without an error.
+    smoltcp answered it with a parameter problem.
+  - An error answering a packet for another host, which a hop-by-hop
+    option can draw, comes from one of the interface's own addresses,
+    chosen as for any packet to the sender. smoltcp sent it from the other
+    host's address.

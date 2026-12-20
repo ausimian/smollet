@@ -8,7 +8,9 @@ import Tests.Interface
 smoltcp 0.14.0's IPv6 interface tests that run on `medium-ip`, ported from
 `iface/interface/tests/ipv6.rs`, with `tcp_not_accepted` from
 `iface/interface/tests/mod.rs`. Then smollet's own checks: the
-solicited-node groups it takes, where it departs from smoltcp (#48);
+solicited-node groups it takes, where it departs from smoltcp (#48); the
+ICMPv6 errors it sends, where it departs from smoltcp to follow RFC 4443
+and RFC 8200 (#50), which changes some of the ported tests' expectations;
 smoltcp's quirks (`Interface.processIpv6` and the functions it calls);
 the error replies' size; an interface with no IPv6 address; and TCP over
 IPv6.
@@ -137,10 +139,11 @@ def ported : TestM Unit := do
   -- hop_by_hop_discard_with_icmp: type 0x40, discarded
   check "hop-by-hop discard with icmp" (isNone (answer (ba (hbhFixture 0x40 dstMe))))
   -- hop_by_hop_discard_param_problem: type 0xc0, then 0x40 and a PadN; the
-  -- first decides, discarding with a parameter problem
+  -- first decides, discarding with a parameter problem. It points at the
+  -- option's type, byte 42, where smoltcp points at 40 (#50).
   let quoted (t : UInt8) := [0x3a, 0x0, t, 0x0, 0x40, 0x0, 0x1, 0x0] ++ loremEcho
   let pp (t : UInt8) (dst : IPv6Addr) : Option IpPacket :=
-    some (IpPacket.icmpv6 me peer (.paramProblem Icmpv6ParamProblem.unrecognizedOption 40
+    some (IpPacket.icmpv6 me peer (.paramProblem Icmpv6ParamProblem.unrecognizedOption 42
       { src := peer, dst, nextHeader := .hopByHop, payloadLen := 27, hopLimit := 64 } (ba (quoted t))))
   let got := answer (ba (header 0x1b 0x0 dstMe ++ quoted 0xC0))
   check "hop-by-hop discard param problem" (got == pp 0xC0 me)
@@ -164,16 +167,17 @@ def ported : TestM Unit := do
     | .ok (h, p) => okIs (Icmpv6Repr.parse h.src h.dst p) (.echoReply 0 0 (ba lorem))
     | .error _ => false)
   check "echo reply as input" (isNone (answer (ba rep)))
-  -- unknown_proto_with_multicast_dst_address and unknown_proto: next header 0x0c
-  -- draws a parameter problem, whatever the destination
+  -- unknown_proto_with_multicast_dst_address and unknown_proto: next header
+  -- 0x0c draws a parameter problem pointing at the IPv6 header's next header,
+  -- byte 6, but none for a multicast destination. smoltcp answers both, and
+  -- points at 40 (#50).
   let unknownPP (dst : IPv6Addr) : Option IpPacket :=
-    some (IpPacket.icmpv6 me peer (.paramProblem Icmpv6ParamProblem.unrecognizedNxtHdr 40
+    some (IpPacket.icmpv6 me peer (.paramProblem Icmpv6ParamProblem.unrecognizedNxtHdr 6
       { src := peer, dst, nextHeader := ⟨0x0c⟩, payloadLen := 0, hopLimit := 64 } .empty))
-  let got := answer (ba (header 0x0 0xc dstAllNodes))
-  check "unknown proto with multicast dst" (got == unknownPP (v6 0xff02 0 0 0 0 0 0 1))
-  checkEq "unknown proto with multicast dst: payload length" ((paramProblem? got).map (·.1.payloadLen))
-    (some 48)
-  check "unknown proto" (answer (ba (header 0x0 0xc dstMe)) == unknownPP me)
+  check "unknown proto with multicast dst" (isNone (answer (ba (header 0x0 0xc dstAllNodes))))
+  let got := answer (ba (header 0x0 0xc dstMe))
+  check "unknown proto" (got == unknownPP me)
+  checkEq "unknown proto: payload length" ((paramProblem? got).map (·.1.payloadLen)) (some 48)
   -- test_solicited_node_addrs
   let more : Interface := { setup with addresses :=
     [{ address := .v6 (v6 0xfe80 0 0 0 1 2 0 2), prefixLen := 64 },
@@ -229,6 +233,86 @@ def solicitedNodes : TestM Unit := do
     [{ address := .v6 ipv6Loopback, prefixLen := 128 }] } : Interface).hasSolicitedNode
       (v6 0xff02 0 0 0 0 1 0xff00 1))
 
+/-! ## ICMPv6 errors
+
+Where smollet's ICMPv6 errors depart from smoltcp's, to follow RFC 4443
+and RFC 8200 (#50). smoltcp 0.14.0 points every parameter problem at byte
+40, leaves a hop-by-hop header out of the quote when an unrecognised next
+header follows it, answers an unrecognised next header sent to a multicast
+group, and answers from the packet's destination whenever it is unicast,
+another host's included. -/
+
+def icmpv6Errors : TestM Unit := do
+  let allNodes := v6 0xff02 0 0 0 0 0 0 1
+  let fdbe3 := v6 0xfdbe 0 0 0 0 0 0 3
+  let ll3 := v6 0xfe80 0 0 0 0 0 0 3
+  let echoBytes (src dst : IPv6Addr) := ((Icmpv6Repr.echoRequest 7 9 (ba [1, 2, 3])).emit src dst).bytes
+  let summary (p : Option IpPacket) := (paramProblem? p).map fun (h, reason, pointer, _, _) =>
+    (h.src, h.dst, reason, pointer)
+  -- RFC 8200 §4.2: a parameter problem points at the unrecognised option's
+  -- type. Here it follows a PadN of 2, a router alert and a Pad1: byte
+  -- 40 + 2 + 4 + 4 + 1.
+  let opts := [1, 2, 0, 0, 5, 2, 0, 0, 0, 0x80, 1, 0xaa, 1, 0]
+  let got := answer (frame peer me .hopByHop (ba ([0x3a, 1] ++ opts ++ echoBytes peer me)))
+  checkEq "option pointer after padding and a router alert" (summary got)
+    (some (me, peer, Icmpv6ParamProblem.unrecognizedOption, 51))
+  checkEq "option pointer, first option" (summary (answer (frame peer me .hopByHop
+    (ba ([0x3a, 0, 0xc0, 0, 1, 2, 0, 0] ++ echoBytes peer me)))))
+    (some (me, peer, Icmpv6ParamProblem.unrecognizedOption, 42))
+  -- RFC 8200 §4: an unrecognised next header's parameter problem points at
+  -- the field that named it: byte 6 of the IPv6 header, or byte 40, the
+  -- hop-by-hop header's next header.
+  let udp := [0, 1, 0, 2, 0, 8, 0, 0]
+  checkEq "next header pointer, IPv6 header" (summary (answer (frame peer me .udp (ba udp))))
+    (some (me, peer, Icmpv6ParamProblem.unrecognizedNxtHdr, 6))
+  -- RFC 4443 §3.4: it quotes the invoking packet from its start, the
+  -- hop-by-hop header included, here one of 16 bytes.
+  let hbh16 := [17, 1, 1, 12] ++ List.replicate 12 0
+  match paramProblem? (answer (frame peer me .hopByHop (ba (hbh16 ++ udp)))) with
+  | some (h, reason, pointer, q, d) =>
+    checkEq "hop-by-hop then udp" (h.src, h.payloadLen, reason, pointer, q.nextHeader, q.payloadLen, d)
+      (me, 8 + 40 + 24, Icmpv6ParamProblem.unrecognizedNxtHdr, 40, .hopByHop, 24, hbh16 ++ udp)
+  | none => check "hop-by-hop then udp" false
+  -- Next header 0 after a hop-by-hop header is unrecognised there too.
+  checkEq "hop-by-hop then hop-by-hop" (summary (answer (frame peer me .hopByHop
+    (ba ([0, 0, 1, 4, 0, 0, 0, 0] ++ udp)))))
+    (some (me, peer, Icmpv6ParamProblem.unrecognizedNxtHdr, 40))
+  -- A long quote is cut to fit 1280 bytes; the pointer still counts from
+  -- the start of the packet.
+  match paramProblem? (answer (frame peer me .hopByHop (ba (hbh16 ++ List.replicate 1300 7)))) with
+  | some (h, _, pointer, q, d) =>
+    checkEq "hop-by-hop then a long payload" (pointer, d.length, h.payloadLen, q.payloadLen, d.take 16)
+      (40, 1192, 1240, 1316, hbh16)
+  | none => check "hop-by-hop then a long payload" false
+  -- RFC 4443 §2.4 (e.3): no error for a packet to a multicast group, but
+  -- for an option whose type's high bits are 10.
+  check "udp to all nodes" (isNone (answer (frame peer allNodes .udp (ba udp))))
+  check "unknown next header to a solicited-node group"
+    (isNone (answer (frame peer (v6 0xff02 0 0 0 0 1 0xff00 1) ⟨0x0c⟩ .empty)))
+  check "hop-by-hop skipped, then udp to all nodes"
+    (isNone (answer (frame peer allNodes .hopByHop (ba ([17, 0, 1, 4, 0, 0, 0, 0] ++ udp)))))
+  checkEq "hop-by-hop 0x80 to all nodes" (summary (answer (frame peer allNodes .hopByHop
+    (ba ([0x3a, 0, 0x80, 0, 1, 2, 0, 0] ++ echoBytes peer allNodes)))))
+    (some (me, peer, Icmpv6ParamProblem.unrecognizedOption, 42))
+  check "hop-by-hop 0xc0 to all nodes" (isNone (answer (frame peer allNodes .hopByHop
+    (ba ([0x3a, 0, 0xc0, 0, 1, 2, 0, 0] ++ echoBytes peer allNodes)))))
+  check "echo to all nodes still answered" (answer (echo peer allNodes) == echoReply me peer)
+  -- RFC 4443 §2.2: an error for another host's packet comes from one of the
+  -- interface's own addresses, chosen as for any packet to its source,
+  -- never from that host's address.
+  checkEq "hop-by-hop error for another host" (summary (answer (frame peer fdbe3 .hopByHop
+    (ba ([0x3a, 0, 0xc0, 0, 1, 2, 0, 0] ++ echoBytes peer fdbe3)))))
+    (some (me, peer, Icmpv6ParamProblem.unrecognizedOption, 42))
+  checkEq "hop-by-hop error for another link-local host" (summary (answer (frame ll2 ll3 .hopByHop
+    (ba ([0x3a, 0, 0x80, 0, 1, 2, 0, 0] ++ echoBytes ll2 ll3)))))
+    (some (ll1, ll2, Icmpv6ParamProblem.unrecognizedOption, 42))
+  -- Replies to the interface's own addresses still come from them.
+  check "echo to ::1 still from ::1" (answer (echo peer ipv6Loopback) == echoReply ipv6Loopback peer)
+  checkEq "unknown next header to ::1" (summary (answer (frame peer ipv6Loopback ⟨0x0c⟩ .empty)))
+    (some (ipv6Loopback, peer, Icmpv6ParamProblem.unrecognizedNxtHdr, 6))
+  checkEq "unknown next header to fe80::1" (summary (answer (frame ll2 ll1 ⟨0x0c⟩ .empty)))
+    (some (ll1, ll2, Icmpv6ParamProblem.unrecognizedNxtHdr, 6))
+
 /-! ## smoltcp's quirks -/
 
 def quirks : TestM Unit := do
@@ -248,20 +332,19 @@ def quirks : TestM Unit := do
   check "unspecified source" (isNone (answer (echo unspecified me)))
   check "multicast source" (isNone (answer (echo allNodes me)))
   -- The hop-by-hop header is processed before the destination is checked:
-  -- a packet for another host draws a parameter problem from that host's address.
+  -- a packet for another host draws a parameter problem (from the
+  -- interface's own address since #50; see `icmpv6Errors`).
   let hbh (opts : List UInt8) (rest : List UInt8) (nh : UInt8 := 0x3a) := ba ([nh, 0x0] ++ opts ++ rest)
   let echoBytes (dst : IPv6Addr) := ((Icmpv6Repr.echoRequest 7 9 (ba [1, 2, 3])).emit peer dst).bytes
-  match paramProblem? (answer (frame peer fdbe3 .hopByHop (hbh [0xc0, 0, 1, 2, 0, 0] (echoBytes fdbe3)))) with
-  | some (h, reason, pointer, _, _) =>
-    checkEq "hop-by-hop before destination" (h.src, h.dst, reason, pointer)
-      (fdbe3, peer, Icmpv6ParamProblem.unrecognizedOption, 40)
-  | none => check "hop-by-hop before destination" false
+  check "hop-by-hop before destination"
+    ((paramProblem? (answer (frame peer fdbe3 .hopByHop (hbh [0xc0, 0, 1, 2, 0, 0] (echoBytes fdbe3))))).isSome)
   -- A type whose bits say unicast only draws nothing for a multicast destination.
   check "hop-by-hop 0xc0 to multicast"
     (isNone (answer (frame peer allNodes .hopByHop (hbh [0xc0, 0, 1, 2, 0, 0] (echoBytes allNodes)))))
   -- Only four options are looked at: an unknown fifth is never acted on.
-  check "hop-by-hop: a fourth option counts"
-    ((paramProblem? (answer (frame peer me .hopByHop (hbh [0, 0, 0, 0x80, 0, 0] (echoBytes me))))).isSome)
+  checkEq "hop-by-hop: a fourth option counts"
+    ((paramProblem? (answer (frame peer me .hopByHop (hbh [0, 0, 0, 0x80, 0, 0] (echoBytes me))))).map
+      (·.2.2.1)) (some 45)
   check "hop-by-hop: a fifth option does not"
     (answer (frame peer me .hopByHop (hbh [0, 0, 0, 0, 0x80, 0] (echoBytes me))) == echoReply me peer)
   -- A router alert is skipped; a malformed header or option drops the packet.
@@ -274,22 +357,13 @@ def quirks : TestM Unit := do
     (isNone (answer (frame peer me .hopByHop (ba [0x3a, 1, 1, 4, 0, 0, 0, 0]))))
   check "hop-by-hop: an option past the header"
     (isNone (answer (frame peer me .hopByHop (hbh [1, 5, 0, 0, 0, 0] (echoBytes me)))))
-  -- After a hop-by-hop header, an unknown next header's parameter problem
-  -- quotes the packet's own header and what followed the hop-by-hop header,
-  -- and points at byte 40.
-  let udp := [0, 1, 0, 2, 0, 8, 0, 0]
-  match paramProblem? (answer (frame peer me .hopByHop (hbh [1, 4, 0, 0, 0, 0] udp 17))) with
-  | some (h, reason, pointer, q, d) =>
-    checkEq "hop-by-hop then udp" (h.payloadLen, reason, pointer, q.nextHeader, q.payloadLen, d)
-      (8 + 40 + 8, Icmpv6ParamProblem.unrecognizedNxtHdr, 40, .hopByHop, 16, udp)
-  | none => check "hop-by-hop then udp" false
   -- Without socket-udp, UDP draws a parameter problem, as do fragment, routing
   -- and other extension headers, ICMPv4 and no next header.
+  let udp := [0, 1, 0, 2, 0, 8, 0, 0]
   checkEq "next headers answered"
     ([IpProtocol.udp, .ipv6Frag, .ipv6Route, .ipv6NoNxt, .icmp, ⟨60⟩, .hopByHop].map fun nh =>
       (paramProblem? (answer (frame peer me nh (ba udp)))).map (·.2.1))
     [some 1, some 1, some 1, some 1, some 1, some 1, none]
-  check "udp to all nodes" ((paramProblem? (answer (frame peer allNodes .udp (ba udp)))).isSome)
   -- An error quotes as much as fits IPv6's minimum MTU, 1280 bytes.
   let big := ba (List.replicate 1300 7)
   match answer (frame peer me ⟨0x0c⟩ big) with
@@ -327,11 +401,18 @@ def v4only : TestM Unit := do
   check "echo to all nodes" (ans (echo peer allNodes) == echoReply ipv6Loopback peer)
   check "echo to fdbe::1" (isNone (ans (echo peer me)))
   check "no solicited-node group" (isNone (ans (echo peer (v6 0xff02 0 0 0 0 1 0xff00 1))))
-  match paramProblem? (ans (frame peer allNodes ⟨0x0c⟩ .empty)) with
-  | some (h, reason, _, _, _) =>
-    checkEq "unknown next header to all nodes" (h.src, h.dst, reason)
-      (ipv6Loopback, peer, Icmpv6ParamProblem.unrecognizedNxtHdr)
-  | none => check "unknown next header to all nodes" false
+  match paramProblem? (ans (frame peer ipv6Loopback ⟨0x0c⟩ .empty)) with
+  | some (h, reason, pointer, _, _) =>
+    checkEq "unknown next header to ::1" (h.src, h.dst, reason, pointer)
+      (ipv6Loopback, peer, Icmpv6ParamProblem.unrecognizedNxtHdr, 6)
+  | none => check "unknown next header to ::1" false
+  check "unknown next header to all nodes" (isNone (ans (frame peer allNodes ⟨0x0c⟩ .empty)))
+  -- A hop-by-hop error for all nodes comes from ::1, as an echo reply does.
+  match paramProblem? (ans (frame peer allNodes .hopByHop (ba [0x3a, 0, 0x80, 0, 1, 2, 0, 0]))) with
+  | some (h, reason, pointer, _, _) =>
+    checkEq "hop-by-hop 0x80 to all nodes" (h.src, h.dst, reason, pointer)
+      (ipv6Loopback, peer, Icmpv6ParamProblem.unrecognizedOption, 42)
+  | none => check "hop-by-hop 0x80 to all nodes" false
   -- A SYN to ::1 reaches a listener on any address and queues a connection,
   -- but ::1 is not the interface's address, so `prepare` forgets the
   -- connection without sending its SYN|ACK, and frees its slot.
@@ -427,6 +508,7 @@ def tcp : TestM Unit := do
 def suite : TestM Unit := do
   ported
   solicitedNodes
+  icmpv6Errors
   quirks
   v4only
   tcp

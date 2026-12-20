@@ -108,8 +108,9 @@ PR.
    `IPv6HopByHop` (with `Ipv6HopByHopRepr.parse_emit`), with smoltcp's
    tests. `Interface.processIpv6` and the functions it calls port
    `process_ipv6`, `process_hopbyhop`, `process_nxt_hdr`,
-   `process_icmpv6` and `icmpv6_reply`, quirks included (#48, since
-   fixed: `has_solicited_node` compared the last 16 bits alone).
+   `process_icmpv6` and `icmpv6_reply`, quirks included (#48 and #50,
+   since fixed: `has_solicited_node` compared the last 16 bits alone, and
+   the ICMPv6 errors departed from RFC 4443 and RFC 8200).
    `IpPacket` has a constructor per family, and `ofTcp` sends segments
    between IPv6 addresses. `Tests/InterfaceIPv6.lean` ports smoltcp's
    IPv6 interface tests for an IP medium, and the interface tests run on
@@ -144,9 +145,15 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
    smoltcp compares the last 16 bits alone and so takes foreign unicast
    destinations for its own. The interface alone changes; no vector step
    does.
+4. Merged: #50. The interface's ICMPv6 errors follow RFC 4443 and RFC
+   8200: a parameter problem points at the octet in error
+   (`optionFailureAt`, and `processNextHeader`'s `nextHeaderAt`) and
+   quotes the packet from its start; an unrecognised next header sent to
+   a multicast group draws none; and `icmpv6Reply` answers from the
+   destination only if it is the interface's own. The interface alone
+   changes; no vector step does.
 
-Next: #50. Then M4 (refinement against RFC 9293, ADR
-0005).
+Next: M4 (refinement against RFC 9293, ADR 0005).
 
 Update this section when a slice or milestone merges.
 
