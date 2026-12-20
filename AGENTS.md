@@ -45,10 +45,10 @@ lists what a step is; each invariant's proof is in
 `Smollet/TCP/Invariants/`, and `PROOF_DEBT.md` lists what the proofs
 assume.
 
-1. Merged: `buffersWellFormed`, `windowScalesInRange` (for receive buffers
-   under 2³⁰ bytes, #27) and `remoteMssInRange`, with `Socket.Step`, the
-   per-phase field lemmas (`Smollet.TCP.Frame`) and the ring buffer's
-   lemmas (`Smollet.Storage.RingBufferWellFormed`).
+1. Merged: `buffersWellFormed`, `windowScalesInRange` (then for receive
+   buffers under 2³⁰ bytes, until #27) and `remoteMssInRange`, with
+   `Socket.Step`, the per-phase field lemmas (`Smollet.TCP.Frame`) and the
+   ring buffer's lemmas (`Smollet.Storage.RingBufferWellFormed`).
 2. Merged: `tupleMatchesState` and `finMatchesState` (#14, #15), from
    `vcgen` specs for `transition` and a frame lemma for `prepare`
    (`Smollet.TCP.Invariants.State`).
@@ -135,8 +135,12 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
    FIN-WAIT-1 or LAST-ACK, rather than moving to FIN-WAIT-1 at once and
    never sending the FIN. `Tests/Departures.lean` lists the vector step
    this changes.
+2. Merged: #27. `winShiftFor` clamps our window scale to RFC 7323's 14,
+   where smoltcp gives a 2³⁰-byte receive buffer scale 15, so
+   `Step.windowScalesInRange` assumes nothing of the buffer. No vector
+   step changes.
 
-Next: #27, then #48 and #50. Then M4 (refinement against RFC 9293, ADR
+Next: #48 and #50. Then M4 (refinement against RFC 9293, ADR
 0005).
 
 Update this section when a slice or milestone merges.

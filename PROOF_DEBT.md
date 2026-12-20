@@ -21,10 +21,10 @@ with the state. Each invariant also flags a socket built to break it.
 All ten are proved, for every step `Smollet.TCP.Socket.Step` lists, and are
 no longer debt: `buffersWellFormed` (`Step.buffersWellFormed`, closing #7),
 `assemblerWellFormed` (`Step.assemblerWellFormed`, #8),
-`windowScalesInRange` (`Step.windowScalesInRange`, #12, for a receive buffer
-under 2³⁰ bytes: see below), `remoteMssInRange` (`Step.remoteMssInRange`,
-#13), `tupleMatchesState` (`Step.tupleMatchesState`, #14),
-`finMatchesState` (`Step.finMatchesState`, #15), `receiveSequence`
+`windowScalesInRange` (`Step.windowScalesInRange`, #12), `remoteMssInRange`
+(`Step.remoteMssInRange`, #13), `tupleMatchesState`
+(`Step.tupleMatchesState`, #14), `finMatchesState` (`Step.finMatchesState`,
+#15), `receiveSequence`
 (`Step.receiveSequence`, #11), `sendSequence` (`Step.sendSequence`, #10,
 for a transmit buffer of at most 2³⁰ bytes: see below), and
 `advertisedFitsBuffer` and `assemblerFitsWindow`
@@ -64,15 +64,14 @@ space: `assemblerFitsWindow` was false of the engine. ADR 0011 departs from
 smoltcp and ignores the text, as RFC 9293 asks, and `Tests/Invariants.lean`
 pins the case.
 
-**smoltcp's window scale of 15.** Our window scale is the one the receive
-buffer's capacity needs, and smoltcp's `Socket::new` panics only above 2³⁰
-bytes. A buffer of exactly 2³⁰ bytes gets scale 15, past RFC 7323's 14, and
-smoltcp sends it in its SYN; `Smollet.Stack` accepts that capacity too.
-`Step.windowScalesInRange` therefore assumes a buffer under 2³⁰ bytes, and
-`Tests/Invariants.lean` pins the case. No step changes the capacity
-(`Step.rxBuffer_capacity`), so the assumption is about how the socket was
-made. Not reported upstream; still on smoltcp's `main` as of 2026-12-19:
-[#27](https://github.com/ausimian/smollet/issues/27).
+**smoltcp's window scale of 15, fixed.** smoltcp 0.14.0 takes our window
+scale from the receive buffer's capacity without a limit, and its
+`Socket::new` panics only above 2³⁰ bytes, so a buffer of exactly 2³⁰ bytes
+gets scale 15, past RFC 7323's 14, and smoltcp sends it in its SYN. Not
+reported upstream; still on smoltcp's `main` as of 2026-12-19
+([#27](https://github.com/ausimian/smollet/issues/27)). smollet clamps the
+scale to 14 (`Socket.winShiftFor`), so `Step.windowScalesInRange` assumes
+nothing of the buffer, and `Tests/Invariants.lean` pins the clamp.
 
 **Transmit buffers of at most 2³⁰ bytes.** `sendSequence` compares SND.NXT
 with SND.UNA by wrapping comparison, which says which comes first only

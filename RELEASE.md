@@ -50,7 +50,7 @@
 - Proofs that all ten step invariants hold after every engine step:
   both buffers stay well formed, the out-of-order assembler stays within
   its capacity with a hole before each run of data, both window scales stay
-  within RFC 7323's 14 (for receive buffers under 2³⁰ bytes), the peer's
+  within RFC 7323's 14, the peer's
   MSS stays at least 48, a listening socket has an endpoint and no peer
   while a connection has a peer, the peer's FIN is received in exactly
   the states after it, and RCV.NXT stays between the last ACK sent and the
@@ -62,8 +62,7 @@
   advertised, and the out-of-order data held, fit the receive buffer's
   free space (with window scales within 14, the peer's FIN received in
   exactly the states after it, and RCV.NXT between the last ACK sent and
-  the edge). A receive buffer of exactly 2³⁰ bytes gets window scale 15,
-  as in smoltcp.
+  the edge).
 - A proof that every data segment the engine sends is the queued data at
   its sequence number, inside the peer's window but for zero-window probes
   and fast retransmissions (for transmit buffers of at most 2³⁰ bytes,
@@ -153,3 +152,8 @@
   down during a simultaneous open: sending then fails at once, as after
   any shutdown, and an RST before the handshake completes fails it with
   ECONNREFUSED, as in any other handshake, rather than ECONNRESET.
+- A socket with a receive buffer of exactly 1 GiB (2³⁰ bytes) now offers
+  window scale 14 in its SYN or SYN|ACK, RFC 7323's limit, where smoltcp
+  0.14.0 offers 15. Peers read 15 as 14, so they took its window for half
+  what it was. It now advertises at most 16 KiB less than its buffer's
+  free space. Smaller buffers are unchanged.
