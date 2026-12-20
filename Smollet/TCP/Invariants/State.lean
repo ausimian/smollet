@@ -170,7 +170,7 @@ theorem Step.tupleMatchesState : Preserves (·.tupleMatchesState) := by
   | listen h =>
     rcases listen_ok h with rfl | ⟨hp, rfl⟩
     · exact hs
-    · simp [Socket.tupleMatchesState, hp]
+    · simp [Socket.tupleMatchesState, Socket.reset, hp]
   | connect h => obtain ⟨_, rfl⟩ := connect_ok h; simp [Socket.tupleMatchesState]
   | sendSlice h => obtain ⟨_, _, rfl⟩ := sendSlice_ok h; exact hs
   | recv h => obtain ⟨_, rfl⟩ := recv_ok h; exact hs
