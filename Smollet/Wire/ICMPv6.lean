@@ -85,21 +85,9 @@ inductive Icmpv6Repr where
   | paramProblem (reason : UInt8) (pointer : UInt32) (header : Ipv6Repr) (data : ByteArray)
   | echoRequest (ident seqNo : UInt16) (data : ByteArray)
   | echoReply (ident seqNo : UInt16) (data : ByteArray)
-  deriving Inhabited
+  deriving BEq, Inhabited
 
 namespace Icmpv6Repr
-
-/-- `ByteArray` has no `DecidableEq`; compare the bytes. -/
-instance : BEq Icmpv6Repr where
-  beq
-    | .dstUnreachable r h d, .dstUnreachable r' h' d' => r == r' && h == h' && d.data == d'.data
-    | .pktTooBig m h d, .pktTooBig m' h' d' => m == m' && h == h' && d.data == d'.data
-    | .timeExceeded r h d, .timeExceeded r' h' d' => r == r' && h == h' && d.data == d'.data
-    | .paramProblem r p h d, .paramProblem r' p' h' d' =>
-      r == r' && p == p' && h == h' && d.data == d'.data
-    | .echoRequest i s d, .echoRequest i' s' d' => i == i' && s == s' && d.data == d'.data
-    | .echoReply i s d, .echoReply i' s' d' => i == i' && s == s' && d.data == d'.data
-    | _, _ => false
 
 /-- The longest message an error is, smoltcp's `MAX_ERROR_PACKET_LEN`: IPv6's
 minimum MTU of 1280 less its 40-byte header. -/

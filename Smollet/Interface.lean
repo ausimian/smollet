@@ -161,25 +161,13 @@ def TCP.Cidr.broadcast (c : Cidr) : Option IPv4Addr :=
 inductive Ipv4Payload where
   | icmpv4 (r : Icmpv4Repr)
   | tcp (r : TcpRepr)
-  deriving Inhabited
-
-instance : BEq Ipv4Payload where
-  beq
-    | .icmpv4 a, .icmpv4 b => a == b
-    | .tcp a, .tcp b => a == b
-    | _, _ => false
+  deriving BEq, Inhabited
 
 /-- What an IPv6 packet carries. smollet sends no extension headers. -/
 inductive Ipv6Payload where
   | icmpv6 (r : Icmpv6Repr)
   | tcp (r : TcpRepr)
-  deriving Inhabited
-
-instance : BEq Ipv6Payload where
-  beq
-    | .icmpv6 a, .icmpv6 b => a == b
-    | .tcp a, .tcp b => a == b
-    | _, _ => false
+  deriving BEq, Inhabited
 
 /-- A packet to send: smoltcp's `iface::Packet`. smoltcp has one payload
 type for both families, and reaches `unreachable!()` if an ICMP message
@@ -188,13 +176,7 @@ no such packet can be made. The bytes are the same. -/
 inductive IpPacket where
   | ipv4 (header : Ipv4Repr) (payload : Ipv4Payload)
   | ipv6 (header : Ipv6Repr) (payload : Ipv6Payload)
-  deriving Inhabited
-
-instance : BEq IpPacket where
-  beq
-    | .ipv4 h p, .ipv4 h' p' => h == h' && p == p'
-    | .ipv6 h p, .ipv6 h' p' => h == h' && p == p'
-    | _, _ => false
+  deriving BEq, Inhabited
 
 namespace IpPacket
 

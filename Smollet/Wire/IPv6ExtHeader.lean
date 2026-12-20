@@ -25,13 +25,9 @@ structure Ipv6ExtHeaderRepr where
   /-- The length field: 8-byte units after the first 8 bytes. -/
   length : UInt8
   data : ByteArray
-  deriving Inhabited
+  deriving BEq, Inhabited
 
 namespace Ipv6ExtHeaderRepr
-
-/-- `ByteArray` has no `DecidableEq`; compare the bytes. -/
-instance : BEq Ipv6ExtHeaderRepr where
-  beq a b := a.nextHeader == b.nextHeader && a.length == b.length && a.data.data == b.data.data
 
 /-- The bytes `emit` writes, smoltcp's `header_len`: the next header and the
 length. -/
