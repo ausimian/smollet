@@ -28,31 +28,29 @@ length never exceeds its capacity. The socket never relies on the clamp.
 
 namespace Smollet.Storage
 
-/-- A ring buffer of bytes. `storage.size` is the capacity; the `length`
+/-- A ring buffer of bytes. `storage.size` is the capacity; the `len`
 bytes queued start at `readAt` and wrap at the end of storage. -/
 structure RingBuffer where
   storage : ByteArray
   readAt : Nat
-  length : Nat
+  len : Nat
   deriving Inhabited
 
 namespace RingBuffer
 
 /-- An empty buffer of `capacity` zero bytes. -/
 def new (capacity : Nat) : RingBuffer :=
-  { storage := ⟨Array.replicate capacity 0⟩, readAt := 0, length := 0 }
+  { storage := ⟨Array.replicate capacity 0⟩, readAt := 0, len := 0 }
 
 def capacity (b : RingBuffer) : Nat := b.storage.size
 
-def len (b : RingBuffer) : Nat := b.length
-
-def clear (b : RingBuffer) : RingBuffer := { b with readAt := 0, length := 0 }
+def clear (b : RingBuffer) : RingBuffer := { b with readAt := 0, len := 0 }
 
 /-- The queued bytes fit the storage and the read position is in it, or 0
 when there is no storage. Every operation keeps this
 (`Smollet.Storage.RingBuffer.wellFormed_enqueueMany` and the rest). -/
 def wellFormed (b : RingBuffer) : Bool :=
-  b.length ≤ b.capacity && (if b.capacity = 0 then b.readAt == 0 else b.readAt < b.capacity)
+  b.len ≤ b.capacity && (if b.capacity = 0 then b.readAt == 0 else b.readAt < b.capacity)
 
 /-- Free space. -/
 def window (b : RingBuffer) : Nat := b.capacity - b.len
@@ -67,7 +65,7 @@ def getIdx (b : RingBuffer) (idx : Nat) : Nat :=
 
 /-- Free space up to the end of storage. -/
 def contiguousWindow (b : RingBuffer) : Nat :=
-  min b.window (b.capacity - b.getIdx b.length)
+  min b.window (b.capacity - b.getIdx b.len)
 
 /-! ## Enqueuing and dequeuing -/
 
@@ -75,10 +73,10 @@ def contiguousWindow (b : RingBuffer) : Nat :=
 smoltcp's `enqueue_many_with` with a closure that copies. An empty buffer
 first moves `readAt` to 0. -/
 def enqueueMany (b : RingBuffer) (data : ByteArray) : RingBuffer × Nat :=
-  let b := if b.length = 0 then { b with readAt := 0 } else b
-  let writeAt := b.getIdx b.length
+  let b := if b.len = 0 then { b with readAt := 0 } else b
+  let writeAt := b.getIdx b.len
   let n := min b.contiguousWindow data.size
-  ({ b with storage := data.copySlice 0 b.storage writeAt n, length := b.length + n }, n)
+  ({ b with storage := data.copySlice 0 b.storage writeAt n, len := b.len + n }, n)
 
 /-- Enqueue as much of `data` as fits, in up to two contiguous pieces,
 returning how much. smoltcp's `enqueue_slice`. -/
@@ -90,7 +88,7 @@ def enqueueSlice (b : RingBuffer) (data : ByteArray) : RingBuffer × Nat :=
 /-- The queued bytes up to the end of storage: what `dequeue_many_with`
 offers its closure. -/
 def offered (b : RingBuffer) : ByteArray :=
-  b.storage.extract b.readAt (b.readAt + min b.length (b.capacity - b.readAt))
+  b.storage.extract b.readAt (b.readAt + min b.len (b.capacity - b.readAt))
 
 /-- Dequeue up to `n` bytes from the contiguous run `offered` returns,
 returning them. smoltcp's `dequeue_many_with` with a closure that takes
@@ -98,7 +96,7 @@ returning them. smoltcp's `dequeue_many_with` with a closure that takes
 def dequeueMany (b : RingBuffer) (n : Nat) : RingBuffer × ByteArray :=
   let avail := b.offered
   let n := min n avail.size
-  ({ b with readAt := b.getIdx n, length := b.length - n }, avail.extract 0 n)
+  ({ b with readAt := b.getIdx n, len := b.len - n }, avail.extract 0 n)
 
 /-- Dequeue up to `n` bytes, in up to two contiguous pieces.
 smoltcp's `dequeue_slice`. -/
@@ -112,10 +110,10 @@ def dequeueSlice (b : RingBuffer) (n : Nat) : RingBuffer × ByteArray :=
 /-- Up to `size` queued bytes starting `offset` bytes in, stopping at the end
 of storage. smoltcp's `get_allocated`. -/
 def getAllocated (b : RingBuffer) (offset size : Nat) : ByteArray :=
-  if offset > b.length then ByteArray.empty
+  if offset > b.len then ByteArray.empty
   else
     let startAt := b.getIdx offset
-    let size := min (min size (b.length - offset)) (b.capacity - startAt)
+    let size := min (min size (b.len - offset)) (b.capacity - startAt)
     b.storage.extract startAt (startAt + size)
 
 /-- Up to `size` queued bytes starting `offset` bytes in, in up to two
@@ -127,14 +125,14 @@ def readAllocated (b : RingBuffer) (offset size : Nat) : ByteArray :=
 /-- Drop `count` queued bytes from the front. smoltcp's `dequeue_allocated`,
 which asserts `count ≤ len`; this clamps. -/
 def dequeueAllocated (b : RingBuffer) (count : Nat) : RingBuffer :=
-  let count := min count b.length
-  { b with length := b.length - count, readAt := b.getIdx count }
+  let count := min count b.len
+  { b with len := b.len - count, readAt := b.getIdx count }
 
 /-- Where free space `offset` bytes past the queued data starts in storage,
 and how many of the next `size` bytes of it are contiguous.
 smoltcp's `get_unallocated`, as a range. -/
 def unallocatedRange (b : RingBuffer) (offset size : Nat) : Nat × Nat :=
-  let startAt := b.getIdx (b.length + offset)
+  let startAt := b.getIdx (b.len + offset)
   if offset > b.window then (startAt, 0)
   else (startAt, min (min size (b.window - offset)) (b.capacity - startAt))
 
@@ -155,12 +153,12 @@ def writeUnallocated (b : RingBuffer) (offset : Nat) (data : ByteArray) : RingBu
 /-- Queue `count` bytes already written by `writeUnallocated`.
 smoltcp's `enqueue_unallocated`, which asserts `count ≤ window`; this clamps. -/
 def enqueueUnallocated (b : RingBuffer) (count : Nat) : RingBuffer :=
-  { b with length := b.length + min count b.window }
+  { b with len := b.len + min count b.window }
 
 /-! ## Replay -/
 
 /-- Every queued byte, in order. -/
-def contents (b : RingBuffer) : ByteArray := b.readAllocated 0 b.length
+def contents (b : RingBuffer) : ByteArray := b.readAllocated 0 b.len
 
 /-- A buffer of `capacity` bytes holding `data` from storage index `readAt`,
 wrapping, with zeros elsewhere: how test vectors describe a buffer.
