@@ -52,6 +52,91 @@ def ipBytes : IPAddr → List UInt8
   | .v4 a => a.octets.toList
   | .v6 a => ipv6Bytes a
 
+/-! ## Equality
+
+`Std.Net` derives `DecidableEq` for its addresses, which compiles to a
+comparison of the address vectors through `Array.isEqv` with boxed
+closures. The engine compares addresses for every socket a segment might
+belong to (`Socket.accepts`) and every socket egress asks for a segment
+(`Context.hasIpAddr`), so these compare the fields directly (#63). The
+`@[csimp]` lemmas below have the compiler use them wherever `Std.Net`'s
+instances appear in smollet's code, `==` and the instances derived from
+them (`Endpoint`, `Tuple`) included. Proofs still see `Std.Net`'s
+instances: two `Decidable` instances of one proposition are equal. -/
+
+/-- Whether two IPv4 addresses are equal, octet by octet. -/
+def ipv4Eq (a b : IPv4Addr) : Bool :=
+  a.octets[0] == b.octets[0] && a.octets[1] == b.octets[1] &&
+    a.octets[2] == b.octets[2] && a.octets[3] == b.octets[3]
+
+theorem ipv4Eq_iff {a b : IPv4Addr} : ipv4Eq a b = true ↔ a = b := by
+  constructor
+  · intro h
+    rcases a with ⟨a⟩; rcases b with ⟨b⟩
+    simp only [ipv4Eq, Bool.and_eq_true, beq_iff_eq] at h
+    obtain ⟨⟨⟨h0, h1⟩, h2⟩, h3⟩ := h
+    congr 1
+    ext i hi
+    match i, hi with
+    | 0, _ => exact h0
+    | 1, _ => exact h1
+    | 2, _ => exact h2
+    | 3, _ => exact h3
+  · rintro rfl; simp [ipv4Eq]
+
+/-- Whether two IPv6 addresses are equal, segment by segment. -/
+def ipv6Eq (a b : IPv6Addr) : Bool :=
+  let s := a.segments
+  let t := b.segments
+  s[0] == t[0] && s[1] == t[1] && s[2] == t[2] && s[3] == t[3] &&
+    s[4] == t[4] && s[5] == t[5] && s[6] == t[6] && s[7] == t[7]
+
+theorem ipv6Eq_iff {a b : IPv6Addr} : ipv6Eq a b = true ↔ a = b := by
+  constructor
+  · intro h
+    rcases a with ⟨a⟩; rcases b with ⟨b⟩
+    simp only [ipv6Eq, Bool.and_eq_true, beq_iff_eq] at h
+    obtain ⟨⟨⟨⟨⟨⟨⟨h0, h1⟩, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩ := h
+    congr 1
+    ext i hi
+    match i, hi with
+    | 0, _ => exact h0
+    | 1, _ => exact h1
+    | 2, _ => exact h2
+    | 3, _ => exact h3
+    | 4, _ => exact h4
+    | 5, _ => exact h5
+    | 6, _ => exact h6
+    | 7, _ => exact h7
+  · rintro rfl; simp [ipv6Eq]
+
+/-- Whether two addresses are equal: of one family, with equal fields. -/
+def ipEq : IPAddr → IPAddr → Bool
+  | .v4 a, .v4 b => ipv4Eq a b
+  | .v6 a, .v6 b => ipv6Eq a b
+  | _, _ => false
+
+theorem ipEq_iff {a b : IPAddr} : ipEq a b = true ↔ a = b := by
+  cases a <;> cases b <;> simp [ipEq, ipv4Eq_iff, ipv6Eq_iff]
+
+/-- `DecidableEq IPv4Addr` by `ipv4Eq`. -/
+def decEqIPv4 (a b : IPv4Addr) : Decidable (a = b) := decidable_of_iff _ ipv4Eq_iff
+
+/-- `DecidableEq IPv6Addr` by `ipv6Eq`. -/
+def decEqIPv6 (a b : IPv6Addr) : Decidable (a = b) := decidable_of_iff _ ipv6Eq_iff
+
+/-- `DecidableEq IPAddr` by `ipEq`. -/
+def decEqIP (a b : IPAddr) : Decidable (a = b) := decidable_of_iff _ ipEq_iff
+
+@[csimp] theorem instDecidableEqIPv4Addr_eq : @instDecidableEqIPv4Addr = @decEqIPv4 := by
+  funext a b; exact Subsingleton.elim _ _
+
+@[csimp] theorem instDecidableEqIPv6Addr_eq : @instDecidableEqIPv6Addr = @decEqIPv6 := by
+  funext a b; exact Subsingleton.elim _ _
+
+@[csimp] theorem instDecidableEqIPAddr_eq : @instDecidableEqIPAddr = @decEqIP := by
+  funext a b; exact Subsingleton.elim _ _
+
 /-! ## Lengths -/
 
 /-- The IP header's length without options: smoltcp's `IPV4_HEADER_LEN`
