@@ -90,14 +90,8 @@ theorem room_measured {s : Socket} {a : SeqNum} (h : s.receiveSequence)
 /-! ## The window advertised -/
 
 theorem sat16_le (n : Nat) : (sat16 n).toNat ≤ n := by
-  unfold sat16
-  split
-  · rename_i h
-    simp only [Nat.toUInt16_eq, UInt16.toNat_ofNat']
-    exact Nat.mod_le _ _
-  · rename_i h
-    simp only [UInt16.reduceToNat]
-    omega
+  simp only [sat16, Nat.toUInt16_eq, UInt16.toNat_ofNat']
+  omega
 
 theorem scaledWindow_le (s : Socket) : s.scaledWindow.toNat ≤ s.rxBuffer.window :=
   Nat.le_trans (sat16_le _) (Nat.shiftRight_le _ _)
