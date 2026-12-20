@@ -50,6 +50,7 @@ comes refinement against RFC 9293 (milestone M4).
 | `Smollet.TCP.Socket.Step.advertisedFitsBuffer` | Every engine step keeps the window last advertised, and in SYN-SENT the window our SYN carried, within the receive buffer's free space, while the window scales are within 14, the peer's FIN matches the state, and RCV.NXT lies between the last ACK sent and the edge |
 | `Smollet.TCP.Socket.Step.assemblerFitsWindow` | Every engine step keeps the out-of-order data the assembler holds within the receive buffer's free space, under the same conditions and while the window advertised fits it too |
 | `Smollet.TCP.Socket.prepare_sendsQueuedData` | Every data segment `prepare` builds is the queued bytes at its sequence number, inside the peer's window but for a zero-window probe and a fast retransmission, for a transmit buffer of at most 2³⁰ bytes while both buffers are well formed |
+| `Smollet.TCP.Socket.prepare_idle` | A socket `prepare` builds no segment from builds none when asked again at the same instant, and is left as it was |
 | `Smollet.Wire.Ipv4Repr.parse_payload_size` | The payload of every IPv4 packet `parse` returns is at most 65,535 bytes |
 | `Smollet.Wire.Ipv6Repr.parse_payload_size` | The payload of every IPv6 packet `parse` returns is at most 65,535 bytes |
 | `Smollet.Wire.TcpRepr.received_of_parse` | Every segment `parse` returns from an IPv4 or IPv6 packet has a window scale within 14 and at most 65,535 bytes of payload |

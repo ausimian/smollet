@@ -108,3 +108,22 @@ and bookkeeping, not a functional specification. Rewinding SND.NXT on a fast
 retransmission, or queuing a byte that never arrived, breaks none of them;
 the replays against smoltcp catch both. That the bytes delivered are the
 bytes sent is milestone 5's end-to-end property.
+
+## The interface's shortcuts
+
+Where the interface skips work smoltcp does, because it can show that the
+result is the same, `lake test` checks it against smoltcp's way. Each entry
+says how much of the argument is proved.
+
+**Egress revisits only the sockets that sent
+([#62](https://github.com/ausimian/smollet/issues/62)).** After its first
+pass over the socket set, `Interface.egress` visits only the slots whose
+sockets sent a segment in the pass before, where smoltcp's `poll` passes
+over every socket until a pass sends nothing. `Socket.prepare_idle` proves
+the step the shortcut rests on: a socket `prepare` sends nothing from sends
+nothing when asked again at the same instant, and is left as it was. That
+the loop over the slots then sends the same packets in the same order as
+smoltcp's passes is argued at `Interface.egress`, not proved.
+`Tests/Interface.lean` runs the same connections with both, with and without
+a budget, and asks for the same packets every round, and for nothing left
+for a full pass after each egress.

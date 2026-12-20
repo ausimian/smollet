@@ -451,6 +451,104 @@ def twoInterfaces : TestM Unit := do
   checkEq "time-wait over: nothing sent" out.size 0
   checkEq "time-wait over: reported" (changed client) ([c.idx], [])
 
+/-! ## Egress revisits only the sockets that sent
+
+`egress` visits every slot once, then only the slots that sent in the pass
+before (#62). These run the same connections twice, once with it and once
+with `egressFull`, smoltcp's full passes, and ask for the same packets in
+the same order, every round. -/
+
+/-- `egress` as smoltcp's `poll` does it: full passes over the socket set
+until one sends nothing or the budget runs out. -/
+def egressFull (i : Interface) (now : Instant) (budget : Nat) : Interface × Array IpPacket := Id.run do
+  let mut i := i
+  let mut budget := budget
+  let mut out := #[]
+  for _ in [0:budget + 1] do
+    let (i', budget', out', sent, exhausted) := i.egressPass now budget out
+    i := i'
+    budget := budget'
+    out := out'
+    if sent.isEmpty || exhausted then break
+  return (i, out)
+
+/-- Exchange packets between `a` and `b` as `exchange` does, egressing with
+`eg`, and give every round's packets from each side. Also gives whether
+some full pass after an egress found a segment to send or a socket to
+change, which `Socket.prepare_idle` rules out unless the budget ran out. -/
+def exchangeWith (eg : Interface → Instant → Interface × Array IpPacket) (a b : Interface)
+    (now : Instant) (rounds : Nat) : Interface × Interface × Array (Array ByteArray) × Bool := Id.run do
+  let mut a := a
+  let mut b := b
+  let mut now := now
+  let mut toA : Array IpPacket := #[]
+  let mut toB : Array IpPacket := #[]
+  let mut trace := #[]
+  let mut leftover := false
+  for _ in [0:rounds] do
+    let (a1, rA) := deliver a now toA
+    let (a2, outA) := eg a1 now
+    let (b1, rB) := deliver b now toB
+    let (b2, outB) := eg b1 now
+    for x in [a2, b2] do
+      let (x, _) := x.takeChanges
+      let (x, _, out, sent, _) := x.egressPass now (1 <<< 30) #[]
+      if !out.isEmpty || !sent.isEmpty || !x.changedSockets.isEmpty then leftover := true
+    a := a2
+    b := b2
+    trace := trace.push ((outA ++ outB).map (·.emit))
+    toB := rA ++ outA
+    toA := rB ++ outB
+    if toA.isEmpty && toB.isEmpty && (a.pollAt now).isNone && (b.pollAt now).isNone then break
+    now := now + Duration.ofMillis 1
+  return (a, b, trace, leftover)
+
+/-- A client with `n` connections to a server, every one established and
+accepted, the even ones with `bytes` queued to send from each end and the
+odd ones idle, and the first connection aborted. -/
+def busyPair (n bytes : Nat) : Interface × Interface := Id.run do
+  let client0 : Interface :=
+    { setup with addresses := [{ address := addr 10 0 0 1, prefixLen := 24 }], nextPort := 50000 }
+  let server : Interface :=
+    { setup with addresses := [{ address := addr 10 0 0 2, prefixLen := 24 }],
+                 isnSecret := { k0 := 1, k1 := 2 } }
+  let .ok tmpl := (Socket.new 16384 16384).listen { port := 7 } | return (client0, server)
+  let .ok (server, l) := server.listen tmpl n | return (client0, server)
+  let mut opening := client0
+  for _ in [0:n] do
+    let .ok (c, _) := opening.connect t0 (Socket.new 16384 16384) { addr := addr 10 0 0 2, port := 7 }
+      | return (opening, server)
+    opening := c
+  let (open_, server, _, _) := exchange opening server t0
+  let mut client := open_
+  let mut server := server
+  let mut accepted := #[]
+  for _ in [0:n] do
+    let (s, h?) := server.accept l
+    server := s
+    if let some h := h? then accepted := accepted.push h
+  let msg := ByteArray.mk (Array.replicate bytes 0x61)
+  let send (sock : Socket) := match sock.sendSlice msg with
+    | .ok (sock, _) => sock
+    | .error _ => sock
+  for k in [0:n] do
+    if k % 2 == 0 then
+      client := client.modifySocket ⟨k⟩ send
+      if let some h := accepted[k]? then server := server.modifySocket h send
+  return (client.modifySocket ⟨1⟩ Socket.abort, server)
+
+def egressPasses : TestM Unit := do
+  for (n, bytes) in [(1, 40_000), (6, 40_000), (9, 3000)] do
+    let (client, server) := busyPair n bytes
+    checkEq s!"{n} connections: all open" (live client, live server) (n, n)
+    for budget in [1 <<< 30, 3, 1] do
+      let (_, _, fast, leftover) := exchangeWith (·.egress · budget) client server t0 400
+      let (_, _, full, _) := exchangeWith (egressFull · · budget) client server t0 400
+      checkEq s!"{n} connections, budget {budget}: same packets" (fast.map (·.map (·.data))) (full.map (·.map (·.data)))
+      check s!"{n} connections, budget {budget}: sent" (fast.any (!·.isEmpty))
+      if budget == 1 <<< 30 then
+        checkEq s!"{n} connections: nothing left for a full pass" leftover false
+
 /-! ## Why connections close -/
 
 def closedBy (i : Interface) (h : SocketHandle) : Option (Option CloseReason) :=
@@ -570,6 +668,7 @@ def suite : TestM Unit := do
   changes
   connecting
   twoInterfaces
+  egressPasses
   closeReasons
   ids
 
