@@ -11,7 +11,8 @@ records smoltcp 0.14.0's 195 `tcp.rs` socket tests as JSON vectors (191 of
 them; see `oracle/README.md`), and `lake test` replays them against the pure
 engine (`Smollet.Storage`, `Smollet.Time`, and `Smollet.TCP`'s `Socket`,
 `Process` and `Dispatch` with their building blocks), which reproduces all
-242 recorded sockets exactly. The step invariants
+242 recorded sockets exactly, but for the steps `Tests/Departures.lean`
+lists since ADR 0013. The step invariants
 (`Smollet.TCP.Invariants`) are checked around every replayed step and listed
 in `PROOF_DEBT.md`.
 
@@ -127,8 +128,15 @@ PR.
    benchmark and `examples/tun` run over both families, and CI tests the
    example against Linux's IPv6 stack. The engine did not change.
 
-Next: the smoltcp bugs ADR 0013 lets smollet fix, each its own PR: #35,
-then #27, then #48 and #50. Then M4 (refinement against RFC 9293, ADR
+The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
+
+1. Merged: #35 (ADR 0014). `close` in SYN-RECEIVED queues the close
+   until our SYN is acknowledged (`Socket.closeQueued`), then moves to
+   FIN-WAIT-1 or LAST-ACK, rather than moving to FIN-WAIT-1 at once and
+   never sending the FIN. `Tests/Departures.lean` lists the vector step
+   this changes.
+
+Next: #27, then #48 and #50. Then M4 (refinement against RFC 9293, ADR
 0005).
 
 Update this section when a slice or milestone merges.
@@ -161,6 +169,8 @@ the old one.
 - 0013: the RFCs before smoltcp: MUSTs kept, SHOULDs kept unless a reason
   is recorded, smoltcp's choices kept where the RFCs leave them open; a
   fix needs an issue, not an ADR; the vectors list their departures
+- 0014 (#35): a close in SYN-RECEIVED waits for the ACK of our SYN
+  before sending its FIN, one round trip later than RFC 9293
 
 ## Porting from smoltcp
 
@@ -200,9 +210,10 @@ the old one.
 - A suite that reads vectors reads every set in `Vectors.featureSets`, and
   names the set in each check.
 - The vectors are smoltcp's behaviour. A step that smollet does differently
-  on purpose (ADR 0013) is listed in the replay's departures, with its
-  issue and what smollet does there instead; the first fix that changes a
-  vector step adds the list. None is listed yet.
+  on purpose (ADR 0013) is listed in `Tests/Departures.lean`, with its
+  issue, what smollet holds there instead and, if it differs, what it
+  sends. The engine replay checks a listed step against its entry, and
+  fails an entry whose recorded step the engine now reproduces.
 - `Lean.Data.Json` is for `Tests` only. `Smollet` imports core and Std alone
   (ADR 0003).
 

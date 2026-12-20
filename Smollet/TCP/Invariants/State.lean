@@ -60,7 +60,7 @@ theorem transition_tupleMatchesState (s : Socket) (cx : Context) (src dst : IPAd
   rw [Except.wp_apply_eq]
   unfold transition
   cases ackOfFin <;> by_cases hp : s.listenEndpoint.port = 0 <;> by_cases ha : ackLen = 0 <;>
-    cases hk : repr.ackNumber.isSome <;> split <;>
+    cases hk : repr.ackNumber.isSome <;> cases hq : s.closeQueued <;> split <;>
     simp_all [Lean.Order.pushExcept, throw, throwThe, MonadExceptOf.throw, pure, Except.pure,
       tupleMatchesState, challengeAckReply_fst, ackReply_fst, state_ite, tuple_ite, takeSynOptions]
 
@@ -107,7 +107,7 @@ theorem transition_finMatchesState (s : Socket) (cx : Context) (src dst : IPAddr
   rw [Except.wp_apply_eq]
   unfold transition
   cases ackOfFin <;> by_cases hp : s.listenEndpoint.port = 0 <;> by_cases ha : ackLen = 0 <;>
-    cases hk : repr.ackNumber.isSome <;> split <;>
+    cases hk : repr.ackNumber.isSome <;> cases hq : s.closeQueued <;> split <;>
     simp_all [Lean.Order.pushExcept, throw, throwThe, MonadExceptOf.throw, pure, Except.pure,
       finMatchesState, challengeAckReply_fst, ackReply_fst, state_ite, rxFinReceived_ite,
       takeSynOptions]

@@ -237,20 +237,64 @@ def textAfterFin : TestM Unit := do
   checkEq "text after FIN: data after a FIN mid-window is not queued"
     (mid.state, mid.rxBuffer.len, mid.assembler.ranges, mid.broken) (.closeWait, 4, [], [])
 
-/-- smoltcp bug, kept (#35): `close` in SYN-RECEIVED moves to FIN-WAIT-1
-before our SYN is acknowledged, and the peer's ACK of the SYN is then taken
-for the ACK of a FIN never sent. The socket moves to FIN-WAIT-2 and never
-sends its FIN. -/
+/-- What a segment `dispatch` sent carries: its control, sequence number
+and ACK number. -/
+def sentSeg (p : Option Packet) : Option (Wire.Control × Nat × Option Nat) :=
+  p.map fun p => (p.segment.control, p.segment.seqNumber.val.toNat,
+    p.segment.ackNumber.map (·.val.toNat))
+
+/-- `close` in SYN-RECEIVED (#35). smoltcp moves to FIN-WAIT-1 at once, with
+our SYN unacknowledged and no FIN sent: the peer's ACK of the SYN is then
+taken for the ACK of the FIN, and the FIN never goes; a SYN|ACK not yet sent
+is replaced by a FIN, and one lost is retransmitted as a FIN. smollet keeps
+the socket in SYN-RECEIVED, sending and resending the SYN|ACK, until the
+handshake completes; then it moves to FIN-WAIT-1 and sends the FIN after the
+SYN, or to LAST-ACK if the peer's FIN came first. An RST closes it rather
+than returning it to LISTEN. -/
 def closeInSynReceived : TestM Unit := do
   let .ok s := (Socket.new 64 64).listen { port := 80 }
     | check "close in SYN-RECEIVED: listen" false
   let (s, _) := s.process cx0 peer here (seg .syn 1000 none .empty)
+  -- Closed before the SYN|ACK has gone: it goes first.
+  let (early, synAck) := s.close.dispatch cx0
+  checkEq "close in SYN-RECEIVED: a SYN|ACK not yet sent still goes"
+    (early.state, sentSeg synAck, early.broken) (.synReceived, some (.syn, 10000, some 1001), [])
   let (s, _) := s.dispatch cx0
   let s := s.close
-  let (s, _) := s.process cx0 peer here (seg .none 1001 (some 10001) .empty)
-  let (_, sent) := s.dispatch { cx0 with now := ⟨5000000⟩ }
-  checkEq "close in SYN-RECEIVED: FIN-WAIT-2 without a FIN sent"
-    (s.state, s.remoteLastSeq.val, sent.isSome, s.broken) (.finWait2, 10001, false, [])
+  checkEq "close in SYN-RECEIVED: the socket waits for its SYN to be acknowledged"
+    (s.state, s.broken) (.synReceived, [])
+  -- The SYN|ACK is lost: it is resent, not replaced by a FIN.
+  let (_, resent) := s.dispatch { cx0 with now := ⟨5000000⟩ }
+  checkEq "close in SYN-RECEIVED: a lost SYN|ACK is resent"
+    (sentSeg resent) (some (.syn, 10000, some 1001))
+  -- The handshake completes: FIN-WAIT-1, with the FIN after our SYN.
+  let (acked, _) := s.process cx0 peer here (seg .none 1001 (some 10001) .empty)
+  let (acked, fin) := acked.dispatch cx0
+  checkEq "close in SYN-RECEIVED: the ACK of our SYN brings the FIN"
+    (acked.state, sentSeg fin, acked.broken) (.finWait1, some (.fin, 10001, some 1001), [])
+  let (acked, _) := acked.process cx0 peer here (seg .none 1001 (some 10002) .empty)
+  checkEq "close in SYN-RECEIVED: the ACK of our FIN gives FIN-WAIT-2"
+    (acked.state, acked.broken) (.finWait2, [])
+  -- The peer's FIN comes with its ACK of our SYN: LAST-ACK, and our FIN.
+  let (lastAck, _) := s.process cx0 peer here (seg .fin 1001 (some 10001) .empty)
+  let (lastAck, fin) := lastAck.dispatch cx0
+  checkEq "close in SYN-RECEIVED: the peer's FIN gives LAST-ACK and our FIN"
+    (lastAck.state, sentSeg fin, lastAck.broken) (.lastAck, some (.fin, 10001, some 1002), [])
+  let (lastAck, _) := lastAck.process cx0 peer here (seg .none 1002 (some 10002) .empty)
+  checkEq "close in SYN-RECEIVED: the ACK of our FIN closes it"
+    (lastAck.state, lastAck.broken) (.closed, [])
+  -- An RST closes the socket: it does not listen again.
+  let (reset, _) := s.process cx0 peer here (seg .rst 1001 none .empty)
+  checkEq "close in SYN-RECEIVED: an RST closes it"
+    (reset.state, reset.tuple.isNone, reset.broken) (.closed, true, [])
+  -- Listening again forgets the close: the next handshake gives ESTABLISHED.
+  let .ok s := reset.listen { port := 80 }
+    | check "close in SYN-RECEIVED: listen again" false
+  let (s, _) := s.process cx0 peer here (seg .syn 5000 none .empty)
+  let (s, _) := s.dispatch cx0
+  let (s, _) := s.process cx0 peer here (seg .none 5001 (some 10001) .empty)
+  checkEq "close in SYN-RECEIVED: listening again forgets the close"
+    (s.state, s.broken) (.established, [])
 
 /-- smoltcp's window scale for a receive buffer of exactly 2³⁰ bytes, the
 largest `Socket::new` accepts, is 15, past RFC 7323's 14, so

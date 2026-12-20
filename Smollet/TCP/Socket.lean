@@ -213,8 +213,9 @@ def assemblerContigs : Nat := 4
 the family (`ipHeaderLen`). -/
 def tcpHeaderLen : Nat := 20
 
-/-- A TCP socket: smoltcp's `socket::tcp::Socket`, field for field, and the
-edge of the receive window last advertised (ADR 0010). -/
+/-- A TCP socket: smoltcp's `socket::tcp::Socket`, field for field, with
+the edge of the receive window last advertised (ADR 0010) and a close
+queued in SYN-RECEIVED (ADR 0014). -/
 structure Socket where
   state : State
   timer : Timer
@@ -222,6 +223,11 @@ structure Socket where
   assembler : Assembler
   rxBuffer : RingBuffer
   rxFinReceived : Bool
+  /-- `close` was called in SYN-RECEIVED: once our SYN is acknowledged the
+  socket moves to FIN-WAIT-1, or LAST-ACK after the peer's FIN, rather than
+  ESTABLISHED or CLOSE-WAIT. Not in smoltcp, which moves to FIN-WAIT-1 at
+  once (#35, ADR 0014, `close`). -/
+  closeQueued : Bool
   txBuffer : RingBuffer
   /-- Abort the connection after this long without hearing from the peer. -/
   timeout : Option Duration
@@ -296,6 +302,7 @@ def new (rxCapacity txCapacity : Nat) : Socket where
   assembler := Assembler.new assemblerContigs
   rxBuffer := RingBuffer.new rxCapacity
   rxFinReceived := false
+  closeQueued := false
   txBuffer := RingBuffer.new txCapacity
   timeout := none
   keepAlive := none
@@ -421,6 +428,7 @@ def reset (s : Socket) : Socket :=
     txBuffer := s.txBuffer.clear
     rxBuffer := s.rxBuffer.clear
     rxFinReceived := false
+    closeQueued := false
     listenEndpoint := {}
     tuple := none
     localSeqNo := ⟨0⟩
@@ -465,11 +473,25 @@ def connect (s : Socket) (cx : Context) (remote : Endpoint) (localEp : ListenEnd
     localSeqNo := cx.isn
     remoteLastSeq := cx.isn }
 
-/-- Close the transmit half: send a FIN once the queued data is sent. -/
+/-- Close the transmit half: send a FIN once the queued data is sent.
+
+In SYN-RECEIVED the close is queued until our SYN is acknowledged
+(`closeQueued`): the socket keeps sending its SYN|ACK, and moves to
+FIN-WAIT-1 when the handshake completes, as RFC 9293 (3.10.4) does with a
+CLOSE that has data pending. With none pending, which is always so here,
+since nothing can be sent before ESTABLISHED, the RFC sends the FIN at once
+and enters FIN-WAIT-1; queuing it sends it one round trip later, after our
+SYN, and keeps every state past SYN-RECEIVED one in which our SYN is
+acknowledged, which `sentFlags` and `sendSequence` rely on. smoltcp moves to
+FIN-WAIT-1 at once, without tracking the SYN: a SYN|ACK not yet sent, or
+lost, is replaced by a FIN at our ISN, and the peer's ACK of the SYN is
+taken for the ACK of a FIN never sent, so the FIN never goes (#35, ADR
+0014). -/
 def close (s : Socket) : Socket :=
   match s.state with
   | .listen | .synSent => { s with state := .closed }
-  | .synReceived | .established => { s with state := .finWait1 }
+  | .synReceived => { s with closeQueued := true }
+  | .established => { s with state := .finWait1 }
   | .closeWait => { s with state := .lastAck }
   | _ => s
 
