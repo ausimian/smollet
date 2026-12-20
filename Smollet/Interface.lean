@@ -964,58 +964,90 @@ def ingress (i : Interface) (now : Instant) (frame : ByteArray) : Interface × O
 
 /-! ### Sending -/
 
-/-- One pass over the socket set, each socket sending at most one segment,
-while `budget` lasts: smoltcp's `socket_egress`. A socket with a segment to
-send when the budget is spent keeps the state `prepare` left it in, as
-smoltcp's does when the device has no transmit buffer. Returns whether any
-segment was sent and whether the budget ran out. -/
-def egressPass (i : Interface) (now : Instant) (budget : Nat) (out : Array IpPacket) :
-    Interface × Nat × Array IpPacket × Bool × Bool := Id.run do
+/-- What egress did with one slot. -/
+inductive SlotEgress where
+  /-- Nothing to send, or no socket in the slot. -/
+  | idle
+  /-- The socket sent this segment. -/
+  | sent (p : TCP.Packet)
+  /-- The socket had a segment to send, and the budget was spent. -/
+  | exhausted
+
+/-- Ask the socket at `idx` for a segment, while `budget` lasts. A socket
+with a segment to send when the budget is spent keeps the state `prepare`
+left it in, as smoltcp's does when the device has no transmit buffer. -/
+def egressSlot (i : Interface) (cx : Context) (idx budget : Nat) : Interface × SlotEgress :=
+  let (i', r, changed) := i.withSlot idx (SlotEgress.idle, false) fun slot =>
+    let before := slot.socket.state
+    let closedBy (s : Socket) := (closedByTimeout before s).or slot.closedBy
+    match slot.socket.prepare cx with
+    | (s, none) =>
+      (some { slot with socket := s, closedBy := closedBy s }, (.idle, s.state != before))
+    | (s, some p) =>
+      if budget == 0 then
+        (some { slot with socket := s, closedBy := closedBy s }, (.exhausted, s.state != before))
+      else
+        (some { slot with socket := s.afterSend cx p, closedBy := closedBy s }, (.sent p.packet, true))
+  ((if changed then i'.markSocket idx else i').prune idx, r)
+
+/-- One pass over the slots `idxs`, in order, each socket sending at most
+one segment, while `budget` lasts: smoltcp's `socket_egress` over those
+slots. Returns the slots whose sockets sent a segment, in order, and
+whether the budget ran out. -/
+def egressPassOn {ρ : Type} [ForIn Id ρ Nat] (i : Interface) (now : Instant) (budget : Nat)
+    (out : Array IpPacket) (idxs : ρ) : Interface × Nat × Array IpPacket × Array Nat × Bool :=
+  Id.run do
   let cx := i.context now
   let mut i := i
   let mut budget := budget
   let mut out := out
-  let mut sent := false
-  for idx in [0:i.sockets.size] do
-    let (i', r) := i.withSlot idx (none, false, false) fun slot =>
-      let before := slot.socket.state
-      let closedBy (s : Socket) := (closedByTimeout before s).or slot.closedBy
-      match slot.socket.prepare cx with
-      | (s, none) =>
-        (some { slot with socket := s, closedBy := closedBy s }, (none, false, s.state != before))
-      | (s, some p) =>
-        if budget == 0 then
-          (some { slot with socket := s, closedBy := closedBy s }, (none, true, s.state != before))
-        else
-          (some { slot with socket := s.afterSend cx p, closedBy := closedBy s },
-            (some p.packet, false, true))
-    let (r, changed) := ((r.1, r.2.1), r.2.2)
-    i := if changed then i'.markSocket idx else i'
-    i := i.prune idx
+  let mut sent := #[]
+  for idx in idxs do
+    let (i', r) := i.egressSlot cx idx budget
+    i := i'
     match r with
-    | (_, true) => return (i, budget, out, sent, true)
-    | (some p, _) =>
+    | .exhausted => return (i, budget, out, sent, true)
+    | .sent p =>
       budget := budget - 1
-      sent := true
+      sent := sent.push idx
       if let some p := IpPacket.ofTcp p then
         if i.fits p then out := out.push p
-    | (none, _) => pure ()
+    | .idle => pure ()
   return (i, budget, out, sent, false)
 
+/-- One pass over the whole socket set: smoltcp's `socket_egress`. -/
+def egressPass (i : Interface) (now : Instant) (budget : Nat) (out : Array IpPacket) :
+    Interface × Nat × Array IpPacket × Array Nat × Bool :=
+  i.egressPassOn now budget out [0:i.sockets.size]
+
 /-- Send what the sockets have to send, at most `budget` packets: smoltcp's
-`poll_egress`, repeated until a pass sends nothing, as `poll` does. -/
+`poll_egress`, repeated until a pass sends nothing, as `poll` does.
+
+Only the first pass visits every slot. Each later pass visits only the
+slots whose sockets sent a segment in the pass before, in slot order, and
+sends exactly what a pass over every slot would (#62). A socket that has
+nothing to send at `now` has nothing to send when asked again at the same
+`now`, and is left as it was (`Socket.prepare_idle`); the other sockets'
+sends do not touch it, and a slot dropped meanwhile sends nothing. So a
+full pass would visit the rest for nothing, and the packets come out in
+the same order. -/
 def egress (i : Interface) (now : Instant) (budget : Nat := 1 <<< 30) :
     Interface × Array IpPacket := Id.run do
+  let (i, budget, out, sent, exhausted) := i.egressPass now budget #[]
   let mut i := i
   let mut budget := budget
-  let mut out := #[]
+  let mut out := out
+  let mut sent := sent
+  if exhausted then return (i, out)
   -- Each pass that sends spends budget, so `budget + 1` passes suffice.
   for _ in [0:budget + 1] do
-    let (i', budget', out', sent, exhausted) := i.egressPass now budget out
+    if sent.isEmpty then break
+    let (i', budget', out', sent', exhausted) := i.egressPassOn now budget out sent
     i := i'
     budget := budget'
     out := out'
-    if !sent || exhausted then break
+    sent := sent'
+    if exhausted then break
   return (i, out)
 
 /-- When `egress` next has work: smoltcp's `poll_at`, with `none` for only
