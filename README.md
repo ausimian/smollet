@@ -10,7 +10,7 @@ for OS sockets can run over a smollet stack. The application supplies the
 link, which carries raw IP packets: a TUN device, a tunnel, or an in-memory
 pair for tests and simulations.
 
-**Status: early (milestone M3 merged).** The IPv4 and TCP wire formats, the
+**Status: early (milestone M3 merged).** The IPv4, IPv6 and TCP wire formats, the
 Internet checksum and TCP sequence-number arithmetic are implemented and
 proved. The pure TCP engine, ported from smoltcp 0.14.0, replays the 191 of
 smoltcp's 195 socket tests that are recorded as vectors, and its step
@@ -18,8 +18,8 @@ invariants are checked around every replayed step. The interface, the
 stack, the socket API and the throughput benchmark are written (milestone
 M2). All ten step invariants are proved for every engine step (milestone
 M3). TCP over IPv6 is under way (ADR 0012): the TCP core now takes
-addresses of either family, while the interface and the socket API carry
-IPv4 only. Refinement against RFC 9293 (milestone M4) follows.
+addresses of either family, and IPv6 packets are parsed and emitted, while
+the interface and the socket API carry IPv4 only. Refinement against RFC 9293 (milestone M4) follows.
 
 ## What is proved so far
 

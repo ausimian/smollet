@@ -83,9 +83,17 @@ PR. M4 (refinement against RFC 9293, ADR 0005) follows it.
    and `connect` refuse a pair of addresses of two families. The interface
    still carries IPv4 only: `Stack.new` refuses an IPv6 address, and
    `IpPacket.ofTcp` drops a segment between IPv6 addresses.
+3. Merged: the IPv6 wire format (`Smollet.Wire.IPv6`), smoltcp's
+   `wire::ipv6` packet and `Repr`, with `Ipv6Repr.parse_emit` and
+   `Ipv6Repr.parse_payload_size`. With the second, `received_of_parse`
+   covers segments carried by either family, which discharges
+   PROOF_DEBT's "Segments as an IP packet carries them" for IPv6 too.
+   `IpProtocol` names smoltcp's next headers, hop-by-hop and ICMPv6
+   among them, and carries any other number. The interface still parses
+   IPv4 packets only.
 
-Next: the IPv6 wire format, the IPv6 vectors, the interface's IPv6 layer,
-and the socket API and stack.
+Next: the IPv6 vectors, the interface's IPv6 layer, and the socket API and
+stack.
 
 Update this section when a slice or milestone merges.
 
