@@ -293,6 +293,11 @@ the old one.
   directly or not. Where else a derived or library instance shows up in a
   profile, prove a fast one equal to it and `@[csimp]` it rather than
   changing what the specification says.
+- The interface finds an arriving segment's socket by its four-tuple
+  (`Interface.connections`, #64), not by a walk of the socket set. Every
+  write to `Interface.sockets` must reindex the slot it writes
+  (`Interface.reindex`), as `withSlot`, `addSocket`, `prune` and
+  `connectAt` do; the tests check `indexWellFormed` after each step.
 - The shell's `IO` code (channels, `IO.Promise`, `partial` loops) passes
   the axioms check, so it lives in `Smollet` with the engine.
 

@@ -228,6 +228,7 @@ def tcp : TestM Unit := do
   let (i, _) := i.egress t0
   let (i, _) := i.ingress t0 (tcpFrame peer me (seg 4000 80 .rst 101))
   checkEq "rst in syn-received" (queued i l, live i) (0, 0)
+  check "rst in syn-received: index" (i.indexWellFormed && i.untupled.isEmpty)
   -- Stopping a listener aborts what it queued: an RST goes out, then the slot is freed.
   let (i, l) := listening 4
   let (i, _) := i.ingress t0 (tcpFrame peer me (seg 4000 80 .syn 100))
@@ -368,15 +369,26 @@ def connecting : TestM Unit := do
 
 /-! ## Two interfaces -/
 
-/-- Deliver every packet in `pkts` to `dst`, collecting its replies. -/
-def deliver (dst : Interface) (now : Instant) (pkts : Array IpPacket) :
-    Interface × Array IpPacket :=
-  pkts.foldl (init := (dst, #[])) fun (i, out) p =>
-    let (i, r) := i.ingress now p.emit
-    (i, match r with | some r => out.push r | none => out)
+/-- Whether `connectionFor` finds the socket for `p`, a packet arriving at
+`i`, that a walk of the socket set finds (#64). -/
+def lookupAgrees (i : Interface) : IpPacket → Bool
+  | .ipv4 h (.tcp r) => i.connectionFor (.v4 h.src) (.v4 h.dst) r == i.connectionScan (.v4 h.src) (.v4 h.dst) r
+  | .ipv6 h (.tcp r) => i.connectionFor (.v6 h.src) (.v6 h.dst) r == i.connectionScan (.v6 h.src) (.v6 h.dst) r
+  | _ => true
 
-/-- The step invariants every socket of `i` breaks, named by slot. -/
+/-- Deliver every packet in `pkts` to `dst`, collecting its replies, and
+whether the index found each one's socket as the walk would. -/
+def deliver (dst : Interface) (now : Instant) (pkts : Array IpPacket) :
+    Interface × Array IpPacket × Bool :=
+  pkts.foldl (init := (dst, #[], true)) fun (i, out, ok) p =>
+    let ok := ok && lookupAgrees i p
+    let (i, r) := i.ingress now p.emit
+    (i, (match r with | some r => out.push r | none => out), ok)
+
+/-- The step invariants every socket of `i` breaks, named by slot, and the
+connection index if it disagrees with the socket set. -/
 def broken (i : Interface) : List String :=
+  (if i.indexWellFormed then [] else ["connection index"]) ++
   i.sockets.toList.zipIdx.flatMap fun
     | (some slot, idx) => slot.socket.broken.map (s!"slot {idx}: " ++ ·)
     | (none, _) => []
@@ -393,13 +405,14 @@ def exchange (a b : Interface) (now : Instant) (rounds : Nat := 100) :
   let mut toB : Array IpPacket := #[]
   let mut bad : List String := []
   for _ in [0:rounds] do
-    let (a1, rA) := deliver a now toA
+    let (a1, rA, okA) := deliver a now toA
     let (a2, outA) := a1.egress now
-    let (b1, rB) := deliver b now toB
+    let (b1, rB, okB) := deliver b now toB
     let (b2, outB) := b1.egress now
     a := a2
     b := b2
-    bad := bad ++ broken a ++ broken b
+    bad := bad ++ broken a1 ++ broken a ++ broken b1 ++ broken b ++
+      (if okA && okB then [] else ["connection lookup"])
     toB := rA ++ outA
     toA := rB ++ outB
     if toA.isEmpty && toB.isEmpty && (a.pollAt now).isNone && (b.pollAt now).isNone then break
@@ -475,7 +488,8 @@ def egressFull (i : Interface) (now : Instant) (budget : Nat) : Interface × Arr
 /-- Exchange packets between `a` and `b` as `exchange` does, egressing with
 `eg`, and give every round's packets from each side. Also gives whether
 some full pass after an egress found a segment to send or a socket to
-change, which `Socket.prepare_idle` rules out unless the budget ran out. -/
+change, which `Socket.prepare_idle` rules out unless the budget ran out,
+or the connection index went wrong. -/
 def exchangeWith (eg : Interface → Instant → Interface × Array IpPacket) (a b : Interface)
     (now : Instant) (rounds : Nat) : Interface × Interface × Array (Array ByteArray) × Bool := Id.run do
   let mut a := a
@@ -486,10 +500,11 @@ def exchangeWith (eg : Interface → Instant → Interface × Array IpPacket) (a
   let mut trace := #[]
   let mut leftover := false
   for _ in [0:rounds] do
-    let (a1, rA) := deliver a now toA
+    let (a1, rA, okA) := deliver a now toA
     let (a2, outA) := eg a1 now
-    let (b1, rB) := deliver b now toB
+    let (b1, rB, okB) := deliver b now toB
     let (b2, outB) := eg b1 now
+    if !(okA && okB && a2.indexWellFormed && b2.indexWellFormed) then leftover := true
     for x in [a2, b2] do
       let (x, _) := x.takeChanges
       let (x, _, out, sent, _) := x.egressPass now (1 <<< 30) #[]
@@ -548,6 +563,69 @@ def egressPasses : TestM Unit := do
       check s!"{n} connections, budget {budget}: sent" (fast.any (!·.isEmpty))
       if budget == 1 <<< 30 then
         checkEq s!"{n} connections: nothing left for a full pass" leftover false
+
+/-! ## Finding a segment's socket
+
+The interface finds the socket for an arriving segment by its four-tuple
+(#64), and must find the one smoltcp's walk of the socket set finds. -/
+
+/-- A segment from `peer:4000` to `me:80`. -/
+def fromPeer (r : TcpRepr) : IpPacket :=
+  .ipv4 { src := peer, dst := me, protocol := .tcp, payloadLen := 20, hopLimit := 64 } (.tcp r)
+
+def ackFromPeer : IpPacket := fromPeer (seg 4000 80 .none 101 (some 1))
+
+def synFromPeer : IpPacket := fromPeer (seg 4000 80 .syn 100)
+
+def connectionIndex : TestM Unit := do
+  let tuple : Tuple := { localEp := { addr := me, port := 80 }, remoteEp := { addr := peer, port := 4000 } }
+  let slots (i : Interface) : List Nat := (i.connections.getD tuple #[]).toList
+  -- A connection a listener makes is indexed by its tuple.
+  let (i, _) := listening 4
+  let (i, _) := i.ingress t0 (tcpFrame peer me (seg 4000 80 .syn 100))
+  check "syn: index" i.indexWellFormed
+  checkEq "syn: indexed" (slots i) [0]
+  checkEq "syn: found" (i.connectionFor peer me (seg 4000 80 .none 101 (some 1))) (some 0)
+  check "syn: as the walk" (lookupAgrees i ackFromPeer)
+  -- Aborted, it keeps its tuple until its RST goes, but takes nothing: a new
+  -- SYN on the same tuple reaches the listener, which makes a second slot
+  -- with the same tuple.
+  let i := i.modifySocket ⟨0⟩ Socket.abort
+  check "abort: as the walk" (lookupAgrees i ackFromPeer)
+  checkEq "abort: found none" (i.connectionFor peer me (seg 4000 80 .none 101 (some 1))) none
+  let (i, _) := i.ingress t0 (tcpFrame peer me (seg 4000 80 .syn 300))
+  check "same tuple: index" i.indexWellFormed
+  checkEq "same tuple: both indexed" (slots i) [0, 1]
+  checkEq "same tuple: found the new one" (i.connectionFor peer me (seg 4000 80 .syn 300)) (some 1)
+  check "same tuple: as the walk" (lookupAgrees i ackFromPeer)
+  -- The RST clears the old slot's tuple, and only the new slot stays indexed.
+  let (i, out) := i.egress t0
+  checkEq "rst and syn-ack" (out.toList.map fun p => (replyTcp (some p)).map (·.control))
+    [some .rst, some .syn]
+  check "after rst: index" i.indexWellFormed
+  checkEq "after rst: new one indexed" (slots i) [1]
+  check "after rst: as the walk" (lookupAgrees i ackFromPeer)
+  -- Dropping a slot drops its entry.
+  let i := (i.modifySocket ⟨1⟩ Socket.abort).release ⟨1⟩
+  let (i, _) := i.egress t0
+  check "released: index" i.indexWellFormed
+  checkEq "released: gone" (slots i, live i) ([], 0)
+  -- Sockets listening in the socket set take SYNs for any tuple, the first
+  -- of them before a later connection.
+  let .ok lst := (Socket.new 1024 1024).listen { port := 80 } | check "listen" false
+  let (i, a) := setup.addSocket lst
+  let (i, b) := i.addSocket lst
+  checkEq "listening: untupled" (i.untupled.toList, i.connections.size) ([a.idx, b.idx], 0)
+  check "listening: as the walk" (lookupAgrees i synFromPeer)
+  let (i, _) := i.ingress t0 (tcpFrame peer me (seg 4000 80 .syn 100))
+  check "listening: index" i.indexWellFormed
+  checkEq "listening: the first took it" (slots i, i.untupled.toList) ([a.idx], [b.idx])
+  let (i, _) := i.ingress t0 (tcpFrame peer me (seg 4001 80 .syn 100))
+  check "listening: index after the second" i.indexWellFormed
+  checkEq "listening: the second took the next" (i.untupled.toList, i.connections.size) ([], 2)
+  -- Connecting refuses a tuple in use, by the index.
+  let r := i.connect t0 (Socket.new 64 64) { addr := peer, port := 4000 } { addr := some me, port := 80 }
+  checkEq "connect: in use" (match r with | .error e => some e | .ok _ => none) (some .addressInUse)
 
 /-! ## Why connections close -/
 
@@ -669,6 +747,7 @@ def suite : TestM Unit := do
   connecting
   twoInterfaces
   egressPasses
+  connectionIndex
   closeReasons
   ids
 
