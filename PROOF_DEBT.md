@@ -83,11 +83,15 @@ does a receive buffer. No step changes the capacity
 (`Step.txBuffer_capacity`), so the assumption is about how the socket was
 made.
 
-**Segments as an IPv4 packet carries them.** A `process` step takes a
+**Segments as an IP packet carries them.** A `process` step takes a
 segment that is `received`: its window scale at most 14 and its payload at
-most 65,535 bytes. Both hold of every segment parsed from an IPv4 packet's
-payload (`Ipv4Repr.parse_payload_size`, `TcpRepr.received_of_parse`), which
-is all `Smollet.Interface` hands to a socket. The payload bound keeps a
+most 65,535 bytes. Both hold of every segment parsed from an IPv4 or an
+IPv6 packet's payload (`Ipv4Repr.parse_payload_size`,
+`Ipv6Repr.parse_payload_size`, `TcpRepr.received_of_parse`), so the
+assumption is discharged for both families. Jumbograms, the only IPv6
+packets with a longer payload, are left out (ADR 0012). The interface hands
+a socket only segments parsed from IPv4 packets for now; the IPv6 layer
+will hand it those parsed from IPv6 packets (#42). The payload bound keeps a
 segment's end within 2³¹ of its start, as smoltcp needs too: its
 `SeqNumber + usize` panics past 2³¹ − 1. `Step.receiveSequence` relies on
 it, and so the step invariants say nothing of a socket fed a longer

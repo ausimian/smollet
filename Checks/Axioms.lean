@@ -56,6 +56,7 @@ elab "#check_smollet_axioms " headlines:ident* : command => do
   Smollet.Wire.Icmpv4Repr.parse_emit
   Smollet.Wire.TcpRepr.parse_emit
   Smollet.Wire.Ipv4Repr.parse_payload_size
+  Smollet.Wire.Ipv6Repr.parse_payload_size
   Smollet.Wire.TcpRepr.received_of_parse
   Smollet.TCP.Socket.Step.buffersWellFormed
   Smollet.TCP.Socket.Step.rxBuffer_capacity

@@ -45,7 +45,8 @@ IPv4 only. Refinement against RFC 9293 (milestone M4) follows.
 | `Smollet.TCP.Socket.Step.assemblerFitsWindow` | Every engine step keeps the out-of-order data the assembler holds within the receive buffer's free space, under the same conditions and while the window advertised fits it too |
 | `Smollet.TCP.Socket.prepare_sendsQueuedData` | Every data segment `prepare` builds is the queued bytes at its sequence number, inside the peer's window but for a zero-window probe and a fast retransmission, for a transmit buffer of at most 2³⁰ bytes while both buffers are well formed |
 | `Smollet.Wire.Ipv4Repr.parse_payload_size` | The payload of every IPv4 packet `parse` returns is at most 65,535 bytes |
-| `Smollet.Wire.TcpRepr.received_of_parse` | Every segment `parse` returns from an IPv4 packet has a window scale within 14 and at most 65,535 bytes of payload |
+| `Smollet.Wire.Ipv6Repr.parse_payload_size` | The payload of every IPv6 packet `parse` returns is at most 65,535 bytes |
+| `Smollet.Wire.TcpRepr.received_of_parse` | Every segment `parse` returns from an IPv4 or IPv6 packet has a window scale within 14 and at most 65,535 bytes of payload |
 
 Every declaration depends only on Lean's standard axioms (`propext`,
 `Quot.sound`, `Classical.choice`): no `sorry`, `native_decide` or
