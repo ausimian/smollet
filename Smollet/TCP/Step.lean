@@ -1,4 +1,5 @@
 import Smollet.TCP.Dispatch
+import Smollet.Wire.IPv6
 import Std.WP
 
 /-!
@@ -35,10 +36,11 @@ open Std.WP
 
 namespace Smollet.Wire.TcpRepr
 
-/-- What every segment `parse` returns from an IPv4 packet satisfies, as far
-as the step invariants need: a window scale within RFC 7323's 14, to which
-`parse` clamps it, and a payload of at most 65,535 bytes, the most an IPv4
-packet holds (`received_of_parse`). smoltcp itself panics past 2³¹ − 1 bytes
+/-- What every segment `parse` returns from an IPv4 or IPv6 packet
+satisfies, as far as the step invariants need: a window scale within
+RFC 7323's 14, to which `parse` clamps it, and a payload of at most 65,535
+bytes, the most either packet holds without jumbograms
+(`received_of_parse`). smoltcp itself panics past 2³¹ − 1 bytes
 (`SeqNumber + usize`). -/
 def received (r : TcpRepr) : Bool := r.windowScale.all (· ≤ 14) && r.payload.size ≤ 0xFFFF
 
@@ -87,8 +89,24 @@ theorem _root_.Smollet.Wire.Ipv4Repr.parse_payload_size {b : ByteArray} {ip : Ip
     simp +zetaDelta only [ByteArray.size_extract]
     omega
 
-/-- Every segment `parse` returns from an IPv4 packet's payload is
-`received` (`Ipv4Repr.parse_payload_size`). -/
+/-- The payload `Ipv6Repr.parse` returns is at most 65,535 bytes: it ends
+at its payload length, a 16-bit field. Jumbograms, whose length is in a
+hop-by-hop option, are left out (ADR 0012). -/
+theorem _root_.Smollet.Wire.Ipv6Repr.parse_payload_size {b : ByteArray} {ip : Ipv6Repr}
+    {payload : ByteArray} (h : Ipv6Repr.parse b = .ok (ip, payload)) :
+    payload.size ≤ 0xFFFF := by
+  have := (rd16 b 4).toNat_lt
+  apply Except.of_eq_wp h (fun x => ∀ r, x = .ok r → r.2.size ≤ 0xFFFF) _ (ip, payload) rfl
+  vcgen [Ipv6Repr.parse]
+  all_goals (try simp_all)
+  all_goals
+    rename_i heq
+    obtain ⟨-, rfl⟩ := heq
+    simp +zetaDelta only [ByteArray.size_extract]
+    omega
+
+/-- Every segment `parse` returns from an IPv4 or IPv6 packet's payload is
+`received` (`Ipv4Repr.parse_payload_size`, `Ipv6Repr.parse_payload_size`). -/
 theorem received_of_parse {src dst b} {r : TcpRepr} (hb : b.size ≤ 0xFFFF)
     (h : parse src dst b = .ok r) : r.received := by
   have hacc : ({} : OptionSummary).windowScale.all (· ≤ 14) = true := rfl

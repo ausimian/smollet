@@ -26,7 +26,8 @@ smoltcp. Jumbograms are left out (ADR 0012): a payload length of 0 is an
 empty payload, whatever the next header.
 
 `parse_emit` proves that parsing an emitted packet recovers the header
-representation and the payload.
+representation and the payload. `parse_payload_size`, in
+`Smollet.TCP.Step` beside IPv4's, bounds the payload `parse` returns.
 -/
 
 namespace Smollet.Wire
