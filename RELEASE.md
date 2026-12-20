@@ -28,7 +28,10 @@
   fast retransmit, zero-window probes, keep-alives, delayed and challenge
   ACKs, SACK, window scaling and timestamps. It matches smoltcp segment for
   segment and field for field on the 191 of smoltcp's 195 socket tests that
-  are recorded as vectors.
+  are recorded as vectors, recorded once over IPv4 and once over IPv6. A
+  connection with no local address chooses one as smoltcp does: for IPv6
+  by RFC 6724's rules as far as smoltcp takes them, falling back to `::1`
+  when there is no IPv6 address.
 - Step invariants for the TCP engine, as executable predicates: buffer and
   assembler bounds, the advertised window fitting the receive buffer, send
   and receive sequence numbers, window scales, the peer's MSS, and agreement between the connection state, its endpoints and

@@ -91,9 +91,18 @@ PR. M4 (refinement against RFC 9293, ADR 0005) follows it.
    `IpProtocol` names smoltcp's next headers, hop-by-hop and ICMPv6
    among them, and carries any other number. The interface still parses
    IPv4 packets only.
+4. Merged: the IPv6 vectors. `oracle/generate.py` records smoltcp's
+   socket tests a second time, with `proto-ipv6` in place of
+   `proto-ipv4`, into `Tests/vectors/tcp-ipv6`, and every suite that
+   reads vectors replays both sets: all 191 IPv6 vectors replay exactly,
+   and keep the invariants. The reader prints and parses addresses as
+   smoltcp's `Display` does (RFC 5952; endpoints without brackets). The
+   vectors needed one change to the engine, brought forward from the
+   interface's IPv6 layer where ADR 0012 placed it: `Context.sourceAddress`
+   chooses IPv6 source addresses as smoltcp's `get_source_address_ipv6`
+   does.
 
-Next: the IPv6 vectors, the interface's IPv6 layer, and the socket API and
-stack.
+Next: the interface's IPv6 layer, and the socket API and stack.
 
 Update this section when a slice or milestone merges.
 
@@ -147,9 +156,12 @@ the old one.
 
 ## Test vectors
 
-- `Tests/vectors/tcp` is generated: never edit it by hand. Regenerate with
-  `python3 oracle/generate.py`, and check with `--check`. Changing the
-  recorder or the format follows `oracle/README.md`.
+- `Tests/vectors/tcp` (IPv4) and `Tests/vectors/tcp-ipv6` (IPv6) are
+  generated: never edit them by hand. Regenerate both with
+  `python3 oracle/generate.py`, or one with `ipv4` or `ipv6`, and check with
+  `--check`. Changing the recorder or the format follows `oracle/README.md`.
+- A suite that reads vectors reads every set in `Vectors.featureSets`, and
+  names the set in each check.
 - `Lean.Data.Json` is for `Tests` only. `Smollet` imports core and Std alone
   (ADR 0003).
 
