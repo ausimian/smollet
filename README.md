@@ -18,10 +18,10 @@ over IPv4 and again over IPv6, and its step invariants are checked around
 every replayed step. The interface, the stack, the socket API and the
 throughput benchmark are written (milestone M2). All ten step invariants are
 proved for every engine step (milestone M3). TCP over IPv6 is under way (ADR
-0012): the TCP core now takes addresses of either family and matches smoltcp
-over IPv6, and IPv6 packets are parsed and emitted, while the interface and
-the socket API carry IPv4 only. Refinement against RFC 9293 (milestone M4)
-follows.
+0012): the TCP core takes addresses of either family and matches smoltcp
+over IPv6, and the interface carries IPv6 as well as IPv4, with ICMPv6 and
+hop-by-hop headers, while the stack and the socket API take IPv4 addresses
+only. Refinement against RFC 9293 (milestone M4) follows.
 
 ## What is proved so far
 

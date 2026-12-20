@@ -101,8 +101,21 @@ PR. M4 (refinement against RFC 9293, ADR 0005) follows it.
    interface's IPv6 layer where ADR 0012 placed it: `Context.sourceAddress`
    chooses IPv6 source addresses as smoltcp's `get_source_address_ipv6`
    does.
+5. Merged: the interface's IPv6 layer, smoltcp's for `medium-ip` with
+   `proto-ipv4` and `proto-ipv6`. The wire formats `Smollet.Wire.ICMPv6`
+   (with `Icmpv6Repr.parse_emit`), `IPv6ExtHeader`, `IPv6Option` and
+   `IPv6HopByHop` (with `Ipv6HopByHopRepr.parse_emit`), with smoltcp's
+   tests. `Interface.processIpv6` and the functions it calls port
+   `process_ipv6`, `process_hopbyhop`, `process_nxt_hdr`,
+   `process_icmpv6` and `icmpv6_reply`, quirks included (#48:
+   `has_solicited_node` compares the last 16 bits alone). `IpPacket` has
+   a constructor per family, and `ofTcp` sends segments between IPv6
+   addresses. `Tests/InterfaceIPv6.lean` ports smoltcp's IPv6 interface
+   tests for an IP medium, and the interface tests run on smoltcp's
+   five-address `setup`. The engine did not change. `Stack.new` still
+   refuses an IPv6 address.
 
-Next: the interface's IPv6 layer, and the socket API and stack.
+Next: the socket API and stack over IPv6 (slice 6).
 
 Update this section when a slice or milestone merges.
 
