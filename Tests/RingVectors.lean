@@ -18,6 +18,8 @@ call, apply the operation, and compare the result and the buffer's
 | `recv` | `offered`, then `dequeueMany` of the bytes taken, on `rx_buffer` |
 | `recv_slice` | `dequeueSlice` on `rx_buffer` |
 | `peek_slice` | `readAllocated 0`, leaving `rx_buffer` as it was |
+
+The calls of both feature sets' vectors are checked.
 -/
 
 namespace Smollet.Tests.RingVectors
@@ -78,15 +80,21 @@ def checkSocket (s : Socket) : Except String Nat := do
     state := after
   return checked
 
-def suite : TestM Unit := do
+/-- Check one feature set's vectors. -/
+def checkSet (set : FeatureSet) : TestM Unit := do
   let mut total := 0
-  for e in (← loadIndex).filter (·.vector) do
-    let v ← loadVector e.test
+  for e in (← loadIndex set).tests.filter (·.vector) do
+    let v ← loadVector set e.test
     for s in v.sockets do
       match checkSocket s with
       | .ok n => total := total + n
-      | .error err => check s!"{e.test}#{s.index}: ring buffer matches smoltcp's" false err
-  check "ring buffer calls checked against the vectors" (total > 100) s!"only {total}"
-  check s!"{total} ring buffer calls match smoltcp's" true
+      | .error err =>
+        check s!"{set.name}: {e.test}#{s.index}: ring buffer matches smoltcp's" false err
+  check s!"{set.name}: ring buffer calls checked against the vectors" (total > 100)
+    s!"only {total}"
+  check s!"{set.name}: {total} ring buffer calls match smoltcp's" true
+
+def suite : TestM Unit := do
+  for set in featureSets do checkSet set
 
 end Smollet.Tests.RingVectors

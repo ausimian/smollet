@@ -207,11 +207,12 @@ def perturb (p : Perturbation) (socket : Socket) : Option (Nat × Socket) := do
 
 /-- Checks a vector makes sense on its own: steps change only fields the
 state has, and every segment survives the wire format (the encoder and
-decoder of the vectors, and smollet's `emit` and `parse`).
+decoder of the vectors, and smollet's `emit` and `parse` between the feature
+set's addresses, so with its family's pseudo-header).
 
 Time is not checked: it can go backwards, because smoltcp's `send!` and
 `recv!` mean time 0 when the test gives none. -/
-def validate (socket : Socket) : Except String Unit := do
+def validate (set : FeatureSet) (socket : Socket) : Except String Unit := do
   let fields := fieldNames socket.initial
   for h : i in [0:socket.steps.size] do
     let step := socket.steps[i]
@@ -227,7 +228,7 @@ def validate (socket : Socket) : Except String Unit := do
       | .ok back =>
         unless back = seg do throw (ctx s!"segment does not survive JSON: {renderSegment seg}")
       | .error e => throw (ctx s!"segment does not survive JSON ({e}): {renderSegment seg}")
-      let (src, dst) : IPAddr × IPAddr := (.v4 ⟨#v[192, 168, 1, 2]⟩, .v4 ⟨#v[192, 168, 1, 1]⟩)
+      let (src, dst) := (set.remote, set.localAddr)
       match TcpRepr.parse src dst (seg.emit src dst) with
       | .ok back =>
         unless back = seg do
@@ -237,26 +238,34 @@ def validate (socket : Socket) : Except String Unit := do
 
 /-! ## The suite -/
 
-def suite : TestM Unit := do
-  let index ← loadIndex
-  check "index lists smoltcp 0.14.0's 195 socket tests" (index.size == 195)
-    s!"{index.size} tests"
-  let files ← directory.readDir
+/-- The protocol features `oracle/generate.py` records with: one per set. -/
+def protoFeatures : List String := featureSets.map (·.proto)
+
+/-- Check one feature set's index and vectors. Every check names the set. -/
+def checkSet (set : FeatureSet) : TestM Unit := do
+  let index ← loadIndex set
+  let tests := index.tests
+  check s!"{set.name}: index lists smoltcp 0.14.0's 195 socket tests" (tests.size == 195)
+    s!"{tests.size} tests"
+  check s!"{set.name}: index was recorded with {set.proto} alone"
+    (protoFeatures.filter index.features.contains == [set.proto]) s!"{index.features}"
+  let files ← set.directory.readDir
   let onDisk := files.filterMap fun f =>
     if f.fileName != "index.json" && f.path.extension == some "json" then f.path.fileStem
     else none
-  for e in index do
-    check s!"{e.test}: index matches the files" (e.vector == onDisk.contains e.test)
+  for e in tests do
+    check s!"{set.name}: {e.test}: index matches the files" (e.vector == onDisk.contains e.test)
   for f in onDisk do
-    check s!"{f}: listed in the index" (index.any (·.test == f))
-  for e in index.filter (·.vector) do
-    let v ← loadVector e.test
-    check s!"{e.test}: vector names its test" (v.test == e.test)
-    check s!"{e.test}: panics as the index says" (v.panicked == e.panics)
-    check s!"{e.test}: has a socket" (!v.sockets.isEmpty)
+    check s!"{set.name}: {f}: listed in the index" (tests.any (·.test == f))
+  for e in tests.filter (·.vector) do
+    let v ← loadVector set e.test
+    let test := s!"{set.name}: {e.test}"
+    check s!"{test}: vector names its test" (v.test == e.test)
+    check s!"{test}: panics as the index says" (v.panicked == e.panics)
+    check s!"{test}: has a socket" (!v.sockets.isEmpty)
     for s in v.sockets do
-      let name := s!"{e.test}#{s.index}"
-      match validate s with
+      let name := s!"{test}#{s.index}"
+      match validate set s with
       | .ok () => check s!"{name}: consistent" true
       | .error err => check s!"{name}: consistent" false err
       match replay (recorded s) v.context s with
@@ -269,5 +278,8 @@ def suite : TestM Unit := do
           | .error m =>
             check s!"{name}: perturbed {p.name} is caught at its step" (m.step == some i)
               m.render
+
+def suite : TestM Unit := do
+  for set in featureSets do checkSet set
 
 end Smollet.Tests.Replay

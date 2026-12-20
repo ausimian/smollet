@@ -1,16 +1,18 @@
 import Smollet
 import Tests.Harness
+import Tests.Vectors
 
 /-!
 # Address families
 
 The core takes `IPAddr` and looks at the family in three places only (ADR
 0012, #42): the IP header's length in the MSS, the checksum's
-pseudo-header, and the bytes the initial sequence number hashes. No vector
-reaches an IPv6 address yet, so these checks pin each place for IPv6
-against values worked out independently of the code, and for IPv4 against
-what smollet computed before the core took `IPAddr`. They also check the
-address helpers and that a pair of addresses of two families is refused.
+pseudo-header, and the bytes the initial sequence number hashes. The IPv6
+vectors reach each place; these checks pin each for IPv6 against values
+worked out independently of the code, and for IPv4 against what smollet
+computed before the core took `IPAddr`. They also check the address
+helpers, that a pair of addresses of two families is refused, and that the
+vectors' reader reads and prints addresses as smoltcp does.
 -/
 
 namespace Smollet.Tests.Addr
@@ -205,9 +207,49 @@ def mixed : TestM Unit := do
     ([(here, peer), (ll1, ll2), (here, ll2)].map fun (s, d) => (IpPacket.ofTcp (packet s d)).isSome)
     [true, false, false]
 
+/-! ## Addresses as smoltcp prints them -/
+
+/-- The vectors' reader against Rust's `Display` for `core::net::Ipv6Addr`,
+which smoltcp 0.14.0's `Ipv6Address` is. The expected text is what Rust
+1.94 prints. -/
+def vectorText : TestM Unit := do
+  let cases : List (IPAddr × String) := [
+    (v6 0 0 0 0 0 0 0 0, "::"), (v6 0 0 0 0 0 0 0 1, "::1"), (v6 0 0 0 0 0 0 0 2, "::2"),
+    (ll1, "fe80::1"), (v6 0xfdbe 0 0 0 0 0 0 1, "fdbe::1"),
+    -- IPv4-mapped, dotted.
+    (v6 0 0 0 0 0 0xffff 0xc000 0x0280, "::ffff:192.0.2.128"),
+    -- IPv4-compatible, not dotted: Lean's `toString` prints `::1.2.3.4`.
+    (v6 0 0 0 0 0 0 0x0102 0x0304, "::102:304"),
+    -- The first of two equal runs is compressed, the longer of two unequal.
+    (v6 1 0 0 4 5 0 0 8, "1::4:5:0:0:8"), (v6 1 0 0 4 0 0 0 8, "1:0:0:4::8"),
+    -- A single zero is not.
+    (v6 1 0 2 3 4 5 6 7, "1:0:2:3:4:5:6:7"),
+    (v6 0x2001 0xdb8 0 0 0 0 0 0, "2001:db8::"), (v6 0x2001 0xdb8 0 0 1 0 0 1, "2001:db8::1:0:0:1"),
+    (v6 0xabcd 0xef01 0x2345 0x6789 0xabcd 0xef01 0x2345 0x6789,
+      "abcd:ef01:2345:6789:abcd:ef01:2345:6789"),
+    (here, "192.168.1.1"), (v4 0 0 0 0, "0.0.0.0")]
+  for (a, text) in cases do
+    checkEq s!"prints {text} as smoltcp does" (Vectors.renderAddr a) text
+    checkEq s!"reads {text}" (Vectors.parseAddr text).toOption (some a)
+  -- Text smoltcp would print differently is refused, as is a zone.
+  checkEq "refuses addresses not as smoltcp prints them"
+    (["FE80::1", "fe80:0::1", "fe80::0001", "::0.0.0.2", "fe80::1%eth0", "[fe80::1]", "1.2.3",
+      "192.168.1.256"].map fun t => (Vectors.parseAddr t).isOk)
+    [false, false, false, false, false, false, false, false]
+  -- An endpoint splits at its last colon: smoltcp puts no brackets around
+  -- an IPv6 address.
+  checkEq "reads endpoints"
+    (["fe80::2:49500", ":::0", "192.168.1.2:49500"].map fun t => (Vectors.splitEndpoint t).toOption)
+    [some (ll2, 49500), some (v6 0 0 0 0 0 0 0 0, 0), some (peer, 49500)]
+  checkEq "refuses malformed endpoints"
+    (["fe80::2", "192.168.1.2", "fe80::2:65536", "[fe80::2]:80"].map fun t =>
+      (Vectors.splitEndpoint t).isOk)
+    [false, false, false, false]
+
 def suite : TestM Unit := do
   helpers
   sourceAddresses
+  vectorText
   checksums
   mss
   isn
