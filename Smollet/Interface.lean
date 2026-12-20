@@ -101,6 +101,17 @@ Over both:
   handle whose slot was dropped and filled again.
 - **Reserved listeners** hold a server's endpoint and options before it
   listens (`reserveListener`, `startListening`).
+- **Socket families** (ADR 0012). smoltcp's listen endpoint with no
+  address accepts SYNs of both families, and so does a listener's
+  template. The socket API's servers are dual-stack, as Lean's own
+  sockets are, so a listener records the server's family
+  (`Listener.family`): one with no address on `0.0.0.0` or
+  `[::ffff:0.0.0.0]` is offered IPv4 segments alone, and one on `[::]`
+  both. Two listening listeners on one port conflict when the addresses
+  they take overlap (`listenerConflict`), as on Linux: `[::]` holds its
+  port on every address of both families. A slot records its socket's
+  family (`Slot.family`) for the socket API, which reports an IPv6
+  socket's IPv4 addresses IPv4-mapped; the interface does not look at it.
 -/
 
 namespace Smollet
@@ -236,6 +247,31 @@ inductive CloseReason where
   | timedOut
   deriving DecidableEq, Repr, Inhabited
 
+/-- A socket's family in the socket API (ADR 0012), which the engine has
+no notion of: a connection's family is its addresses', and a listen
+endpoint with no address takes both. An IPv6 socket reports IPv4
+addresses IPv4-mapped (`::ffff:a.b.c.d`); the engine and the wire carry
+the IPv4 address. -/
+inductive SocketFamily where
+  /-- An IPv4 socket: IPv4 connections, with IPv4 names. -/
+  | ipv4
+  /-- An IPv6 socket bound to an IPv4-mapped address, `[::ffff:0.0.0.0]`
+  included: IPv4 connections alone. -/
+  | ipv4Mapped
+  /-- Any other IPv6 socket. Unbound or on `[::]` it takes connections of
+  both families, IPv4 ones through IPv4-mapped addresses; on an address,
+  that address's. -/
+  | ipv6
+  deriving DecidableEq, Repr, Inhabited
+
+/-- Whether a listener with no address takes IPv6 segments: all but a
+server on `0.0.0.0` or `[::ffff:0.0.0.0]`, or listening unbound, which
+take IPv4 alone. `none`, a listener made without the socket API, takes
+both, as smoltcp's listen endpoint does. -/
+def SocketFamily.takesIpv6 : Option SocketFamily → Bool
+  | some .ipv4 | some .ipv4Mapped => false
+  | some .ipv6 | none => true
+
 /-- A slot of the socket set. -/
 structure Slot where
   socket : Socket
@@ -254,6 +290,10 @@ structure Slot where
   /-- The socket API has raised the error `closedBy` gives. Linux raises it
   once, then reports the connection as gone. -/
   errorReported : Bool := false
+  /-- The socket's family in the socket API, from its first bind or
+  connect or from the server that accepted it: `none` before then. The
+  interface does not look at it. -/
+  family : Option SocketFamily := none
   deriving Inhabited
 
 /-- A listener: a template socket in LISTEN, and the connections it has
@@ -266,6 +306,10 @@ structure Listener where
   queue : Array SocketHandle := #[]
   /-- Unique among the listeners the interface has made, as `Slot.id`. -/
   id : Nat := 0
+  /-- The server's family in the socket API, once it is bound or
+  listening. With no address, a listener takes IPv6 segments only if
+  `SocketFamily.takesIpv6` says so; with one, it takes that address's. -/
+  family : Option SocketFamily := none
   deriving Inhabited
 
 /-- Why a user call on the interface failed. -/
@@ -475,17 +519,31 @@ def portInUse (i : Interface) (addr : Option IPAddr) (port : UInt16) : Bool :=
       | none => false
     | none => false)
 
-/-- Whether a listening listener other than `except` overlaps `ep`. Reserved
-listeners do not count: as with `SO_REUSEADDR`, binding the same endpoint
-twice succeeds and listening on it twice does not. -/
-def listenerConflict (i : Interface) (ep : ListenEndpoint) (except : Option Nat := none) : Bool :=
+/-- Whether two listeners on one port take an address in common: each
+takes its own address, or with none every IPv4 address and, if
+`SocketFamily.takesIpv6` says so, every IPv6 one (ADR 0012). -/
+def overlaps (a : Option IPAddr) (fa : Option SocketFamily) (b : Option IPAddr)
+    (fb : Option SocketFamily) : Bool :=
+  match a, b with
+  | some x, some y => x == y
+  | some x, none => x.family == .ipv4 || SocketFamily.takesIpv6 fb
+  | none, some y => y.family == .ipv4 || SocketFamily.takesIpv6 fa
+  | none, none => true
+
+/-- Whether a listening listener other than `except` overlaps `ep`, for a
+listener of `family`, as Linux's dual-stack sockets do: `[::]` conflicts
+with every address of both families, `0.0.0.0` with every IPv4 address,
+and an address with itself. Reserved listeners do not count: as with
+`SO_REUSEADDR`, binding the same endpoint twice succeeds and listening on
+it twice does not. -/
+def listenerConflict (i : Interface) (ep : ListenEndpoint) (family : Option SocketFamily := none)
+    (except : Option Nat := none) : Bool :=
   (List.range i.listeners.size).any fun k =>
     match i.listeners[k]? with
     | some (some l) =>
       except != some k && l.template.state == .listen &&
         l.template.listenEndpoint.port == ep.port &&
-        (l.template.listenEndpoint.addr.isNone || ep.addr.isNone ||
-          l.template.listenEndpoint.addr == ep.addr)
+        overlaps l.template.listenEndpoint.addr l.family ep.addr family
     | _ => false
 
 /-- Add a listener to the first free place, with a fresh id. -/
@@ -528,7 +586,7 @@ def startListening (i : Interface) (h : ListenerHandle) (backlog : Nat) : Except
   if ep.port == 0 then throw .unaddressable
   if l.template.state == .listen then
     return { i with listeners := i.listeners.set! h.idx (some { l with backlog }) }
-  if i.listenerConflict ep (except := some h.idx) then throw .addressInUse
+  if i.listenerConflict ep l.family (except := some h.idx) then throw .addressInUse
   match l.template.listen ep with
   | .ok t =>
     return { (i.markListener h) with
@@ -696,9 +754,11 @@ def processTcp (i : Interface) (now : Instant) (src dst : IPAddr) (payload : Byt
       let (s, reply) := s.process (i.context now isn) src dst repr
       (some { slot with socket := s, closedBy := (closedByRst before s repr).or slot.closedBy }, reply)
     return ((i.markSocket idx).prune idx, reply.bind IpPacket.ofTcp)
-  -- Then listeners, each answering with a fresh copy of its template.
+  -- Then listeners, each answering with a fresh copy of its template. A
+  -- server on `0.0.0.0` takes IPv4 alone (ADR 0012).
   let lidx? := i.listeners.findIdx? fun
-    | some l => l.template.accepts src dst repr
+    | some l => l.template.accepts src dst repr &&
+        (dst.family == .ipv4 || SocketFamily.takesIpv6 l.family)
     | none => false
   if let some lidx := lidx? then
     let some l := i.listener? ⟨lidx⟩ | return (i, none)

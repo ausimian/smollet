@@ -87,6 +87,25 @@ def isUnicast (a : IPAddr) : Bool :=
   | .v4 v => !(isBroadcast v || isMulticast a || isUnspecified a)
   | .v6 _ => !(isMulticast a || isUnspecified a)
 
+/-! ## IPv4-mapped addresses
+
+`::ffff:a.b.c.d` names IPv4's `a.b.c.d` to an IPv6 socket (RFC 4291
+§2.5.5.2). Only the socket API uses them (ADR 0012): the engine and the
+wire carry the IPv4 address. -/
+
+/-- `::ffff:a.b.c.d`, the IPv4-mapped form of `a.b.c.d`. -/
+def ipv4Mapped (a : IPv4Addr) : IPv6Addr :=
+  let o := a.octets
+  IPv6Addr.ofParts 0 0 0 0 0 0xffff
+    (o[0].toUInt16 <<< 8 ||| o[1].toUInt16) (o[2].toUInt16 <<< 8 ||| o[3].toUInt16)
+
+/-- The IPv4 address `a` maps, if it is IPv4-mapped. -/
+def unmapIpv4 (a : IPv6Addr) : Option IPv4Addr :=
+  let s := a.segments
+  if s.toList.take 6 == [0, 0, 0, 0, 0, 0xffff] then
+    some ⟨#v[(s[6] >>> 8).toUInt8, s[6].toUInt8, (s[7] >>> 8).toUInt8, s[7].toUInt8]⟩
+  else none
+
 /-! ## IPv6 scopes
 
 What smoltcp's `get_source_address_ipv6` and its IPv6 layer ask of an
