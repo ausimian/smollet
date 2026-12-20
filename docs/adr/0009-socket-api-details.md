@@ -2,7 +2,9 @@
 
 ## Status
 
-Accepted. Extends ADR 0004 and ADR 0007; both stand.
+Accepted. Extends ADR 0004 and ADR 0007; both stand. ADR 0012 limits a
+refused socket's second connect to its own family: in the other it raises
+`EAFNOSUPPORT`.
 
 ## Context
 

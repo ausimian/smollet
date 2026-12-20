@@ -15,9 +15,10 @@ M4. "Later" is smolnet's patches in order.
 | M1 | Pure engine passing the upstream test vectors, step invariants checked on every replayed step |
 | M2 | Shell, socket API, links and benchmark: the v0.1.0 release |
 | M3 | Step invariants proved |
+| IPv6 | TCP over IPv6: a family-neutral core, the IPv6 wire format and its proofs, the IPv6 oracle, the interface and the socket API |
 | M4 | Refinement against RFC 9293 |
 | M5 | End-to-end stream safety |
-| Later | smolnet's patches in order, then IPv6 |
+| Later | smolnet's patches in order |
 
 **Performance.** Correctness and proofs come first, but a throughput
 benchmark over the in-memory link pair runs in CI from M2 onwards, reporting

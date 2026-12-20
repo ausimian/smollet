@@ -288,8 +288,8 @@ def quirks : TestM Unit := do
 
 /-! ## An interface with IPv4 addresses alone
 
-What every stack has until the stack takes IPv6 addresses (#42): smoltcp
-with `proto-ipv6` and no IPv6 address. It accepts packets for `::1` and
+A stack given IPv4 addresses alone: smoltcp with `proto-ipv6` and no
+IPv6 address. It accepts packets for `::1` and
 `ff02::1`, and answers them from `::1`. -/
 
 def v4only : TestM Unit := do

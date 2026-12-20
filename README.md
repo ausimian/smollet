@@ -10,18 +10,19 @@ for OS sockets can run over a smollet stack. The application supplies the
 link, which carries raw IP packets: a TUN device, a tunnel, or an in-memory
 pair for tests and simulations.
 
-**Status: early (milestone M3 merged).** The IPv4, IPv6 and TCP wire
+**Status: early (milestone M3 and IPv6 merged).** The IPv4, IPv6 and TCP wire
 formats, the Internet checksum and TCP sequence-number arithmetic are
 implemented and proved. The pure TCP engine, ported from smoltcp 0.14.0,
 replays the 191 of smoltcp's 195 socket tests that are recorded as vectors,
 over IPv4 and again over IPv6, and its step invariants are checked around
 every replayed step. The interface, the stack, the socket API and the
 throughput benchmark are written (milestone M2). All ten step invariants are
-proved for every engine step (milestone M3). TCP over IPv6 is under way (ADR
-0012): the TCP core takes addresses of either family and matches smoltcp
-over IPv6, and the interface carries IPv6 as well as IPv4, with ICMPv6 and
-hop-by-hop headers, while the stack and the socket API take IPv4 addresses
-only. Refinement against RFC 9293 (milestone M4) follows.
+proved for every engine step (milestone M3). TCP runs over IPv6 as well as
+IPv4 (ADR 0012): the TCP core takes addresses of either family and matches
+smoltcp over IPv6, the interface carries IPv6 with ICMPv6 and hop-by-hop
+headers, and the stack and the socket API take both families, dual-stack
+as Lean's own sockets are. Refinement against RFC 9293 (milestone M4)
+follows.
 
 ## What is proved so far
 
@@ -66,14 +67,15 @@ lake exe bench        # the throughput benchmark
 ```
 
 The benchmark moves 16 MB over the in-memory link pair at an MTU of 1500,
-through the socket API, with buffers from 64 KiB to 4 MiB; CI reports its
-table in the job summary without failing the build. Throughput should not
+through the socket API, with buffers from 64 KiB to 4 MiB, over IPv4 and
+over IPv6; CI reports its tables in the job summary without failing the
+build. Throughput should not
 fall as the buffers grow: if it does, a step is copying them (ADR 0008).
 `lake exe bench --bytes N --runs N` sets the transfer size and the number
 of transfers per buffer size.
 
 [`examples/tun`](examples/tun) runs a stack on a macOS utun or Linux TUN
-device, so it talks TCP with the kernel's own stack.
+device, so it talks TCP with the kernel's own stack, over IPv4 and IPv6.
 
 The toolchain is pinned in `lean-toolchain` (Lean v4.37.1).
 

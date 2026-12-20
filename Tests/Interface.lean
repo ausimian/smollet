@@ -325,8 +325,8 @@ def connecting : TestM Unit := do
   -- An IPv6 remote from an interface with no IPv6 address: the source chosen
   -- is ::1, as smoltcp chooses, which is not the interface's, so `prepare`
   -- forgets the connection without sending its SYN. The socket API refuses
-  -- the family before it reaches the interface (EAFNOSUPPORT). With an IPv6
-  -- address the SYN goes (`Tests/InterfaceIPv6.lean`).
+  -- the connection before it reaches the interface (ENETUNREACH, ADR 0012).
+  -- With an IPv6 address the SYN goes (`Tests/InterfaceIPv6.lean`).
   let v4only := { setup with addresses := setup.addresses.take 2 }
   let v6peer : Endpoint := { addr := .v6 (Std.Net.IPv6Addr.ofParts 0xfe80 0 0 0 0 0 0 2), port := 80 }
   let .ok (six, h6) := v4only.connect t0 (Socket.new 64 64) v6peer | check "IPv6 remote: connect" false

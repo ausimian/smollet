@@ -69,8 +69,8 @@ assume.
    `advertisedFitsBuffer` now also asks that our SYN's window fit the
    buffer in SYN-SENT.
 
-TCP over IPv6 (ADR 0012, #42) is under way, in six slices, each its own
-PR. M4 (refinement against RFC 9293, ADR 0005) follows it.
+TCP over IPv6 (ADR 0012, #42) has merged, in six slices, each its own
+PR.
 
 1. Merged: ADR 0012.
 2. Merged: a family-neutral core, with no change in behaviour. The core
@@ -113,9 +113,21 @@ PR. M4 (refinement against RFC 9293, ADR 0005) follows it.
    addresses. `Tests/InterfaceIPv6.lean` ports smoltcp's IPv6 interface
    tests for an IP medium, and the interface tests run on smoltcp's
    five-address `setup`. The engine did not change. `Stack.new` still
-   refuses an IPv6 address.
+   refused an IPv6 address.
+6. Merged: the stack and the socket API over IPv6. `Stack.new` takes
+   IPv6 addresses, and `Smollet.Async.TCP` takes and gives IPv6 socket
+   addresses, dual-stack as Lean's own sockets are, row by row as ADR
+   0012's table gives it: a server on `[::]` takes both families and one
+   on `0.0.0.0` IPv4 alone, port conflicts follow Linux and the errno
+   macOS. IPv4-mapped addresses exist only in the socket API: the
+   interface records each socket's family for it (`SocketFamily`,
+   `Slot.family`, `Listener.family`), offers a listener the families it
+   takes, and checks port conflicts by the addresses each takes. ADR 0012
+   records a second probe of Lean's sockets and the cases it settles. The
+   benchmark and `examples/tun` run over both families, and CI tests the
+   example against Linux's IPv6 stack. The engine did not change.
 
-Next: the socket API and stack over IPv6 (slice 6).
+Next: M4 (refinement against RFC 9293, ADR 0005).
 
 Update this section when a slice or milestone merges.
 
@@ -125,7 +137,8 @@ Each decision lives in an ADR in `docs/adr/`. Read the ADR for an area before
 changing it, and record a change of direction as a new ADR that supersedes
 the old one.
 
-- 0001: scope (TCP over IPv4), pure engine with an effectful shell, links
+- 0001: scope (TCP over IPv4, and IPv6 since ADR 0012), pure engine with
+  an effectful shell, links
 - 0002: smoltcp as behavioural reference and oracle, test-vector format
 - 0003: what is proved, the axiom policy, sequence numbers
 - 0004: the socket API, mirroring `Std.Async.TCP`
@@ -142,7 +155,7 @@ the old one.
   queued as smoltcp does
 - 0012 (#42): TCP over IPv6 before M4, after a change that makes
   the core neutral to the address family; ports smoltcp's IPv6 layer for
-  an IP medium
+  an IP medium; a dual-stack socket API, as Lean's own sockets are
 
 ## Porting from smoltcp
 
