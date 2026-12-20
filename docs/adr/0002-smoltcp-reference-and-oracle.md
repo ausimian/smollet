@@ -4,6 +4,10 @@
 
 Accepted. ADR 0006 supersedes the **Test vectors** decision and corrects
 the test count: pristine smoltcp 0.14.0 has 195 socket tests, not 238.
+ADR 0013 puts the RFCs before smoltcp: it supersedes the behavioural
+reference where an RFC speaks, and the consequence that fidelity to
+smoltcp is a goal in its own right. The oracle, the staged baseline and
+pristine sources stand.
 
 ## Context
 

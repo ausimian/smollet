@@ -127,7 +127,9 @@ PR.
    benchmark and `examples/tun` run over both families, and CI tests the
    example against Linux's IPv6 stack. The engine did not change.
 
-Next: M4 (refinement against RFC 9293, ADR 0005).
+Next: the smoltcp bugs ADR 0013 lets smollet fix, each its own PR: #35,
+then #27, then #48 and #50. Then M4 (refinement against RFC 9293, ADR
+0005).
 
 Update this section when a slice or milestone merges.
 
@@ -156,6 +158,9 @@ the old one.
 - 0012 (#42): TCP over IPv6 before M4, after a change that makes
   the core neutral to the address family; ports smoltcp's IPv6 layer for
   an IP medium; a dual-stack socket API, as Lean's own sockets are
+- 0013: the RFCs before smoltcp: MUSTs kept, SHOULDs kept unless a reason
+  is recorded, smoltcp's choices kept where the RFCs leave them open; a
+  fix needs an issue, not an ADR; the vectors list their departures
 
 ## Porting from smoltcp
 
@@ -163,14 +168,20 @@ the old one.
   `git -C ~/Code/smolnet/main show db218b3:native/vendor/smoltcp/src/<path>`;
   elsewhere, the crates.io 0.14.0 source. smolnet's working tree carries
   patches that belong to later milestones.
-- Keep smoltcp's behaviour, quirks included, and document each quirk at its
-  definition. Where a Lean representation differs from smoltcp's but yields
-  the same wire bytes, say so there too.
-- When smoltcp has a bug, keep its behaviour, document it at the definition,
-  pin it with a test, and open an issue, linking the upstream report if
-  there is one (#35). Where smoltcp panics (`assert!`), the engine
-  stays total, by clamping for example, and says so. Fixing the bug departs
-  from smoltcp and needs an ADR.
+- Keep smoltcp's behaviour where the RFCs allow it, quirks included, and
+  document each quirk at its definition. Where a Lean representation
+  differs from smoltcp's but yields the same wire bytes, say so there too.
+- The RFCs come before smoltcp (ADR 0013). Where smoltcp breaks a MUST,
+  or a SHOULD with no recorded reason, or is plainly wrong, file an issue
+  that quotes the RFC and says what smoltcp does, linking the upstream
+  report if there is one. Fix it in its own PR: pin the RFC's behaviour
+  with a test, list any vector step it changes in the replay's
+  departures, and state the wire-visible change in RELEASE.md. It needs
+  no ADR unless it keeps a departure from an RFC for good, makes a choice
+  the RFCs leave open, or changes the socket API or what a proved
+  invariant states. Don't report upstream without asking.
+- Where smoltcp panics (`assert!`), the engine stays total, by clamping
+  for example, and says so.
 - The TCP core is neutral to the address family (ADR 0012): it takes
   `IPAddr`, and looks at the family only where smoltcp does, for the IP
   header's length, the pseudo-header and the bytes `isnFor` hashes. Keep
@@ -188,6 +199,10 @@ the old one.
   `--check`. Changing the recorder or the format follows `oracle/README.md`.
 - A suite that reads vectors reads every set in `Vectors.featureSets`, and
   names the set in each check.
+- The vectors are smoltcp's behaviour. A step that smollet does differently
+  on purpose (ADR 0013) is listed in the replay's departures, with its
+  issue and what smollet does there instead; the first fix that changes a
+  vector step adds the list. None is listed yet.
 - `Lean.Data.Json` is for `Tests` only. `Smollet` imports core and Std alone
   (ADR 0003).
 
