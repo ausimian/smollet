@@ -98,8 +98,7 @@ returning them. smoltcp's `dequeue_many_with` with a closure that takes
 def dequeueMany (b : RingBuffer) (n : Nat) : RingBuffer × ByteArray :=
   let avail := b.offered
   let n := min n avail.size
-  let readAt := if b.capacity > 0 then (b.readAt + n) % b.capacity else 0
-  ({ b with readAt, length := b.length - n }, avail.extract 0 n)
+  ({ b with readAt := b.getIdx n, length := b.length - n }, avail.extract 0 n)
 
 /-- Dequeue up to `n` bytes, in up to two contiguous pieces.
 smoltcp's `dequeue_slice`. -/
@@ -167,7 +166,8 @@ def contents (b : RingBuffer) : ByteArray := b.readAllocated 0 b.length
 wrapping, with zeros elsewhere: how test vectors describe a buffer.
 `readAt` is reduced into range and `data` truncated to fit. -/
 def ofParts (capacity readAt : Nat) (data : ByteArray) : RingBuffer :=
-  let b := { new capacity with readAt := if capacity > 0 then readAt % capacity else 0 }
+  let b := new capacity
+  let b := { b with readAt := b.getIdx readAt }
   let (b, n) := b.writeUnallocated 0 data
   b.enqueueUnallocated n
 
