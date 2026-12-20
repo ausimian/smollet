@@ -80,7 +80,7 @@ def Cidr.containsAddr (c : Cidr) (a : IPAddr) : Bool :=
 structure Endpoint where
   addr : IPAddr
   port : UInt16
-  deriving DecidableEq, Inhabited
+  deriving DecidableEq, Inhabited, Hashable
 
 /-- What `listen` binds: smoltcp's `IpListenEndpoint`, where no address means
 any of the interface's. Its default, port 0, means not listening. -/
@@ -93,7 +93,7 @@ structure ListenEndpoint where
 structure Tuple where
   localEp : Endpoint
   remoteEp : Endpoint
-  deriving DecidableEq, Inhabited
+  deriving DecidableEq, Inhabited, Hashable
 
 /-! ## The context of a step -/
 

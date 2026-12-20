@@ -127,3 +127,19 @@ smoltcp's passes is argued at `Interface.egress`, not proved.
 `Tests/Interface.lean` runs the same connections with both, with and without
 a budget, and asks for the same packets every round, and for nothing left
 for a full pass after each egress.
+
+**The socket for a segment is found by its tuple
+([#64](https://github.com/ausimian/smollet/issues/64)).** smoltcp's
+`process_tcp` gives an arriving segment to the first socket of the set that
+`accepts` it. `Interface.connectionFor` asks only the slots indexed under
+the segment's four-tuple (`Interface.connections`) and the open slots
+without one (`Interface.untupled`), and takes the first of them that
+accepts it. No other slot can: a socket with a tuple accepts only segments
+for that tuple, and a closed one accepts none. So it finds the slot the walk
+finds (`Interface.connectionScan`) while the index agrees with the socket
+set (`Interface.indexWellFormed`), which every write to the socket set keeps
+by `Interface.reindex`. Neither is proved. `Tests/Interface.lean` checks the
+index after every step of its exchanges between interfaces, and every
+arriving segment's slot against the walk; and a connection's tuple taken
+again by a listener while the aborted connection still holds it, and
+sockets listening in the socket set.

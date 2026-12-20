@@ -137,6 +137,26 @@ def decEqIP (a b : IPAddr) : Decidable (a = b) := decidable_of_iff _ ipEq_iff
 @[csimp] theorem instDecidableEqIPAddr_eq : @instDecidableEqIPAddr = @decEqIP := by
   funext a b; exact Subsingleton.elim _ _
 
+/-! ## Hashing
+
+`Std.Net` gives its addresses no `Hashable`. The interface keys its
+connections by their four-tuples (#64), so these hash the fields, as
+`ipEq` compares them. -/
+
+instance : Hashable IPv4Addr where
+  hash a := hash (addrBits a)
+
+instance : Hashable IPv6Addr where
+  hash a :=
+    let s := a.segments
+    mixHash (mixHash (mixHash (hash s[0]) (hash s[1])) (mixHash (hash s[2]) (hash s[3])))
+      (mixHash (mixHash (hash s[4]) (hash s[5])) (mixHash (hash s[6]) (hash s[7])))
+
+instance : Hashable IPAddr where
+  hash
+    | .v4 a => mixHash 4 (hash a)
+    | .v6 a => mixHash 6 (hash a)
+
 /-! ## Lengths -/
 
 /-- The IP header's length without options: smoltcp's `IPV4_HEADER_LEN`

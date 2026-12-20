@@ -4,6 +4,7 @@ import Smollet.Wire.IPv6ExtHeader
 import Smollet.Wire.IPv6HopByHop
 import Smollet.TCP.Dispatch
 import Smollet.TCP.Isn
+import Std.Data.HashMap
 
 /-!
 # The interface
@@ -335,6 +336,24 @@ inductive Error where
   | noFreePort
   deriving DecidableEq, Repr, Inhabited
 
+/-- What the interface indexes a slot by, to find the socket for an
+arriving segment (#64): the socket's four-tuple, or none for an empty slot
+or a closed socket without one, which take no segment (`empty`). A socket that is
+open without a tuple, in LISTEN, is kept apart: it may take a segment for
+any tuple. -/
+inductive SlotKey where
+  | empty
+  | tuple (t : Tuple)
+  | untupled
+  deriving DecidableEq, Inhabited
+
+/-- The key of a slot holding `slot`, or of an empty one. -/
+def SlotKey.of : Option Slot → SlotKey
+  | some slot => match slot.socket.tuple with
+    | some t => .tuple t
+    | none => if slot.socket.state == .closed then .empty else .untupled
+  | none => .empty
+
 /-- The first ephemeral port, as IANA assigns them. -/
 def ephemeralFirst : UInt16 := 49152
 
@@ -355,6 +374,17 @@ structure Interface where
   changedListeners : Array ListenerHandle := #[]
   /-- The next `Slot.id` or `Listener.id`. -/
   nextId : Nat := 1
+  /-- The slots holding a socket with each four-tuple, so that an arriving
+  segment's socket is found without a walk of the socket set (#64). A tuple
+  is usually one slot's, but an aborted connection keeps its tuple until
+  its RST has gone, and a listener may make another with the same one. -/
+  connections : Std.HashMap Tuple (Array Nat) := {}
+  /-- The slots holding a socket that is open without a tuple, in order: a
+  socket in LISTEN, which no slot of the socket set normally holds. -/
+  untupled : Array Nat := #[]
+  /-- What `connections` and `untupled` hold each slot under, `SlotKey.empty`
+  past its end. -/
+  slotKeys : Array SlotKey := #[]
   deriving Inhabited
 
 namespace Interface
@@ -449,6 +479,44 @@ The shell's owner task holds the interface and updates it in place
 socket that is also referenced from the array would be copied, buffers and
 all. -/
 
+/-- Index the slot at `idx` under `key`, its slot's `SlotKey.of`, in place
+of what it was indexed under. -/
+def reindex (i : Interface) (idx : Nat) (key : SlotKey) : Interface :=
+  let old := i.slotKeys.getD idx .empty
+  if old == key then i
+  else
+    let connections := match old with
+      | .tuple t => match i.connections.get? t with
+        | some ks =>
+          let ks := ks.filter (· != idx)
+          if ks.isEmpty then i.connections.erase t else i.connections.insert t ks
+        | none => i.connections
+      | _ => i.connections
+    let connections := match key with
+      | .tuple t => connections.alter t fun ks => some ((ks.getD #[]).push idx)
+      | _ => connections
+    let untupled := if old == .untupled then i.untupled.filter (· != idx) else i.untupled
+    let untupled := if key == .untupled then (untupled.push idx).qsort (· < ·) else untupled
+    let slotKeys := if idx < i.slotKeys.size then i.slotKeys.set! idx key
+      else (i.slotKeys ++ Array.replicate (idx - i.slotKeys.size) SlotKey.empty).push key
+    { i with connections, untupled, slotKeys }
+
+/-- Whether `connections`, `untupled` and `slotKeys` agree with the socket
+set: each slot is indexed under its key and nowhere else. The tests check
+it after every step (`PROOF_DEBT.md`). -/
+def indexWellFormed (i : Interface) : Bool :=
+  let keyAt (k : Nat) : SlotKey := i.slotKeys.getD k .empty
+  let slotsAgree := (List.range (max i.sockets.size i.slotKeys.size)).all fun k =>
+    keyAt k == SlotKey.of (i.sockets[k]?.join)
+  let mapAgrees := i.connections.toList.all fun (t, ks) =>
+    !ks.isEmpty && ks.all (keyAt · == .tuple t) && ks.toList.Nodup
+  let mapCount := i.connections.fold (fun n _ ks => n + ks.size) 0
+  let tupled := i.slotKeys.toList.countP fun | .tuple _ => true | _ => false
+  let untupledAgrees := i.untupled.all (keyAt · == .untupled) &&
+    i.untupled.toList.Pairwise (· < ·) &&
+    i.untupled.size == i.slotKeys.toList.countP (· == .untupled)
+  slotsAgree && mapAgrees && mapCount == tupled && untupledAgrees
+
 /-- The socket in a slot. -/
 def socket? (i : Interface) (h : SocketHandle) : Option Socket :=
   match i.sockets[h.idx]? with
@@ -463,7 +531,8 @@ def socket? (i : Interface) (h : SocketHandle) : Option Socket :=
     match slot with
     | some slot =>
       let (slot, a) := f slot
-      ({ i with sockets := sockets.set! idx slot }, a)
+      let key := SlotKey.of slot
+      (({ i with sockets := sockets.set! idx slot }).reindex idx key, a)
     | none => ({ i with sockets := sockets.set! idx none }, dflt)
   else (i, dflt)
 
@@ -487,9 +556,12 @@ def slotId? (i : Interface) (h : SocketHandle) : Option Nat :=
 def addSocket (i : Interface) (s : Socket) : Interface × SocketHandle :=
   let slot : Slot := { socket := s, id := i.nextId }
   let i := { i with nextId := i.nextId + 1 }
+  let key := SlotKey.of (some slot)
   match i.sockets.findIdx? Option.isNone with
-  | some idx => ({ i with sockets := i.sockets.set! idx (some slot) }, ⟨idx⟩)
-  | none => ({ i with sockets := i.sockets.push (some slot) }, ⟨i.sockets.size⟩)
+  | some idx => (({ i with sockets := i.sockets.set! idx (some slot) }).reindex idx key, ⟨idx⟩)
+  | none =>
+    let idx := i.sockets.size
+    (({ i with sockets := i.sockets.push (some slot) }).reindex idx key, ⟨idx⟩)
 
 /-- Drop the slot at `idx` if its socket is finished with, and its entry in
 any queue. It is finished with once it has closed and sent its last
@@ -505,9 +577,9 @@ def prune (i : Interface) (idx : Nat) : Interface :=
     let closed := s.state == .closed && s.tuple.isNone
     if s.state == .listen || (closed && (slot.released || queued)) then
       let i := i.markSocket idx
-      { i with sockets := i.sockets.set! idx none,
-               listeners := i.listeners.map (Option.map fun l =>
-                 { l with queue := l.queue.filter (·.idx != idx) }) }
+      let listeners := i.listeners.map (Option.map fun l =>
+        { l with queue := l.queue.filter (·.idx != idx) })
+      ({ i with sockets := i.sockets.set! idx none, listeners }).reindex idx .empty
     else i
   | _ => i
 
@@ -668,10 +740,7 @@ def connectSocket (i : Interface) (now : Instant) (s : Socket) (remote : Endpoin
       | some r => pure r
       | none => throw .noFreePort
   let tuple : Tuple := { localEp := { addr, port }, remoteEp := remote }
-  if i.sockets.any (fun
-      | some slot => slot.socket.tuple == some tuple
-      | none => false) then
-    throw .addressInUse
+  if i.connections.contains tuple then throw .addressInUse
   let cx := i.context now (isnFor i.isnSecret now tuple.localEp remote)
   match s.connect cx remote { addr := some addr, port } with
   | .ok s => return (i, s)
@@ -692,7 +761,8 @@ def connectAt (i : Interface) (now : Instant) (h : SocketHandle) (remote : Endpo
   let some slot := i.sockets[h.idx]?.join | throw .invalidState
   let (i, s) ← i.connectSocket now slot.socket remote slot.bound
   let slot := { slot with socket := s, opened := true, closedBy := none, errorReported := false }
-  return ({ i with sockets := i.sockets.set! h.idx (some slot) }).markSocket h.idx
+  let key := SlotKey.of (some slot)
+  return (({ i with sockets := i.sockets.set! h.idx (some slot) }).reindex h.idx key).markSocket h.idx
 
 /-! ### Arriving packets -/
 
@@ -747,6 +817,30 @@ def closedByTimeout (before : State) (after : Socket) : Option CloseReason :=
   | .closed | .listen | .timeWait => none
   | _ => if after.state == .closed && after.tuple.isSome then some .timedOut else none
 
+/-- The first slot, in slot order, whose socket `accepts` a segment from
+`src` to `dst`, as smoltcp's walk of its socket set finds it
+(`connectionScan`). Only the slots indexed under the segment's tuple, and
+the open slots without one, can accept it, so only those are asked (#64). -/
+def connectionFor (i : Interface) (src dst : IPAddr) (repr : TcpRepr) : Option Nat :=
+  let key : Tuple := { localEp := { addr := dst, port := repr.dstPort },
+                       remoteEp := { addr := src, port := repr.srcPort } }
+  let accepts (k : Nat) : Bool := match i.sockets[k]? with
+    | some (some slot) => slot.socket.accepts src dst repr
+    | _ => false
+  let first (best : Option Nat) (k : Nat) : Option Nat :=
+    match best with
+    | some b => if k < b && accepts k then some k else best
+    | none => if accepts k then some k else none
+  let best := (i.connections.getD key #[]).foldl first none
+  i.untupled.foldl first best
+
+/-- The first slot whose socket `accepts` a segment, by a walk of the socket
+set: what `connectionFor` finds, as smoltcp's `process_tcp` finds it. -/
+def connectionScan (i : Interface) (src dst : IPAddr) (repr : TcpRepr) : Option Nat :=
+  i.sockets.findIdx? fun
+    | some slot => slot.socket.accepts src dst repr
+    | none => false
+
 /-- smoltcp's `process_tcp`, with the listeners of ADR 0004, for a segment
 from `src` to `dst`, both of one family. -/
 def processTcp (i : Interface) (now : Instant) (src dst : IPAddr) (payload : ByteArray) :
@@ -757,10 +851,7 @@ def processTcp (i : Interface) (now : Instant) (src dst : IPAddr) (payload : Byt
   let localEp : Endpoint := { addr := dst, port := repr.dstPort }
   let remoteEp : Endpoint := { addr := src, port := repr.srcPort }
   -- Connections first.
-  let idx? := i.sockets.findIdx? fun
-    | some slot => slot.socket.accepts src dst repr
-    | none => false
-  if let some idx := idx? then
+  if let some idx := i.connectionFor src dst repr then
     let (i, reply) := i.withSlot idx none fun slot =>
       let s := slot.socket
       let isn := if s.state == .listen then isnFor i.isnSecret now localEp remoteEp else ⟨0⟩
