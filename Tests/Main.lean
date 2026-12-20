@@ -7,6 +7,7 @@ import Tests.RingVectors
 import Tests.Engine
 import Tests.Invariants
 import Tests.Interface
+import Tests.InterfaceIPv6
 import Tests.Stack
 import Tests.Socket
 
@@ -21,4 +22,5 @@ def main : IO UInt32 :=
     ("rtt estimator", Congestion.rtt), ("timer", Congestion.timer), ("reno", Congestion.reno),
     ("vectors", Replay.suite), ("engine", Engine.suite),
     ("invariants", Invariants.suite), ("interface", Interface.suite),
+    ("interface over ipv6", InterfaceIPv6.suite),
     ("stack", Stack.suite), ("socket api", Socket.suite)]

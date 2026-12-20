@@ -1,0 +1,406 @@
+import Smollet
+import Tests.Harness
+import Tests.Interface
+
+/-!
+# The interface over IPv6
+
+smoltcp 0.14.0's IPv6 interface tests that run on `medium-ip`, ported from
+`iface/interface/tests/ipv6.rs`, with `tcp_not_accepted` from
+`iface/interface/tests/mod.rs`. Then smollet's own checks: smoltcp's quirks
+(`Interface.processIpv6` and the functions it calls), the error replies'
+size, an interface with no IPv6 address, and TCP over IPv6.
+
+Each ported test runs on `Interface.setup`, smoltcp's `setup` for an IP
+medium with both families: 192.168.1.1/24, 127.0.0.1/8, fe80::1/64, ::1/128
+and fdbe::1/64. The byte fixtures are smoltcp's, checksums included.
+
+## Left out
+
+- `any_ip`, all but its first half: smollet has no routing table and no
+  `any_ip` (ADR 0001). Its packet's parse, and its drop with no route, are
+  ported.
+- `ndisc_neighbor_advertisement_ethernet`,
+  `ndisc_neighbor_advertisement_ethernet_multicast_addr`,
+  `ndisc_neighbor_advertisement_ieee802154` and
+  `test_handle_valid_ndisc_request`: Ethernet or 802.15.4 only. On an IP
+  medium smoltcp ignores neighbour discovery, which the checks below pin.
+- `test_router_advertisement`: `proto-ipv6-slaac`, and Ethernet.
+- `test_icmp_reply_size`: `socket-udp`. The cap it checks, an error that
+  fits IPv6's minimum MTU, is checked below with an unknown next header in
+  place of UDP to a closed port.
+- `test_join_ipv6_multicast_group`: joining groups, which smollet does not
+  do: without `multicast` smoltcp joins none, and has only `ff02::1` and
+  `has_solicited_node`.
+- `test_handle_valid_multicast_query` and
+  `test_solicited_node_multicast_autojoin`: `multicast`, and Ethernet.
+- `get_source_address`, `get_source_address_only_link_local` and
+  `get_source_address_empty_interface`: ported in `Tests/Addr.lean`.
+- From `tests/mod.rs`: `test_new_panic` (Ethernet and a hardware address)
+  and `test_handle_udp_broadcast` (`socket-udp`). `tcp_listen_drops_unspecified_src`
+  is in `Tests/Interface.lean`.
+-/
+
+namespace Smollet.Tests.InterfaceIPv6
+
+open Smollet Smollet.Wire Smollet.TCP
+open Smollet.Tests.Interface (setup t0 ba seg replyTcp isNone exchange)
+open Std.Net (IPAddr IPv6Addr)
+
+instance : Repr IPv6Addr := ⟨fun a _ => toString (IPAddr.v6 a)⟩
+
+def v6 (a b c d e f g h : UInt16) : IPv6Addr := IPv6Addr.ofParts a b c d e f g h
+
+def me : IPv6Addr := v6 0xfdbe 0 0 0 0 0 0 1
+def peer : IPv6Addr := v6 0xfdbe 0 0 0 0 0 0 2
+def ll1 : IPv6Addr := v6 0xfe80 0 0 0 0 0 0 1
+def ll2 : IPv6Addr := v6 0xfe80 0 0 0 0 0 0 2
+def unspecified : IPv6Addr := v6 0 0 0 0 0 0 0 0
+
+/-- An IPv6 packet's bytes. -/
+def frame (src dst : IPv6Addr) (nextHeader : IpProtocol) (payload : ByteArray) : ByteArray :=
+  Ipv6Repr.emit { src, dst, nextHeader, payloadLen := payload.size, hopLimit := 64 } payload
+
+/-- Whether `e` is `.ok a`. -/
+def okIs {ε α : Type} [BEq α] (e : Except ε α) (a : α) : Bool :=
+  match e with
+  | .ok x => x == a
+  | .error _ => false
+
+/-- What the five-address interface answers. -/
+def answer (b : ByteArray) : Option IpPacket := (setup.ingress t0 b).2
+
+/-- An ICMPv6 message's bytes from `src` to `dst`, with a fresh checksum:
+for messages smollet does not build, such as neighbour discovery. -/
+def icmpRaw (src dst : IPv6Addr) (l : List UInt8) : ByteArray :=
+  let z := (l.set 2 0).set 3 0
+  let c := ~~~ Checksum.combine [pseudoHeader (.v6 src) (.v6 dst) .icmpv6 z.length,
+    Checksum.data (ba z)]
+  ba ((z.set 2 (hi8 c)).set 3 (lo8 c))
+
+/-- An echo request from `src` to `dst`, in an IPv6 packet. -/
+def echo (src dst : IPv6Addr) (data : List UInt8 := [1, 2, 3]) : ByteArray :=
+  frame src dst .icmpv6 ((Icmpv6Repr.echoRequest 7 9 (ba data)).emit src dst)
+
+/-- The reply from `src` to `dst` that `echo dst src` draws. -/
+def echoReply (src dst : IPv6Addr) (data : List UInt8 := [1, 2, 3]) : Option IpPacket :=
+  some (IpPacket.icmpv6 src dst (.echoReply 7 9 (ba data)))
+
+/-- The parameter problem in a reply, as its header, reason, pointer, quoted
+header and quote. -/
+def paramProblem? : Option IpPacket → Option (Ipv6Repr × UInt8 × UInt32 × Ipv6Repr × List UInt8)
+  | some (.ipv6 h (.icmpv6 (.paramProblem reason pointer q d))) => some (h, reason, pointer, q, d.bytes)
+  | _ => none
+
+/-! ## smoltcp's interface tests -/
+
+/-- "Lorem Ipsum" in an echo request from fdbe::2 to fdbe::1, after a
+hop-by-hop header: smoltcp's fixture. -/
+def loremEcho : List UInt8 :=
+  [0x80, 0x0, 0x2c, 0x88, 0x0, 0x2a, 0x1, 0xa4, 0x4c, 0x6f, 0x72, 0x65, 0x6d, 0x20, 0x49, 0x70,
+   0x73, 0x75, 0x6d]
+
+def header (len : UInt8) (nh : UInt8) (dst : List UInt8) : List UInt8 :=
+  [0x60, 0x0, 0x0, 0x0, 0x0, len, nh, 0x40, 0xfd, 0xbe, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
+   0x0, 0x0, 0x0, 0x0, 0x0, 0x2] ++ dst
+
+def dstMe : List UInt8 := [0xfd, 0xbe, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x1]
+def dstAllNodes : List UInt8 := [0xff, 0x02, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x1]
+
+/-- smoltcp's hop-by-hop fixtures: a PadN, an option of type `t`, a PadN,
+then `loremEcho`. -/
+def hbhFixture (t : UInt8) (dst : List UInt8) : List UInt8 :=
+  header 0x1b 0x0 dst ++ [0x3a, 0x0, 0x1, 0x0, t, 0x0, 0x1, 0x0] ++ loremEcho
+
+def lorem : List UInt8 := [0x4c, 0x6f, 0x72, 0x65, 0x6d, 0x20, 0x49, 0x70, 0x73, 0x75, 0x6d]
+
+def ported : TestM Unit := do
+  -- any_ip, first half: an empty echo request to fdbe::3, not the interface's
+  let anyIp := header 0x8 0x3a [0xfd, 0xbe, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
+    0x0, 0x3] ++ [0x80, 0x0, 0x84, 0x3a, 0x0, 0x0, 0x0, 0x0]
+  let fdbe3 := v6 0xfdbe 0 0 0 0 0 0 3
+  check "any_ip: parse" (match Ipv6Repr.parse (ba anyIp) with
+    | .ok (h, p) => h == { src := peer, dst := fdbe3, hopLimit := 64, nextHeader := .icmpv6, payloadLen := 8 }
+        && okIs (Icmpv6Repr.parse h.src h.dst p) (.echoRequest 0 0 .empty)
+    | .error _ => false)
+  check "any_ip: not for us, no route" (isNone (answer (ba anyIp)))
+  -- multicast_source_address
+  check "multicast source address" (isNone (answer (ba ([0x60, 0x0, 0x0, 0x0, 0x0, 0x0, 0xc, 0x40, 0xff,
+    0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x1] ++ dstMe))))
+  -- hop_by_hop_skip_with_icmp: a PadN and an option of type 0x0f, skipped
+  check "hop-by-hop skip with icmp" (answer (ba (hbhFixture 0x0f dstMe)) ==
+    some (IpPacket.icmpv6 me peer (.echoReply 42 420 (ba lorem))))
+  checkEq "hop-by-hop skip with icmp: payload length"
+    ((answer (ba (hbhFixture 0x0f dstMe))).map IpPacket.bufferLen) (some (40 + 19))
+  -- hop_by_hop_discard_with_icmp: type 0x40, discarded
+  check "hop-by-hop discard with icmp" (isNone (answer (ba (hbhFixture 0x40 dstMe))))
+  -- hop_by_hop_discard_param_problem: type 0xc0, then 0x40 and a PadN; the
+  -- first decides, discarding with a parameter problem
+  let quoted (t : UInt8) := [0x3a, 0x0, t, 0x0, 0x40, 0x0, 0x1, 0x0] ++ loremEcho
+  let pp (t : UInt8) (dst : IPv6Addr) : Option IpPacket :=
+    some (IpPacket.icmpv6 me peer (.paramProblem Icmpv6ParamProblem.unrecognizedOption 40
+      { src := peer, dst, nextHeader := .hopByHop, payloadLen := 27, hopLimit := 64 } (ba (quoted t))))
+  let got := answer (ba (header 0x1b 0x0 dstMe ++ quoted 0xC0))
+  check "hop-by-hop discard param problem" (got == pp 0xC0 me)
+  checkEq "hop-by-hop discard param problem: payload length"
+    ((paramProblem? got).map (·.1.payloadLen)) (some 75)
+  -- hop_by_hop_discard_with_multicast: type 0x80 answers even a multicast destination
+  let got := answer (ba (header 0x1b 0x0 dstAllNodes ++ quoted 0x80))
+  check "hop-by-hop discard with multicast" (got == pp 0x80 (v6 0xff02 0 0 0 0 0 0 1))
+  -- imcp_empty_echo_request
+  let empty := header 0x8 0x3a dstMe ++ [0x80, 0x0, 0x84, 0x3c, 0x0, 0x0, 0x0, 0x0]
+  check "empty echo request: parse" (match Ipv6Repr.parse (ba empty) with
+    | .ok (h, p) => okIs (Icmpv6Repr.parse h.src h.dst p) (.echoRequest 0 0 .empty)
+    | .error _ => false)
+  check "empty echo request" (answer (ba empty) == some (IpPacket.icmpv6 me peer (.echoReply 0 0 .empty)))
+  -- icmp_echo_request
+  let req := header 0x13 0x3a dstMe ++ loremEcho
+  check "echo request" (answer (ba req) == some (IpPacket.icmpv6 me peer (.echoReply 42 420 (ba lorem))))
+  -- icmp_echo_reply_as_input
+  let rep := header 0x13 0x3a dstMe ++ [0x81, 0x0, 0x2d, 0x56, 0x0, 0x0, 0x0, 0x0] ++ lorem
+  check "echo reply as input: parse" (match Ipv6Repr.parse (ba rep) with
+    | .ok (h, p) => okIs (Icmpv6Repr.parse h.src h.dst p) (.echoReply 0 0 (ba lorem))
+    | .error _ => false)
+  check "echo reply as input" (isNone (answer (ba rep)))
+  -- unknown_proto_with_multicast_dst_address and unknown_proto: next header 0x0c
+  -- draws a parameter problem, whatever the destination
+  let unknownPP (dst : IPv6Addr) : Option IpPacket :=
+    some (IpPacket.icmpv6 me peer (.paramProblem Icmpv6ParamProblem.unrecognizedNxtHdr 40
+      { src := peer, dst, nextHeader := ⟨0x0c⟩, payloadLen := 0, hopLimit := 64 } .empty))
+  let got := answer (ba (header 0x0 0xc dstAllNodes))
+  check "unknown proto with multicast dst" (got == unknownPP (v6 0xff02 0 0 0 0 0 0 1))
+  checkEq "unknown proto with multicast dst: payload length" ((paramProblem? got).map (·.1.payloadLen))
+    (some 48)
+  check "unknown proto" (answer (ba (header 0x0 0xc dstMe)) == unknownPP me)
+  -- test_solicited_node_addrs
+  let more : Interface := { setup with addresses :=
+    [{ address := .v6 (v6 0xfe80 0 0 0 1 2 0 2), prefixLen := 64 },
+     { address := .v6 (v6 0xfe80 0 0 0 3 4 0 0xffff), prefixLen := 64 }] ++ setup.addresses }
+  checkEq "solicited node addresses"
+    ([v6 0xff02 0 0 0 0 1 0xff00 0x0002, v6 0xff02 0 0 0 0 1 0xff00 0xffff,
+      v6 0xff02 0 0 0 0 1 0xff00 0x0003].map more.hasSolicitedNode)
+    [true, true, false]
+  -- tcp_not_accepted (tests/mod.rs): a SYN to a closed port from fe80::2 draws an RST
+  let syn := { seg 4242 4243 .syn (0 - 10001) with windowLen := 256 }
+  let rst : TcpRepr := { seg 4243 4242 .rst 0 (some (0 - 10000)) with windowLen := 0 }
+  let expected := some (IpPacket.ipv6
+    { src := ll1, dst := ll2, nextHeader := .tcp, payloadLen := 20, hopLimit := 64 } (.tcp rst))
+  check "tcp not accepted" ((setup.processTcp t0 (.v6 ll2) (.v6 ll1) (syn.emit (.v6 ll2) (.v6 ll1))).2 ==
+    expected)
+  check "tcp not accepted, through ingress"
+    (answer (frame ll2 ll1 .tcp (syn.emit (.v6 ll2) (.v6 ll1))) == expected)
+  check "tcp not accepted: unspecified destination"
+    (isNone (setup.processTcp t0 (.v6 ll2) (.v6 unspecified) (syn.emit (.v6 ll2) (.v6 unspecified))).2)
+
+/-! ## smoltcp's quirks -/
+
+def quirks : TestM Unit := do
+  let allNodes := v6 0xff02 0 0 0 0 0 0 1
+  let fdbe3 := v6 0xfdbe 0 0 0 0 0 0 3
+  -- Destinations: ours, ::1, ff02::1 and a solicited-node group are answered;
+  -- an echo to a multicast group comes from the address chosen for the source.
+  check "echo to ::1" (answer (echo peer ipv6Loopback) == echoReply ipv6Loopback peer)
+  check "echo to fe80::1" (answer (echo ll2 ll1) == echoReply ll1 ll2)
+  check "echo to all nodes" (answer (echo peer allNodes) == echoReply me peer)
+  check "echo to all nodes from fe80::2" (answer (echo ll2 allNodes) == echoReply ll1 ll2)
+  check "echo to a solicited-node group"
+    (answer (echo peer (v6 0xff02 0 0 0 0 1 0xff00 1)) == echoReply me peer)
+  check "echo not for us" (isNone (answer (echo peer fdbe3)))
+  check "echo to all routers" (isNone (answer (echo peer (v6 0xff02 0 0 0 0 0 0 2))))
+  -- has_solicited_node compares the last 16 bits alone: any destination
+  -- ending in :1, unicast included, is taken for the interface's, and
+  -- answered from that address.
+  let foreign := v6 0x2001 0xdb8 0 0 0 0 0 1
+  check "solicited node, low bits only: unicast answered"
+    (answer (echo peer foreign) == echoReply foreign peer)
+  check "solicited node, low bits only: wrong prefix"
+    (setup.hasSolicitedNode (v6 0xff02 0 0 0 0 1 0xffaa 1))
+  check "solicited node: not ::1" (!({ setup with addresses :=
+    [{ address := .v6 ipv6Loopback, prefixLen := 128 }] } : Interface).hasSolicitedNode ipv6Loopback)
+  -- A source that is not unicast is dropped.
+  check "unspecified source" (isNone (answer (echo unspecified me)))
+  check "multicast source" (isNone (answer (echo allNodes me)))
+  -- The hop-by-hop header is processed before the destination is checked:
+  -- a packet for another host draws a parameter problem from that host's address.
+  let hbh (opts : List UInt8) (rest : List UInt8) (nh : UInt8 := 0x3a) := ba ([nh, 0x0] ++ opts ++ rest)
+  let echoBytes (dst : IPv6Addr) := ((Icmpv6Repr.echoRequest 7 9 (ba [1, 2, 3])).emit peer dst).bytes
+  match paramProblem? (answer (frame peer fdbe3 .hopByHop (hbh [0xc0, 0, 1, 2, 0, 0] (echoBytes fdbe3)))) with
+  | some (h, reason, pointer, _, _) =>
+    checkEq "hop-by-hop before destination" (h.src, h.dst, reason, pointer)
+      (fdbe3, peer, Icmpv6ParamProblem.unrecognizedOption, 40)
+  | none => check "hop-by-hop before destination" false
+  -- A type whose bits say unicast only draws nothing for a multicast destination.
+  check "hop-by-hop 0xc0 to multicast"
+    (isNone (answer (frame peer allNodes .hopByHop (hbh [0xc0, 0, 1, 2, 0, 0] (echoBytes allNodes)))))
+  -- Only four options are looked at: an unknown fifth is never acted on.
+  check "hop-by-hop: a fourth option counts"
+    ((paramProblem? (answer (frame peer me .hopByHop (hbh [0, 0, 0, 0x80, 0, 0] (echoBytes me))))).isSome)
+  check "hop-by-hop: a fifth option does not"
+    (answer (frame peer me .hopByHop (hbh [0, 0, 0, 0, 0x80, 0] (echoBytes me))) == echoReply me peer)
+  -- A router alert is skipped; a malformed header or option drops the packet.
+  check "hop-by-hop: router alert"
+    (answer (frame peer me .hopByHop (hbh [5, 2, 0, 0, 1, 0] (echoBytes me))) == echoReply me peer)
+  check "hop-by-hop: router alert of length 3"
+    (isNone (answer (frame peer me .hopByHop (hbh [5, 3, 0, 0, 0, 0] (echoBytes me)))))
+  check "hop-by-hop: shorter than 8 bytes" (isNone (answer (frame peer me .hopByHop (ba [0x3a, 0, 1, 0]))))
+  check "hop-by-hop: longer than the packet"
+    (isNone (answer (frame peer me .hopByHop (ba [0x3a, 1, 1, 4, 0, 0, 0, 0]))))
+  check "hop-by-hop: an option past the header"
+    (isNone (answer (frame peer me .hopByHop (hbh [1, 5, 0, 0, 0, 0] (echoBytes me)))))
+  -- After a hop-by-hop header, an unknown next header's parameter problem
+  -- quotes the packet's own header and what followed the hop-by-hop header,
+  -- and points at byte 40.
+  let udp := [0, 1, 0, 2, 0, 8, 0, 0]
+  match paramProblem? (answer (frame peer me .hopByHop (hbh [1, 4, 0, 0, 0, 0] udp 17))) with
+  | some (h, reason, pointer, q, d) =>
+    checkEq "hop-by-hop then udp" (h.payloadLen, reason, pointer, q.nextHeader, q.payloadLen, d)
+      (8 + 40 + 8, Icmpv6ParamProblem.unrecognizedNxtHdr, 40, .hopByHop, 16, udp)
+  | none => check "hop-by-hop then udp" false
+  -- Without socket-udp, UDP draws a parameter problem, as do fragment, routing
+  -- and other extension headers, ICMPv4 and no next header.
+  checkEq "next headers answered"
+    ([IpProtocol.udp, .ipv6Frag, .ipv6Route, .ipv6NoNxt, .icmp, ⟨60⟩, .hopByHop].map fun nh =>
+      (paramProblem? (answer (frame peer me nh (ba udp)))).map (·.2.1))
+    [some 1, some 1, some 1, some 1, some 1, some 1, none]
+  check "udp to all nodes" ((paramProblem? (answer (frame peer allNodes .udp (ba udp)))).isSome)
+  -- An error quotes as much as fits IPv6's minimum MTU, 1280 bytes.
+  let big := ba (List.replicate 1300 7)
+  match answer (frame peer me ⟨0x0c⟩ big) with
+  | some p@(.ipv6 h (.icmpv6 (.paramProblem _ _ q d))) =>
+    checkEq "reply size" (d.size, h.payloadLen, p.bufferLen, q.payloadLen) (1192, 1240, 1280, 1300)
+  | _ => check "reply size" false
+  checkEq "reply over the mtu dropped"
+    (isNone ({ setup with ipMtu := 1279 }.ingress t0 (frame peer me ⟨0x0c⟩ big)).2) true
+  -- Neighbour discovery, MLD and other ICMPv6 messages are ignored.
+  checkEq "icmpv6 ignored"
+    ([[135, 0, 0, 0, 0, 0, 0, 0] ++ (ipv6Bytes me), [136, 0, 0, 0, 0x40, 0, 0, 0] ++ ipv6Bytes ll2,
+      [133, 0, 0, 0, 0, 0, 0, 0], [134, 0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      [130, 0, 0, 0, 0, 0, 0, 0] ++ List.replicate 16 0, [143, 0, 0, 0, 0, 0, 0, 0],
+      [1, 4, 0, 0, 0, 0, 0, 0] ++ List.replicate 40 0, [200, 0, 0, 0, 0, 0, 0, 0]].map fun l =>
+      isNone (answer (frame peer me .icmpv6 (icmpRaw peer me l))))
+    (List.replicate 8 true)
+  check "bad icmpv6 checksum" (isNone (answer ((echo peer me).set! 42 0)))
+  -- The first four bits choose the family; IPv6 headers that fail to parse are dropped.
+  let good := echo peer me
+  check "version 5" (isNone (answer (good.set! 0 0x50)))
+  check "truncated header" (isNone (answer (good.extract 0 39)))
+  check "payload length past the packet" (isNone (answer (good.set! 5 0xff)))
+
+/-! ## An interface with IPv4 addresses alone
+
+What every stack has until the stack takes IPv6 addresses (#42): smoltcp
+with `proto-ipv6` and no IPv6 address. It accepts packets for `::1` and
+`ff02::1`, and answers them from `::1`. -/
+
+def v4only : TestM Unit := do
+  let i : Interface := { setup with addresses := setup.addresses.take 2 }
+  let allNodes := v6 0xff02 0 0 0 0 0 0 1
+  let ans (b : ByteArray) := (i.ingress t0 b).2
+  check "echo to ::1" (ans (echo peer ipv6Loopback) == echoReply ipv6Loopback peer)
+  check "echo to all nodes" (ans (echo peer allNodes) == echoReply ipv6Loopback peer)
+  check "echo to fdbe::1" (isNone (ans (echo peer me)))
+  check "no solicited-node group" (isNone (ans (echo peer (v6 0xff02 0 0 0 0 1 0xff00 1))))
+  match paramProblem? (ans (frame peer allNodes ⟨0x0c⟩ .empty)) with
+  | some (h, reason, _, _, _) =>
+    checkEq "unknown next header to all nodes" (h.src, h.dst, reason)
+      (ipv6Loopback, peer, Icmpv6ParamProblem.unrecognizedNxtHdr)
+  | none => check "unknown next header to all nodes" false
+  -- A SYN to ::1 reaches a listener on any address and queues a connection,
+  -- but ::1 is not the interface's address, so `prepare` forgets the
+  -- connection without sending its SYN|ACK, and frees its slot.
+  let .ok tmpl := (Socket.new 1024 1024).listen { port := 80 } | check "listen" false
+  let .ok (i, l) := i.listen tmpl 4 | check "listen" false
+  let syn := seg 4000 80 .syn 100
+  let (i, reply) := i.ingress t0 (frame peer ipv6Loopback .tcp (syn.emit (.v6 peer) (.v6 ipv6Loopback)))
+  checkEq "syn to ::1: queued" (isNone reply, (i.listener? l).map (·.queue.size),
+    (i.sockets.filter Option.isSome).size) (true, some 1, 1)
+  let (i, out) := i.egress t0
+  checkEq "syn to ::1: forgotten" (out.size, (i.listener? l).map (·.queue.size),
+    (i.sockets.filter Option.isSome).size) (0, some 0, 0)
+
+/-! ## TCP over IPv6 -/
+
+def tcp : TestM Unit := do
+  let syn := { seg 4000 80 .syn 100 with maxSegSize := some 1440 }
+  -- A listener on any address accepts a SYN over IPv6; the SYN-ACK goes in an
+  -- IPv6 packet with a hop limit of 64 and a flow label of 0.
+  let .ok tmpl := (Socket.new 1024 1024).listen { port := 80 } | check "listen" false
+  let .ok (i, l) := setup.listen tmpl 4 | check "listen" false
+  let (i, reply) := i.ingress t0 (frame peer me .tcp (syn.emit (.v6 peer) (.v6 me)))
+  check "syn: no immediate reply" (isNone reply)
+  checkEq "syn: queued" ((i.listener? l).map (·.queue.size)) (some 1)
+  let (i, out) := i.egress t0
+  match out.toList with
+  | [p@(.ipv6 h (.tcp r))] =>
+    checkEq "syn-ack header" (h.src, h.dst, h.nextHeader, h.hopLimit, h.payloadLen)
+      (me, peer, .tcp, 64, r.headerLen)
+    checkEq "syn-ack" (r.control, r.ackNumber, r.maxSegSize) (.syn, some ⟨101⟩, some (1500 - 40 - 20))
+    checkEq "syn-ack: version, traffic class and flow label" (p.emit.bytes.take 4) [0x60, 0, 0, 0]
+    check "syn-ack parses" (match Ipv6Repr.parse p.emit with
+      | .ok (h', payload) => h' == h && okIs (TcpRepr.parse (.v6 h.src) (.v6 h.dst) payload) r
+      | .error _ => false)
+  | _ => check "syn-ack" false
+  -- The handshake completes over IPv6.
+  let some r := out.toList.head? >>= (replyTcp ∘ some) | check "syn-ack" false
+  let ack := seg 4000 80 .none 101 (some (r.seqNumber.val + 1))
+  let (i, _) := i.ingress t0 (frame peer me .tcp (ack.emit (.v6 peer) (.v6 me)))
+  let (i, c) := i.accept l
+  match c with
+  | some h =>
+    checkEq "accepted" ((i.socket? h).map fun s => (s.state, s.remoteEndpoint.map (·.addr)))
+      (some (State.established, some (IPAddr.v6 peer)))
+  | none => check "accepted" false
+  -- smoltcp checks neither address of a segment for being unicast: a listener
+  -- on any address takes a SYN sent to ff02::1.
+  let .ok (i, l) := setup.listen tmpl 4 | check "listen" false
+  let allNodes := v6 0xff02 0 0 0 0 0 0 1
+  let (i, _) := i.ingress t0 (frame peer allNodes .tcp (syn.emit (.v6 peer) (.v6 allNodes)))
+  checkEq "syn to all nodes: queued" ((i.listener? l).map (·.queue.size)) (some 1)
+  -- connect chooses an IPv6 source as smoltcp does, and the SYN goes out
+  -- over IPv6; one too long for the MTU is dropped.
+  let .ok (i, h) := setup.connect t0 (Socket.new 64 64) { addr := .v6 ll2, port := 80 }
+    | check "connect" false
+  checkEq "connect: source" ((i.socket? h).bind (·.localEndpoint) |>.map (·.addr)) (some (.v6 ll1))
+  checkEq "connect: syn over IPv6" ((i.egress t0).2.toList.map fun
+    | .ipv6 h _ => some (h.src, h.dst)
+    | .ipv4 _ _ => none) [some (ll1, ll2)]
+  let .ok (small, _) := ({ setup with ipMtu := 60 } : Interface).connect t0 (Socket.new 64 64)
+    { addr := .v6 ll2, port := 80 } | check "connect" false
+  checkEq "connect: over the mtu" (small.egress t0).2.size 0
+  -- Two interfaces over IPv6: a connection, data, and a close.
+  let client : Interface :=
+    { setup with addresses := [{ address := .v6 (v6 0x2001 0xdb8 0 0 0 0 0 0x10), prefixLen := 64 }],
+                 nextPort := 50000 }
+  let server : Interface :=
+    { setup with addresses := [{ address := .v6 (v6 0x2001 0xdb8 0 0 0 0 0 0x20), prefixLen := 64 }],
+                 isnSecret := { k0 := 1, k1 := 2 } }
+  let .ok tmpl := (Socket.new 4096 4096).listen { port := 7 } | check "listen" false
+  let .ok (server, l) := server.listen tmpl 8 | check "listen" false
+  let .ok (client, c) := client.connect t0 (Socket.new 4096 4096)
+    { addr := .v6 (v6 0x2001 0xdb8 0 0 0 0 0 0x20), port := 7 } | check "connect" false
+  let (client, server, now, bad) := exchange client server t0
+  checkEq "two interfaces: invariants" bad []
+  checkEq "two interfaces: client established" ((client.socket? c).map (·.state)) (some .established)
+  let (server, s?) := server.accept l
+  let some s := s? | check "two interfaces: accept" false
+  let msg := ba (List.range 3000 |>.map (·.toUInt8))
+  let client := client.modifySocket c fun sock => match sock.sendSlice msg with
+    | .ok (sock, _) => sock
+    | .error _ => sock
+  let (client, server, now, bad) := exchange client server now
+  checkEq "two interfaces: invariants after data" bad []
+  checkEq "two interfaces: data arrives" ((server.socket? s).map fun sock => match sock.recvSlice 4096 with
+    | .ok (_, d) => d.data
+    | .error _ => #[]) (some msg.data)
+  let client := client.modifySocket c Socket.close
+  let (_, server, _, bad) := exchange client server now 30
+  checkEq "two interfaces: invariants after close" bad []
+  checkEq "two interfaces: server close-wait" ((server.socket? s).map (·.state)) (some .closeWait)
+
+def suite : TestM Unit := do
+  ported
+  quirks
+  v4only
+  tcp
+
+end Smollet.Tests.InterfaceIPv6

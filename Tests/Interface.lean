@@ -4,11 +4,16 @@ import Tests.Harness
 /-!
 # The interface
 
-smoltcp 0.14.0's interface tests that apply to smollet's feature set
-(`medium-ip`, `proto-ipv4`, `socket-tcp`, `auto-icmp-echo-reply`), ported
-from `iface/interface/tests`, then smollet's own: TCP demultiplexing and
-RSTs, listeners and their backlog, connecting, sending, and two interfaces
-talking to each other.
+smoltcp 0.14.0's IPv4 interface tests that apply to smollet's feature set
+(`medium-ip`, `proto-ipv4`, `proto-ipv6`, `socket-tcp`,
+`auto-icmp-echo-reply`), ported from `iface/interface/tests`, then
+smollet's own: TCP demultiplexing and RSTs, listeners and their backlog,
+connecting, sending, and two interfaces talking to each other. The IPv6
+tests are in `Tests/InterfaceIPv6.lean`.
+
+Enabling `proto-ipv6` changes nothing in smoltcp's IPv4 path but the
+addresses its tests' `setup` gives the interface; these run on the same
+five, and pass as they did on the two IPv4 addresses alone.
 -/
 
 namespace Smollet.Tests.Interface
@@ -23,10 +28,15 @@ def addr (a b c d : UInt8) : IPv4Addr := ⟨#v[a, b, c, d]⟩
 
 def ba (l : List UInt8) : ByteArray := ofBytes l
 
-/-- smoltcp's test `setup` for IPv4: 192.168.1.1/24 and 127.0.0.1/8. -/
+/-- smoltcp's test `setup` with `proto-ipv4` and `proto-ipv6`: 192.168.1.1/24,
+127.0.0.1/8, fe80::1/64, ::1/128 and fdbe::1/64. smoltcp's IPv4 tests run on
+the same five addresses with both features on, so they run on these here. -/
 def setup : Interface :=
   { addresses := [{ address := addr 192 168 1 1, prefixLen := 24 },
-                  { address := addr 127 0 0 1, prefixLen := 8 }],
+                  { address := addr 127 0 0 1, prefixLen := 8 },
+                  { address := .v6 (Std.Net.IPv6Addr.ofParts 0xfe80 0 0 0 0 0 0 1), prefixLen := 64 },
+                  { address := .v6 ipv6Loopback, prefixLen := 128 },
+                  { address := .v6 (Std.Net.IPv6Addr.ofParts 0xfdbe 0 0 0 0 0 0 1), prefixLen := 64 }],
     isnSecret := { k0 := 0x0706050403020100, k1 := 0x0f0e0d0c0b0a0908 } }
 
 def t0 : Instant := ⟨0⟩
@@ -315,9 +325,11 @@ def connecting : TestM Unit := do
   -- An IPv6 remote from an interface with no IPv6 address: the source chosen
   -- is ::1, as smoltcp chooses, which is not the interface's, so `prepare`
   -- forgets the connection without sending its SYN. The socket API refuses
-  -- the family before it reaches the interface (EAFNOSUPPORT).
+  -- the family before it reaches the interface (EAFNOSUPPORT). With an IPv6
+  -- address the SYN goes (`Tests/InterfaceIPv6.lean`).
+  let v4only := { setup with addresses := setup.addresses.take 2 }
   let v6peer : Endpoint := { addr := .v6 (Std.Net.IPv6Addr.ofParts 0xfe80 0 0 0 0 0 0 2), port := 80 }
-  let .ok (six, h6) := setup.connect t0 (Socket.new 64 64) v6peer | check "IPv6 remote: connect" false
+  let .ok (six, h6) := v4only.connect t0 (Socket.new 64 64) v6peer | check "IPv6 remote: connect" false
   checkEq "IPv6 remote: source address"
     ((six.socket? h6).bind (·.localEndpoint) |>.map (·.addr)) (some (.v6 ipv6Loopback))
   checkEq "IPv6 remote: the SYN is not sent" (six.egress t0).2.size 0
