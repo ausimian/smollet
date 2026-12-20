@@ -7,7 +7,16 @@
   and that the payload a parse returns is at most 65,535 bytes. As in
   smoltcp, the traffic class and flow label are not kept and are emitted
   as 0, bytes past the payload length are ignored, and the next header is
-  kept whatever its number. The interface does not carry IPv6 packets yet.
+  kept whatever its number.
+- ICMPv6 message parsing and emission (echo, and the destination
+  unreachable, packet too big, time exceeded and parameter problem
+  errors), mirroring smoltcp 0.14.0, with a proof that parsing an emitted
+  message recovers it. An error quotes at most what fits IPv6's minimum
+  MTU of 1280 bytes.
+- IPv6 hop-by-hop headers and their options (Pad1, PadN, router alert and
+  unknown options), mirroring smoltcp 0.14.0, with a proof that parsing an
+  emitted header's options recovers them. As in smoltcp, only the first
+  four options are kept.
 - ICMPv4 message parsing and emission (echo, destination unreachable and
   time exceeded), mirroring smoltcp 0.14.0, with a proof that parsing an
   emitted message recovers it.
@@ -63,11 +72,17 @@
   endpoint, and the interface's addresses (`Cidr`, whose prefix length must
   fit its family). The MSS, the checksum and the initial sequence number
   follow the family, and a connection's two endpoints must share one.
-- The interface, ported from smoltcp 0.14.0 for IPv4 and TCP over an IP
-  link: arriving packets are checked and demultiplexed to their
+- The interface, ported from smoltcp 0.14.0 for IPv4, IPv6 and TCP over
+  an IP link: arriving packets are checked and demultiplexed to their
   connections, answered with an RST when no socket takes them, and echo
   requests are answered; sockets send through it, and it says when it
-  next has work.
+  next has work. Over IPv6 it processes a hop-by-hop header's options as
+  their types say, answers a next header other than ICMPv6 and TCP with a
+  parameter problem, ignores neighbour discovery and MLD, and sends
+  segments with a hop limit of 64 and a flow label of 0. As in smoltcp, it
+  takes any destination whose last 16 bits match one of its IPv6
+  addresses for a solicited-node group of that address (#48), and drops
+  IPv6 packets longer than the MTU, since it does not fragment them.
 - Listeners with a backlog: each SYN a listener accepts gets a fresh
   connection, and SYNs beyond the backlog are dropped silently.
 - Initial sequence numbers from RFC 6528's generator, keyed with
