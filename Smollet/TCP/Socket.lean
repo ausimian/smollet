@@ -36,6 +36,8 @@ generator) is an explicit `Context` input here.
 - The socket records the right edge of the receive window last advertised
   (`advertisedEdge`), which smoltcp works out, wrongly after a SYN, from
   `remote_last_ack` and `remote_last_win` (ADR 0010).
+- Our window scale is clamped to RFC 7323's 14 (`winShiftFor`), where
+  smoltcp gives a receive buffer of exactly 2³⁰ bytes scale 15 (#27).
 -/
 
 namespace Smollet.TCP
@@ -283,18 +285,20 @@ namespace Socket
 /-- The number of bits in `n`: smoltcp's `usize::BITS - n.leading_zeros()`. -/
 def bitLength (n : Nat) : Nat := if n = 0 then 0 else Nat.log2 n + 1
 
-/-- The window scale a receive buffer of this capacity needs.
+/-- The window scale a receive buffer of this capacity needs, at most RFC
+7323's limit of 14 (`Smollet.TCP.Socket.winShiftFor_le`).
 
-smoltcp quirk: a buffer of exactly 2³⁰ bytes, the largest `new` accepts,
-gets scale 15, past RFC 7323's limit of 14, and a SYN from it carries 15.
-Peers clamp it to 14 (as `TcpRepr.parse` does), so they read our window as
-half what it is. Smaller buffers get at most 14
-(`Smollet.TCP.Socket.winShiftFor_le`). Issue #27. -/
-def winShiftFor (rxCapacity : Nat) : UInt8 := (bitLength rxCapacity - 16).toUInt8
+Departs from smoltcp, which takes the scale the capacity's bit length needs
+without a limit: a buffer of exactly 2³⁰ bytes, the largest its `Socket::new`
+accepts, gets scale 15, and its SYN carries 15. RFC 7323 §2.3 limits the
+shift to 14, and peers read 15 as 14, so they took our window for half what
+it was (#27). smollet clamps the scale to 14: a 2³⁰-byte buffer then
+advertises at most 65,535 · 2¹⁴ bytes, 16 KiB short of the buffer. Smaller
+buffers get smoltcp's scale. -/
+def winShiftFor (rxCapacity : Nat) : UInt8 := (min (bitLength rxCapacity - 16) 14).toUInt8
 
 /-- A closed socket with buffers of the given capacities. smoltcp panics when
-`rxCapacity` exceeds 2³⁰; callers keep within it. At exactly 2³⁰ the window
-scale is 15, past RFC 7323's 14 (`winShiftFor`). -/
+`rxCapacity` exceeds 2³⁰; callers keep within it. -/
 def new (rxCapacity txCapacity : Nat) : Socket where
   state := .closed
   timer := Timer.new

@@ -117,8 +117,8 @@ def advertisedFitsBuffer (s : Socket) : Bool :=
 /-! ## Connection state -/
 
 /-- RFC 7323 caps window scaling at 14. smoltcp breaks this for a receive
-buffer of exactly 2³⁰ bytes, whose scale is 15
-(`Smollet.TCP.Socket.Step.windowScalesInRange`). -/
+buffer of exactly 2³⁰ bytes, whose scale it makes 15; smollet clamps the
+scale (`Smollet.TCP.Socket.winShiftFor`, #27). -/
 def windowScalesInRange (s : Socket) : Bool :=
   s.remoteWinShift ≤ 14 && s.remoteWinScale.all (· ≤ 14)
 

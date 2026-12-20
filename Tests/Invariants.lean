@@ -296,16 +296,15 @@ def closeInSynReceived : TestM Unit := do
   checkEq "close in SYN-RECEIVED: listening again forgets the close"
     (s.state, s.broken) (.established, [])
 
-/-- smoltcp's window scale for a receive buffer of exactly 2³⁰ bytes, the
-largest `Socket::new` accepts, is 15, past RFC 7323's 14, so
-`windowScalesInRange` is proved only for smaller buffers. The scale is
-computed here rather than from a socket, which would allocate 1 GiB.
-Issue #27. -/
-def windowScaleAt2To30 : TestM Unit := do
-  checkEq "window scale: 2³⁰ - 1 bytes need scale 14" (Socket.winShiftFor ((1 <<< 30) - 1)) 14
-  checkEq "window scale: 2³⁰ bytes get scale 15" (Socket.winShiftFor (1 <<< 30)) 15
-  let s := { Socket.new 64 64 with remoteWinShift := Socket.winShiftFor (1 <<< 30) }
-  checkEq "window scale: scale 15 breaks the invariant" s.broken ["window scales in range"]
+/-- RFC 7323 §2.3 limits the window scale to 14. smoltcp gives a receive
+buffer of exactly 2³⁰ bytes, the largest its `Socket::new` accepts, scale
+15; smollet clamps it to 14, and buffers that need less keep smoltcp's
+scale. The scale is computed here rather than from a socket, which would
+allocate the buffer. Issue #27. -/
+def windowScaleClamped : TestM Unit := do
+  let scales := [65535, 65536, 131072, (1 <<< 30) - 1, 1 <<< 30, 1 <<< 40].map Socket.winShiftFor
+  checkEq "window scale: the capacity's bit length past 16, at most 14" scales
+    [0, 1, 2, 14, 14, 14]
 
 def suite : TestM Unit := do
   check "a new socket satisfies the invariants" (Socket.new 64 64).broken.isEmpty
@@ -316,7 +315,7 @@ def suite : TestM Unit := do
   relisten
   textAfterFin
   closeInSynReceived
-  windowScaleAt2To30
+  windowScaleClamped
   for set in featureSets do checkSet set
 
 end Smollet.Tests.Invariants

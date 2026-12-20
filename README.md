@@ -41,7 +41,7 @@ comes refinement against RFC 9293 (milestone M4).
 | `Smollet.TCP.Socket.Step.buffersWellFormed` | Every engine step keeps both ring buffers well formed: what is queued fits the storage, and the read position is in it |
 | `Smollet.TCP.Socket.Step.assemblerWellFormed` | Every engine step keeps the out-of-order assembler within its capacity, with no empty run of data and a hole before each |
 | `Smollet.TCP.Socket.Step.rxBuffer_capacity`, `txBuffer_capacity` | No engine step changes either buffer's capacity |
-| `Smollet.TCP.Socket.Step.windowScalesInRange` | Every engine step keeps both window scales within RFC 7323's 14, for a receive buffer under 2³⁰ bytes |
+| `Smollet.TCP.Socket.Step.windowScalesInRange` | Every engine step keeps both window scales within RFC 7323's 14 |
 | `Smollet.TCP.Socket.Step.remoteMssInRange` | Every engine step keeps the peer's MSS at least 48 |
 | `Smollet.TCP.Socket.Step.tupleMatchesState` | Every engine step keeps a listening socket with an endpoint and no peer, and a connection with a peer |
 | `Smollet.TCP.Socket.Step.finMatchesState` | Every engine step keeps the peer's FIN received in exactly the states after it, CLOSED aside |
