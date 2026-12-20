@@ -80,9 +80,7 @@
   their types say, answers a next header other than ICMPv6 and TCP with a
   parameter problem, ignores neighbour discovery and MLD, and sends
   segments with a hop limit of 64 and a flow label of 0. As in smoltcp, it
-  takes any destination whose last 16 bits match one of its IPv6
-  addresses for a solicited-node group of that address (#48), and drops
-  IPv6 packets longer than the MTU, since it does not fragment them.
+  drops IPv6 packets longer than the MTU, since it does not fragment them.
 - Listeners with a backlog: each SYN a listener accepts gets a fresh
   connection, and SYNs beyond the backlog are dropped silently.
 - Initial sequence numbers from RFC 6528's generator, keyed with
@@ -157,3 +155,13 @@
   0.14.0 offers 15. Peers read 15 as 14, so they took its window for half
   what it was. It now advertises at most 16 KiB less than its buffer's
   free space. Smaller buffers are unchanged.
+- The interface takes an IPv6 destination for the solicited-node group of
+  one of its addresses only if it is that group, as RFC 4291 forms it from
+  the address's low-order 24 bits. smoltcp 0.14.0 compares only the last
+  16 bits, so it took any destination with the same last 16 bits as one of
+  its addresses, unicast included, for its own: with `fe80::1`, an echo
+  request to `2001:db8::1` was answered from `2001:db8::1`, a SYN to it
+  drew an RST or reached a listener, and an unknown next header drew a
+  parameter problem. Such packets are now dropped, as is a packet to a
+  solicited-node group that matches one of its addresses in the last 16
+  bits but not in the 8 before them.

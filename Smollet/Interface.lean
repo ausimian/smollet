@@ -41,9 +41,10 @@ Over IPv6 (`processIpv6`):
   destination is looked at, so a packet for another host can still draw a
   parameter problem.
 - Then the packet is dropped unless it is for one of the interface's
-  addresses, `ff02::1` (all nodes), what `hasSolicitedNode` takes for a
-  solicited-node group of one of them (any address with the same last 16
-  bits, #48), or `::1`.
+  addresses, `ff02::1` (all nodes), the solicited-node group of one of
+  them (`hasSolicitedNode`), or `::1`. smoltcp takes any address with the
+  same last 16 bits as one of them for its solicited-node group; smollet
+  compares the whole group, as RFC 4291 defines it (#48).
 - An ICMPv6 echo request is answered, even one to a multicast group.
   Neighbour discovery and MLD are ignored, as on any IP medium without
   `multicast`, and so is every other message (`processIcmpv6`).
@@ -369,21 +370,23 @@ def isUnicastV4 (i : Interface) (a : IPv4Addr) : Bool := isUnicast (.v4 a) && !i
 def hasMulticastGroup (a : IPv4Addr) : Bool := a == allSystems
 
 /-- smoltcp's `has_solicited_node`: whether `a` is the solicited-node group
-of one of the interface's IPv6 addresses other than `::1`.
+(RFC 4291 §2.7.1, `solicitedNode`) of one of the interface's IPv6
+addresses other than `::1`.
 
-smoltcp's comment says it takes the low 24 bits and the group's
-`ff02::1:ff00:0/104` prefix, but its code compares the last two bytes
-alone, and not the prefix. So `a` counts if its last 16 bits are those of
-one of the interface's addresses, whatever it is otherwise, unicast
-included: with `fe80::1`, every destination ending in `:1` but `::1`
-passes. This keeps that bug (#48, smoltcp-rs/smoltcp#1254, open upstream). -/
+smoltcp 0.14.0 compares only the last 16 bits of `a` with those of each
+address, and checks neither the third-last byte nor the group's prefix, so
+it takes any destination with the same last 16 bits, unicast included,
+for one of its own (#48, smoltcp-rs/smoltcp#1254). This compares the whole
+group, as RFC 4291 §2.8 has a host recognise only the solicited-node
+groups of its own addresses. -/
 def hasSolicitedNode (i : Interface) (a : IPv6Addr) : Bool :=
   i.addresses.any fun c => match c.address with
-    | .v6 x => x != ipv6Loopback && x.segments[7] == a.segments[7]
+    | .v6 x => x != ipv6Loopback && a == solicitedNode x
     | .v4 _ => false
 
 /-- smoltcp's `has_multicast_group` without `multicast`, for IPv6: `ff02::1`
-or what `hasSolicitedNode` takes. -/
+or the solicited-node group of one of the interface's addresses
+(`hasSolicitedNode`). -/
 def hasMulticastGroupV6 (i : Interface) (a : IPv6Addr) : Bool := a == allNodes || i.hasSolicitedNode a
 
 /-- smoltcp's `get_source_address_ipv6`, as `Context.sourceAddress` makes it
@@ -802,11 +805,10 @@ destination if that is unicast, and otherwise from the address
 always answers: `processIpv6` has already dropped a packet whose source is
 not unicast. When the destination is another host's unicast address (a
 hop-by-hop header's parameter problem, sent before the destination is
-looked at, or one `hasSolicitedNode` takes), the reply comes from that
-address, as in smoltcp. An interface with no IPv6 address still answers:
-from `::1` to a packet for `::1`, which `processIpv6` accepts as loopback
-whatever the interface's addresses, and from `::1` to one for `ff02::1`
-(`sourceAddressV6`). -/
+looked at), the reply comes from that address, as in smoltcp. An
+interface with no IPv6 address still answers: from `::1` to a packet for
+`::1`, which `processIpv6` accepts as loopback whatever the interface's
+addresses, and from `::1` to one for `ff02::1` (`sourceAddressV6`). -/
 def icmpv6Reply (i : Interface) (ip : Ipv6Repr) (r : Icmpv6Repr) : Option IpPacket :=
   let src := if isUnicast (.v6 ip.dst) then ip.dst else i.sourceAddressV6 ip.src
   some (IpPacket.icmpv6 src ip.src r)

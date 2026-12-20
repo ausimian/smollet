@@ -50,6 +50,12 @@ def helpers : TestM Unit := do
   checkEq "bytes: IPv4" (ipBytes peer) [192, 168, 1, 2]
   checkEq "bytes: IPv6, segments high byte first" (ipBytes (v6 0xfe80 0 0 0 0 0 0x1234 0xab01))
     [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x12, 0x34, 0xab, 0x01]
+  -- RFC 4291 §2.7.1: the low-order 24 bits appended to ff02::1:ff00:0/104.
+  checkEq "solicited-node groups"
+    ([IPv6Addr.ofParts 0xfe80 0 0 0 0 0 0 1, IPv6Addr.ofParts 0x2001 0xdb8 0 0 0 0 0x12ab 0xcdef,
+      IPv6Addr.ofParts 0xfdbe 0 0 0 0 0 0xffff 0xffff].map (IPAddr.v6 ∘ solicitedNode))
+    [v6 0xff02 0 0 0 0 1 0xff00 1, v6 0xff02 0 0 0 0 1 0xffab 0xcdef,
+      v6 0xff02 0 0 0 0 1 0xffff 0xffff]
   checkEq "header lengths" (ipHeaderLen here, ipHeaderLen ll1) (20, 40)
   checkEq "unspecified"
     ([v4 0 0 0 0, v4 0 0 0 1, v6 0 0 0 0 0 0 0 0, v6 0 0 0 0 0 0 0 1].map isUnspecified)
