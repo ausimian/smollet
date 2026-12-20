@@ -396,8 +396,9 @@ def context (i : Interface) (now : Instant) (isn : SeqNum := ⟨0⟩) : Context 
   { now, ipMtu := i.ipMtu, addresses := i.addresses, isn,
     tsval := (now.micros / 1000).toUInt32 }
 
-/-- smoltcp's `has_ip_addr`. -/
-def hasIpAddr (i : Interface) (a : IPAddr) : Bool := i.addresses.any (·.address == a)
+/-- smoltcp's `has_ip_addr`: `Context.hasIpAddr` of the interface's
+addresses. -/
+def hasIpAddr (i : Interface) (a : IPAddr) : Bool := (i.context ⟨0⟩).hasIpAddr a
 
 /-- smoltcp's `is_broadcast_v4`: the limited broadcast address, or one of
 the interface's subnet broadcast addresses. -/
@@ -465,9 +466,8 @@ queued: a queued connection reaching ESTABLISHED, or closing, changes what
 def markSocket (i : Interface) (idx : Nat) : Interface := Id.run do
   let mut i := if i.changedSockets.contains ⟨idx⟩ then i
     else { i with changedSockets := i.changedSockets.push ⟨idx⟩ }
-  for k in [0:i.listeners.size] do
-    if let some (some l) := i.listeners[k]? then
-      if l.queue.contains ⟨idx⟩ then i := i.markListener ⟨k⟩
+  for l in i.listeners, k in [0:i.listeners.size] do
+    if l.any (·.queue.contains ⟨idx⟩) then i := i.markListener ⟨k⟩
   return i
 
 /-- Take the changes noted since the last call, clearing them. -/
@@ -482,6 +482,10 @@ The shell's owner task holds the interface and updates it in place
 socket that is also referenced from the array would be copied, buffers and
 all. -/
 
+/-- `a` with `x` at `idx`, first padded with `fill` if it is too short. -/
+private def setPadded {α : Type} (a : Array α) (idx : Nat) (fill x : α) : Array α :=
+  if idx < a.size then a.set! idx x else (a ++ Array.replicate (idx - a.size) fill).push x
+
 /-- Index the slot at `idx` under `key`, its slot's `SlotKey.of`, in place
 of what it was indexed under. -/
 def reindex (i : Interface) (idx : Nat) (key : SlotKey) : Interface :=
@@ -489,20 +493,15 @@ def reindex (i : Interface) (idx : Nat) (key : SlotKey) : Interface :=
   if old == key then i
   else
     let connections := match old with
-      | .tuple t => match i.connections.get? t with
-        | some ks =>
-          let ks := ks.filter (· != idx)
-          if ks.isEmpty then i.connections.erase t else i.connections.insert t ks
-        | none => i.connections
+      | .tuple t => i.connections.alter t fun ks =>
+        (ks.map (·.filter (· != idx))).filter (!·.isEmpty)
       | _ => i.connections
     let connections := match key with
       | .tuple t => connections.alter t fun ks => some ((ks.getD #[]).push idx)
       | _ => connections
     let untupled := if old == .untupled then i.untupled.filter (· != idx) else i.untupled
     let untupled := if key == .untupled then (untupled.push idx).qsort (· < ·) else untupled
-    let slotKeys := if idx < i.slotKeys.size then i.slotKeys.set! idx key
-      else (i.slotKeys ++ Array.replicate (idx - i.slotKeys.size) SlotKey.empty).push key
-    { i with connections, untupled, slotKeys }
+    { i with connections, untupled, slotKeys := setPadded i.slotKeys idx .empty key }
 
 /-- When the socket in `slot` next needs egress: its `Socket.pollAt`, or
 now if its local address is no longer the interface's, since `prepare`
@@ -532,9 +531,7 @@ def reschedule (i : Interface) (idx : Nat) (wake : PollAt) : Interface :=
       | .now => (dueNow.insert idx, timers)
       | .time t => (dueNow, timers.insert (t.micros, idx))
       | .ingress => (dueNow, timers)
-    let wakes := if idx < i.wakes.size then i.wakes.set! idx wake
-      else (i.wakes ++ Array.replicate (idx - i.wakes.size) PollAt.ingress).push wake
-    { i with wakes, dueNow, timers }
+    { i with wakes := setPadded i.wakes idx .ingress wake, dueNow, timers }
 
 /-- Record the slot at `idx` in the connection index under `key` and in
 the ready set for `wake`, its slot's `SlotKey.of` and `wake`. Every write
@@ -579,11 +576,11 @@ def indexWellFormed (i : Interface) : Bool :=
   slotsAgree && mapAgrees && mapCount == tupled && untupledAgrees && wakesAgree && dueAgrees &&
     timersAgree
 
+/-- The slot at `idx`, if it holds a socket. -/
+def slotAt? (i : Interface) (idx : Nat) : Option Slot := i.sockets[idx]?.join
+
 /-- The socket in a slot. -/
-def socket? (i : Interface) (h : SocketHandle) : Option Socket :=
-  match i.sockets[h.idx]? with
-  | some (some slot) => some slot.socket
-  | _ => none
+def socket? (i : Interface) (h : SocketHandle) : Option Socket := (i.slotAt? h.idx).map (·.socket)
 
 /-- Apply `f` to the slot at `idx`, if there is one: `f` may empty it. -/
 @[inline] def withSlot {α : Type} (i : Interface) (idx : Nat) (dflt : α)
@@ -608,15 +605,10 @@ def modifySocket (i : Interface) (h : SocketHandle) (f : Socket → Socket) : In
 
 /-- The slot behind a handle, if it is still the one with `id`. -/
 def slot? (i : Interface) (h : SocketHandle) (id : Nat) : Option Slot :=
-  match i.sockets[h.idx]? with
-  | some (some slot) => if slot.id == id then some slot else none
-  | _ => none
+  (i.slotAt? h.idx).filter (·.id == id)
 
 /-- The id of the slot behind a handle. -/
-def slotId? (i : Interface) (h : SocketHandle) : Option Nat :=
-  match i.sockets[h.idx]? with
-  | some (some slot) => some slot.id
-  | _ => none
+def slotId? (i : Interface) (h : SocketHandle) : Option Nat := (i.slotAt? h.idx).map (·.id)
 
 /-- Add a socket to the first free slot, with a fresh id. -/
 def addSocket (i : Interface) (s : Socket) : Interface × SocketHandle :=
@@ -624,11 +616,8 @@ def addSocket (i : Interface) (s : Socket) : Interface × SocketHandle :=
   let i := { i with nextId := i.nextId + 1 }
   let key := SlotKey.of (some slot)
   let wake := i.wake (some slot)
-  match i.sockets.findIdx? Option.isNone with
-  | some idx => (({ i with sockets := i.sockets.set! idx (some slot) }).noteSlot idx key wake, ⟨idx⟩)
-  | none =>
-    let idx := i.sockets.size
-    (({ i with sockets := i.sockets.push (some slot) }).noteSlot idx key wake, ⟨idx⟩)
+  let idx := (i.sockets.findIdx? Option.isNone).getD i.sockets.size
+  (({ i with sockets := setPadded i.sockets idx none (some slot) }).noteSlot idx key wake, ⟨idx⟩)
 
 /-- Whether `prune` drops the slot at `idx`, holding `slot`. Egress visits
 only the slots that are due, and a closed socket without a tuple never is:
@@ -637,9 +626,7 @@ so every write that can make a slot prunable must prune it, as `release`,
 prunable after each step. -/
 def prunable (i : Interface) (idx : Nat) (slot : Slot) : Bool :=
   let s := slot.socket
-  let queued := i.listeners.any fun
-    | some l => l.queue.contains ⟨idx⟩
-    | none => false
+  let queued := i.listeners.any (·.any (·.queue.contains ⟨idx⟩))
   let closed := s.state == .closed && s.tuple.isNone
   s.state == .listen || (closed && (slot.released || queued))
 
@@ -648,15 +635,15 @@ any queue. It is finished with once it has closed and sent its last
 segment, if the user has released it or it is still queued; or if it is a
 connection a listener made that fell back to LISTEN. -/
 def prune (i : Interface) (idx : Nat) : Interface :=
-  match i.sockets[idx]? with
-  | some (some slot) =>
+  match i.slotAt? idx with
+  | some slot =>
     if i.prunable idx slot then
       let i := i.markSocket idx
       let listeners := i.listeners.map (Option.map fun l =>
         { l with queue := l.queue.filter (·.idx != idx) })
       ({ i with sockets := i.sockets.set! idx none, listeners }).noteSlot idx .empty .ingress
     else i
-  | _ => i
+  | none => i
 
 /-- Let go of a socket: it is dropped once it has closed and sent its last
 segment. Call `close` or `abort` on it first, or it stays open. -/
@@ -671,14 +658,10 @@ def portInUse (i : Interface) (addr : Option IPAddr) (port : UInt16) : Bool :=
   let overlaps (a : Option IPAddr) : Bool := match addr, a with
     | some x, some y => x == y
     | _, _ => true
-  i.listeners.any (fun
-    | some l => l.template.listenEndpoint.port == port && overlaps l.template.listenEndpoint.addr
-    | none => false) ||
-  i.sockets.any (fun
-    | some slot => match slot.socket.tuple with
-      | some t => t.localEp.port == port && overlaps (some t.localEp.addr)
-      | none => false
-    | none => false)
+  i.listeners.any (·.any fun l =>
+    l.template.listenEndpoint.port == port && overlaps l.template.listenEndpoint.addr) ||
+  i.sockets.any (·.any (·.socket.tuple.any fun t =>
+    t.localEp.port == port && overlaps (some t.localEp.addr)))
 
 /-- Whether two listeners on one port take an address in common: each
 takes its own address, or with none every IPv4 address and, if
@@ -699,13 +682,9 @@ and an address with itself. Reserved listeners do not count: as with
 it twice does not. -/
 def listenerConflict (i : Interface) (ep : ListenEndpoint) (family : Option SocketFamily := none)
     (except : Option Nat := none) : Bool :=
-  (List.range i.listeners.size).any fun k =>
-    match i.listeners[k]? with
-    | some (some l) =>
-      except != some k && l.template.state == .listen &&
-        l.template.listenEndpoint.port == ep.port &&
-        overlaps l.template.listenEndpoint.addr l.family ep.addr family
-    | _ => false
+  i.listeners.zipIdx.any fun (l, k) => except != some k && l.any fun l =>
+    l.template.state == .listen && l.template.listenEndpoint.port == ep.port &&
+      overlaps l.template.listenEndpoint.addr l.family ep.addr family
 
 /-- Add a listener to the first free place, with a fresh id. -/
 def addListener (i : Interface) (l : Listener) : Interface × ListenerHandle :=
@@ -735,9 +714,7 @@ def listener? (i : Interface) (h : ListenerHandle) : Option Listener :=
 
 /-- The listener behind a handle, if it is still the one with `id`. -/
 def listenerWithId? (i : Interface) (h : ListenerHandle) (id : Nat) : Option Listener :=
-  match i.listener? h with
-  | some l => if l.id == id then some l else none
-  | none => none
+  (i.listener? h).filter (·.id == id)
 
 /-- Start a reserved listener listening on its template's endpoint, or
 change the backlog of one already listening. -/
@@ -772,14 +749,12 @@ def accept (i : Interface) (h : ListenerHandle) : Interface × Option SocketHand
   match i.listener? h with
   | none => (i, none)
   | some l =>
-    let ready (c : SocketHandle) : Bool := match i.socket? c with
-      | some s => s.state != .synReceived
-      | none => false
-    match l.queue.findIdx? ready with
+    let ready (c : SocketHandle) : Bool := (i.socket? c).any (·.state != .synReceived)
+    match l.queue.findFinIdx? ready with
     | none => (i, none)
     | some k =>
-      ({ i with listeners := i.listeners.set! h.idx (some { l with queue := l.queue.eraseIdx! k }) },
-       some l.queue[k]!)
+      ({ i with listeners := i.listeners.set! h.idx (some { l with queue := l.queue.eraseIdx k }) },
+       some l.queue[k])
 
 /-! ### Connecting -/
 
@@ -806,14 +781,10 @@ def connectSocket (i : Interface) (now : Instant) (s : Socket) (remote : Endpoin
     (localEp : ListenEndpoint := {}) : Except Error (Interface × Socket) := do
   if remote.port == 0 || isUnspecified remote.addr then throw .unaddressable
   let cx := i.context now
-  let addr ← match localEp.addr with
-    | some a => if isUnspecified a then pure (cx.sourceAddress remote.addr) else pure (some a)
-    | none => pure (cx.sourceAddress remote.addr)
-  let some addr := addr | throw .unaddressable
-  let (i, port) ← if localEp.port != 0 then pure (i, localEp.port)
-    else match i.ephemeralPort addr with
-      | some r => pure r
-      | none => throw .noFreePort
+  let some addr := (localEp.addr.filter (!isUnspecified ·)).or (cx.sourceAddress remote.addr)
+    | throw .unaddressable
+  let some (i, port) := if localEp.port != 0 then some (i, localEp.port) else i.ephemeralPort addr
+    | throw .noFreePort
   let tuple : Tuple := { localEp := { addr, port }, remoteEp := remote }
   if i.connections.contains tuple then throw .addressInUse
   let cx := i.context now (isnFor i.isnSecret now tuple.localEp remote)
@@ -833,7 +804,7 @@ def connect (i : Interface) (now : Instant) (s : Socket) (remote : Endpoint)
 slot `h`, from the endpoint the slot is bound to. -/
 def connectAt (i : Interface) (now : Instant) (h : SocketHandle) (remote : Endpoint) :
     Except Error Interface := do
-  let some slot := i.sockets[h.idx]?.join | throw .invalidState
+  let some slot := i.slotAt? h.idx | throw .invalidState
   let (i, s) ← i.connectSocket now slot.socket remote slot.bound
   let slot := { slot with socket := s, opened := true, closedBy := none, errorReported := false }
   let key := SlotKey.of (some slot)
@@ -900,9 +871,7 @@ the open slots without one, can accept it, so only those are asked (#64). -/
 def connectionFor (i : Interface) (src dst : IPAddr) (repr : TcpRepr) : Option Nat :=
   let key : Tuple := { localEp := { addr := dst, port := repr.dstPort },
                        remoteEp := { addr := src, port := repr.srcPort } }
-  let accepts (k : Nat) : Bool := match i.sockets[k]? with
-    | some (some slot) => slot.socket.accepts src dst repr
-    | _ => false
+  let accepts (k : Nat) : Bool := (i.slotAt? k).any (·.socket.accepts src dst repr)
   let first (best : Option Nat) (k : Nat) : Option Nat :=
     match best with
     | some b => if k < b && accepts k then some k else best
@@ -913,9 +882,7 @@ def connectionFor (i : Interface) (src dst : IPAddr) (repr : TcpRepr) : Option N
 /-- The first slot whose socket `accepts` a segment, by a walk of the socket
 set: what `connectionFor` finds, as smoltcp's `process_tcp` finds it. -/
 def connectionScan (i : Interface) (src dst : IPAddr) (repr : TcpRepr) : Option Nat :=
-  i.sockets.findIdx? fun
-    | some slot => slot.socket.accepts src dst repr
-    | none => false
+  i.sockets.findIdx? (·.any (·.socket.accepts src dst repr))
 
 /-- smoltcp's `process_tcp`, with the listeners of ADR 0004, for a segment
 from `src` to `dst`, both of one family. -/
@@ -937,10 +904,8 @@ def processTcp (i : Interface) (now : Instant) (src dst : IPAddr) (payload : Byt
     return ((i.markSocket idx).prune idx, reply.bind IpPacket.ofTcp)
   -- Then listeners, each answering with a fresh copy of its template. A
   -- server on `0.0.0.0` takes IPv4 alone (ADR 0012).
-  let lidx? := i.listeners.findIdx? fun
-    | some l => l.template.accepts src dst repr &&
-        (dst.family == .ipv4 || SocketFamily.takesIpv6 l.family)
-    | none => false
+  let lidx? := i.listeners.findIdx? (·.any fun l => l.template.accepts src dst repr &&
+    (dst.family == .ipv4 || SocketFamily.takesIpv6 l.family))
   if let some lidx := lidx? then
     let some l := i.listener? ⟨lidx⟩ | return (i, none)
     let cx := i.context now (isnFor i.isnSecret now localEp remoteEp)
@@ -1174,24 +1139,32 @@ left it in, as smoltcp's does when the device has no transmit buffer. -/
 def egressSlot (i : Interface) (cx : Context) (idx budget : Nat) : Interface × SlotEgress :=
   let (i', r, changed) := i.withSlot idx (SlotEgress.idle, false) fun slot =>
     let before := slot.socket.state
-    let closedBy (s : Socket) := (closedByTimeout before s).or slot.closedBy
-    match slot.socket.prepare cx with
-    | (s, none) =>
-      (some { slot with socket := s, closedBy := closedBy s }, (.idle, s.state != before))
-    | (s, some p) =>
-      if budget == 0 then
-        (some { slot with socket := s, closedBy := closedBy s }, (.exhausted, s.state != before))
-      else
-        (some { slot with socket := s.afterSend cx p, closedBy := closedBy s }, (.sent p.packet, true))
+    let (s, p) := slot.socket.prepare cx
+    let closedBy := (closedByTimeout before s).or slot.closedBy
+    let (socket, r, changed) := match p with
+      | none => (s, SlotEgress.idle, s.state != before)
+      | some p => if budget == 0 then (s, .exhausted, s.state != before)
+        else (s.afterSend cx p, .sent p.packet, true)
+    (some { slot with socket, closedBy }, (r, changed))
   ((if changed then i'.markSocket idx else i').prune idx, r)
+
+/-- What a pass of egress leaves. -/
+structure EgressPass where
+  iface : Interface
+  /-- The packets the budget still allows. -/
+  budget : Nat
+  /-- The packets to send, from this pass and those before it. -/
+  out : Array IpPacket
+  /-- The slots whose sockets sent a segment in this pass, in order. -/
+  sent : Array Nat
+  /-- Whether a socket had a segment to send when the budget was spent. -/
+  exhausted : Bool
 
 /-- One pass over the slots `idxs`, in order, each socket sending at most
 one segment, while `budget` lasts: smoltcp's `socket_egress` over those
-slots. Returns the slots whose sockets sent a segment, in order, and
-whether the budget ran out. -/
+slots. -/
 def egressPassOn {ρ : Type} [ForIn Id ρ Nat] (i : Interface) (now : Instant) (budget : Nat)
-    (out : Array IpPacket) (idxs : ρ) : Interface × Nat × Array IpPacket × Array Nat × Bool :=
-  Id.run do
+    (out : Array IpPacket) (idxs : ρ) : EgressPass := Id.run do
   let cx := i.context now
   let mut i := i
   let mut budget := budget
@@ -1201,18 +1174,17 @@ def egressPassOn {ρ : Type} [ForIn Id ρ Nat] (i : Interface) (now : Instant) (
     let (i', r) := i.egressSlot cx idx budget
     i := i'
     match r with
-    | .exhausted => return (i, budget, out, sent, true)
+    | .exhausted => return { iface := i, budget, out, sent, exhausted := true }
     | .sent p =>
       budget := budget - 1
       sent := sent.push idx
       if let some p := IpPacket.ofTcp p then
         if i.fits p then out := out.push p
     | .idle => pure ()
-  return (i, budget, out, sent, false)
+  return { iface := i, budget, out, sent, exhausted := false }
 
 /-- One pass over the whole socket set: smoltcp's `socket_egress`. -/
-def egressPass (i : Interface) (now : Instant) (budget : Nat) (out : Array IpPacket) :
-    Interface × Nat × Array IpPacket × Array Nat × Bool :=
+def egressPass (i : Interface) (now : Instant) (budget : Nat) (out : Array IpPacket) : EgressPass :=
   i.egressPassOn now budget out [0:i.sockets.size]
 
 /-- Send what the sockets have to send, at most `budget` packets: smoltcp's
@@ -1230,27 +1202,18 @@ So a full pass would visit the rest for nothing, and the packets come out
 in the same order. -/
 def egress (i : Interface) (now : Instant) (budget : Nat := 1 <<< 30) :
     Interface × Array IpPacket := Id.run do
-  let (i, budget, out, sent, exhausted) := i.egressPassOn now budget #[] (i.dueSlots now)
-  let mut i := i
-  let mut budget := budget
-  let mut out := out
-  let mut sent := sent
-  if exhausted then return (i, out)
+  let mut r := i.egressPassOn now budget #[] (i.dueSlots now)
   -- Each pass that sends spends budget, so `budget + 1` passes suffice.
   for _ in [0:budget + 1] do
-    if sent.isEmpty then break
-    let (i', budget', out', sent', exhausted) := i.egressPassOn now budget out sent
-    i := i'
-    budget := budget'
-    out := out'
-    sent := sent'
-    if exhausted then break
-  return (i, out)
+    if r.exhausted || r.sent.isEmpty then break
+    let { iface, budget, out, sent, .. } := r
+    r := iface.egressPassOn now budget out sent
+  return (r.iface, r.out)
 
 /-- When `egress` next has work: smoltcp's `poll_at`, with `none` for only
 when something arrives or the user acts. The earliest wake of the ready
 set, rather than a walk of the socket set (`pollAtScan`). -/
-def pollAt (i : Interface) (_now : Instant) : Option Instant :=
+def pollAt (i : Interface) : Option Instant :=
   if !i.dueNow.isEmpty then some ⟨0⟩
   else i.timers.min?.map fun (t, _) => ⟨t⟩
 

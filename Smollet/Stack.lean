@@ -316,7 +316,7 @@ partial def ownerLoop (s : Stack) (o : Owner) (recv : Option (Task (Option Messa
   -- under load there nearly always is one, and arming and stopping a timer
   -- for it took a tenth of the owner's time (#65).
   let first ← if ← IO.hasFinished recv then pure (Wake.ofReceived recv.get)
-    else next recv now (o.iface.pollAt now)
+    else next recv now o.iface.pollAt
   -- Time has passed while waiting.
   let now ← s.clock
   let (o, recv) ← match first with
