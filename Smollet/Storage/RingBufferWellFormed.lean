@@ -149,7 +149,7 @@ theorem wellFormed_dequeueMany {b : RingBuffer} (h : b.wellFormed) (n : Nat) :
     (b.dequeueMany n).1.wellFormed := by
   rw [wellFormed_iff] at h ⊢
   rw [capacity_dequeueMany]
-  simp only [dequeueMany]
+  simp only [dequeueMany, getIdx]
   refine ⟨by omega, fun h0 => ?_, fun h0 => ?_⟩
   · simp [h0]
   · simp only [show b.capacity > 0 by omega, ↓reduceIte]
