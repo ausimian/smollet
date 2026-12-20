@@ -12,8 +12,9 @@ solicited-node groups it takes, where it departs from smoltcp (#48); the
 ICMPv6 errors it sends, where it departs from smoltcp to follow RFC 4443
 and RFC 8200 (#50), which changes some of the ported tests' expectations;
 smoltcp's quirks (`Interface.processIpv6` and the functions it calls);
-the error replies' size; an interface with no IPv6 address; and TCP over
-IPv6.
+the error replies' size; `::1`, which only the interface itself reaches,
+where smollet departs from smoltcp to follow RFC 4291 (#59, #60), with an
+interface that has no IPv6 address; and TCP over IPv6.
 
 Each ported test runs on `Interface.setup`, smoltcp's `setup` for an IP
 medium with both families: 192.168.1.1/24, 127.0.0.1/8, fe80::1/64, ::1/128
@@ -306,10 +307,8 @@ def icmpv6Errors : TestM Unit := do
   checkEq "hop-by-hop error for another link-local host" (summary (answer (frame ll2 ll3 .hopByHop
     (ba ([0x3a, 0, 0x80, 0, 1, 2, 0, 0] ++ echoBytes ll2 ll3)))))
     (some (ll1, ll2, Icmpv6ParamProblem.unrecognizedOption, 42))
-  -- Replies to the interface's own addresses still come from them.
-  check "echo to ::1 still from ::1" (answer (echo peer ipv6Loopback) == echoReply ipv6Loopback peer)
-  checkEq "unknown next header to ::1" (summary (answer (frame peer ipv6Loopback ⟨0x0c⟩ .empty)))
-    (some (ipv6Loopback, peer, Icmpv6ParamProblem.unrecognizedNxtHdr, 6))
+  -- Replies to the interface's own addresses still come from them (for
+  -- ::1, see `loopback`).
   checkEq "unknown next header to fe80::1" (summary (answer (frame ll2 ll1 ⟨0x0c⟩ .empty)))
     (some (ll1, ll2, Icmpv6ParamProblem.unrecognizedNxtHdr, 6))
 
@@ -318,9 +317,9 @@ def icmpv6Errors : TestM Unit := do
 def quirks : TestM Unit := do
   let allNodes := v6 0xff02 0 0 0 0 0 0 1
   let fdbe3 := v6 0xfdbe 0 0 0 0 0 0 3
-  -- Destinations: ours, ::1, ff02::1 and a solicited-node group are answered;
-  -- an echo to a multicast group comes from the address chosen for the source.
-  check "echo to ::1" (answer (echo peer ipv6Loopback) == echoReply ipv6Loopback peer)
+  -- Destinations: ours, ff02::1 and a solicited-node group are answered (::1
+  -- only from the interface itself; see `loopback`); an echo to a multicast
+  -- group comes from the address chosen for the source.
   check "echo to fe80::1" (answer (echo ll2 ll1) == echoReply ll1 ll2)
   check "echo to all nodes" (answer (echo peer allNodes) == echoReply me peer)
   check "echo to all nodes from fe80::2" (answer (echo ll2 allNodes) == echoReply ll1 ll2)
@@ -387,44 +386,82 @@ def quirks : TestM Unit := do
   check "truncated header" (isNone (answer (good.extract 0 39)))
   check "payload length past the packet" (isNone (answer (good.set! 5 0xff)))
 
-/-! ## An interface with IPv4 addresses alone
+/-! ## `::1`
 
-A stack given IPv4 addresses alone: smoltcp with `proto-ipv6` and no
-IPv6 address. It accepts packets for `::1` and
-`ff02::1`, and answers them from `::1`. -/
+RFC 4291 §2.5.3: "A packet received on an interface with a destination
+address of loopback must be dropped", and `::1` "must not be used as the
+source address in IPv6 packets that are sent outside of a single node".
+An interface takes `::1` only if it holds `::1`, and then only from its
+own addresses, as over a loopback link (#59); and it sends nothing from
+`::1` to an address it does not hold (#60). smoltcp took a packet to `::1`
+whatever its source and the interface's addresses, and answered from
+`::1` when it had no IPv6 address. -/
 
-def v4only : TestM Unit := do
-  let i : Interface := { setup with addresses := setup.addresses.take 2 }
+def loopback : TestM Unit := do
   let allNodes := v6 0xff02 0 0 0 0 0 0 1
-  let ans (b : ByteArray) := (i.ingress t0 b).2
-  check "echo to ::1" (ans (echo peer ipv6Loopback) == echoReply ipv6Loopback peer)
-  check "echo to all nodes" (ans (echo peer allNodes) == echoReply ipv6Loopback peer)
-  check "echo to fdbe::1" (isNone (ans (echo peer me)))
-  check "no solicited-node group" (isNone (ans (echo peer (v6 0xff02 0 0 0 0 1 0xff00 1))))
-  match paramProblem? (ans (frame peer ipv6Loopback ⟨0x0c⟩ .empty)) with
-  | some (h, reason, pointer, _, _) =>
-    checkEq "unknown next header to ::1" (h.src, h.dst, reason, pointer)
-      (ipv6Loopback, peer, Icmpv6ParamProblem.unrecognizedNxtHdr, 6)
-  | none => check "unknown next header to ::1" false
-  check "unknown next header to all nodes" (isNone (ans (frame peer allNodes ⟨0x0c⟩ .empty)))
-  -- A hop-by-hop error for all nodes comes from ::1, as an echo reply does.
-  match paramProblem? (ans (frame peer allNodes .hopByHop (ba [0x3a, 0, 0x80, 0, 1, 2, 0, 0]))) with
-  | some (h, reason, pointer, _, _) =>
-    checkEq "hop-by-hop 0x80 to all nodes" (h.src, h.dst, reason, pointer)
-      (ipv6Loopback, peer, Icmpv6ParamProblem.unrecognizedOption, 42)
-  | none => check "hop-by-hop 0x80 to all nodes" false
-  -- A SYN to ::1 reaches a listener on any address and queues a connection,
-  -- but ::1 is not the interface's address, so `prepare` forgets the
-  -- connection without sending its SYN|ACK, and frees its slot.
-  let .ok tmpl := (Socket.new 1024 1024).listen { port := 80 } | check "listen" false
-  let .ok (i, l) := i.listen tmpl 4 | check "listen" false
+  let fdbe3 := v6 0xfdbe 0 0 0 0 0 0 3
+  let hbh80 (src dst : IPv6Addr) := frame src dst .hopByHop
+    (ba ([0x3a, 0, 0x80, 0, 1, 2, 0, 0] ++ ((Icmpv6Repr.echoRequest 7 9 (ba [1, 2, 3])).emit src dst).bytes))
+  let summary (p : Option IpPacket) := (paramProblem? p).map fun (h, reason, pointer, _, _) =>
+    (h.src, h.dst, reason, pointer)
+  -- `setup` holds ::1. A packet to ::1 from another host is dropped, whatever
+  -- follows the header (#59).
+  check "echo to ::1 from another host" (isNone (answer (echo peer ipv6Loopback)))
+  check "unknown next header to ::1 from another host"
+    (isNone (answer (frame peer ipv6Loopback ⟨0x0c⟩ .empty)))
+  check "hop-by-hop error to ::1 from another host" (isNone (answer (hbh80 peer ipv6Loopback)))
+  -- From the interface's own addresses, as over a loopback link, it is taken.
+  check "echo ::1 to ::1" (answer (echo ipv6Loopback ipv6Loopback) == echoReply ipv6Loopback ipv6Loopback)
+  check "echo fdbe::1 to ::1" (answer (echo me ipv6Loopback) == echoReply ipv6Loopback me)
+  checkEq "unknown next header ::1 to ::1" (summary (answer (frame ipv6Loopback ipv6Loopback ⟨0x0c⟩ .empty)))
+    (some (ipv6Loopback, ipv6Loopback, Icmpv6ParamProblem.unrecognizedNxtHdr, 6))
+  checkEq "hop-by-hop error ::1 to ::1" (summary (answer (hbh80 ipv6Loopback ipv6Loopback)))
+    (some (ipv6Loopback, ipv6Loopback, Icmpv6ParamProblem.unrecognizedOption, 42))
+  -- An interface that holds ::1 alone, a loopback stack's, answers itself.
+  let lo : Interface := { setup with addresses := [{ address := .v6 ipv6Loopback, prefixLen := 128 }] }
+  check "::1 alone: echo to ::1" ((lo.ingress t0 (echo ipv6Loopback ipv6Loopback)).2 ==
+    echoReply ipv6Loopback ipv6Loopback)
+  check "::1 alone: echo to all nodes from ::1" ((lo.ingress t0 (echo ipv6Loopback allNodes)).2 ==
+    echoReply ipv6Loopback ipv6Loopback)
+  check "::1 alone: echo to all nodes from another host" (isNone (lo.ingress t0 (echo peer allNodes)).2)
+  -- An interface without ::1 drops a packet to ::1 even from ::1.
+  let noLo : Interface := { setup with addresses := setup.addresses.filter (·.address != .v6 ipv6Loopback) }
+  check "without ::1: echo ::1 to ::1" (isNone (noLo.ingress t0 (echo ipv6Loopback ipv6Loopback)).2)
+  check "without ::1: echo to fdbe::1 still answered" ((noLo.ingress t0 (echo peer me)).2 == echoReply me peer)
+  -- An interface with IPv4 addresses alone: smoltcp with `proto-ipv6` and no
+  -- IPv6 address. It takes packets for ff02::1 alone, and has no address to
+  -- answer them from but ::1, so it answers none (#60).
+  let v4 : Interface := { setup with addresses := setup.addresses.take 2 }
+  let ans (b : ByteArray) := (v4.ingress t0 b).2
+  check "v4 only: echo to ::1" (isNone (ans (echo peer ipv6Loopback)))
+  check "v4 only: echo ::1 to ::1" (isNone (ans (echo ipv6Loopback ipv6Loopback)))
+  check "v4 only: echo to all nodes" (isNone (ans (echo peer allNodes)))
+  check "v4 only: echo ::1 to all nodes" (isNone (ans (echo ipv6Loopback allNodes)))
+  check "v4 only: echo to fdbe::1" (isNone (ans (echo peer me)))
+  check "v4 only: no solicited-node group" (isNone (ans (echo peer (v6 0xff02 0 0 0 0 1 0xff00 1))))
+  check "v4 only: unknown next header to ::1" (isNone (ans (frame peer ipv6Loopback ⟨0x0c⟩ .empty)))
+  check "v4 only: unknown next header to all nodes" (isNone (ans (frame peer allNodes ⟨0x0c⟩ .empty)))
+  check "v4 only: hop-by-hop error for all nodes" (isNone (ans (hbh80 peer allNodes)))
+  check "v4 only: hop-by-hop error for another host" (isNone (ans (hbh80 peer fdbe3)))
+  -- TCP: a SYN to ::1 from another host reaches no listener and draws no
+  -- RST; one from ::1 is taken, and its SYN|ACK goes from ::1 to ::1.
   let syn := seg 4000 80 .syn 100
-  let (i, reply) := i.ingress t0 (frame peer ipv6Loopback .tcp (syn.emit (.v6 peer) (.v6 ipv6Loopback)))
-  checkEq "syn to ::1: queued" (isNone reply, (i.listener? l).map (·.queue.size),
-    (i.sockets.filter Option.isSome).size) (true, some 1, 1)
-  let (i, out) := i.egress t0
-  checkEq "syn to ::1: forgotten" (out.size, (i.listener? l).map (·.queue.size),
-    (i.sockets.filter Option.isSome).size) (0, some 0, 0)
+  let synTo (src : IPv6Addr) := frame src ipv6Loopback .tcp (syn.emit (.v6 src) (.v6 ipv6Loopback))
+  check "syn to ::1 from another host, no listener: no rst" (isNone (answer (synTo peer)))
+  let .ok tmpl := (Socket.new 1024 1024).listen { port := 80 } | check "listen" false
+  for (name, i) in [("setup", setup), ("v4 only", v4)] do
+    let .ok (i, l) := i.listen tmpl 4 | check "listen" false
+    let (i, reply) := i.ingress t0 (synTo peer)
+    checkEq s!"{name}: syn to ::1 from another host" (isNone reply, (i.listener? l).map (·.queue.size),
+      (i.sockets.filter Option.isSome).size) (true, some 0, 0)
+  let .ok (i, l) := setup.listen tmpl 4 | check "listen" false
+  let (i, reply) := i.ingress t0 (synTo ipv6Loopback)
+  checkEq "syn ::1 to ::1: queued" (isNone reply, (i.listener? l).map (·.queue.size)) (true, some 1)
+  let (_, out) := i.egress t0
+  match out.toList with
+  | [.ipv6 h (.tcp r)] =>
+    checkEq "syn ::1 to ::1: syn-ack" (h.src, h.dst, r.control) (ipv6Loopback, ipv6Loopback, .syn)
+  | _ => check "syn ::1 to ::1: syn-ack" false
 
 /-! ## TCP over IPv6 -/
 
@@ -510,7 +547,7 @@ def suite : TestM Unit := do
   solicitedNodes
   icmpv6Errors
   quirks
-  v4only
+  loopback
   tcp
 
 end Smollet.Tests.InterfaceIPv6

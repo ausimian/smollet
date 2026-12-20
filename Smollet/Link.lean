@@ -138,7 +138,10 @@ structure Port where
   /-- Stop both directions, waiting for their tasks to finish. -/
   shutdown : IO Unit
 
-/-- A link that delivers a stack's packets back to it. -/
+/-- A link that delivers a stack's packets back to it. A stack on it that
+talks to itself over `::1` must hold `::1`: the interface takes packets to
+`::1` only if it holds it, and only from its own addresses
+(`Interface.loopbackAllowed`, #59). -/
 def loopback (mtu : Nat := 65535) : IO Port := do
   let pipe ← Pipe.new
   return { link := { mtu, send := pipe.send },
