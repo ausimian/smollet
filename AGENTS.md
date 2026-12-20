@@ -274,7 +274,11 @@ the old one.
 - Stream buffers are `ByteArray`s updated in place, which needs them to be
   uniquely referenced. Take a socket out of the interface before changing
   it (`Interface.withSlot`), never read it with `socket?` and write it back.
-  A copy shows as time per byte growing with buffer capacity.
+  A copy shows as time per byte growing with buffer capacity. Inside
+  `withSlot`, nothing may read the interface the slot was taken from
+  while the slot is being changed: that interface still holds the slot,
+  so its buffers are shared and copied (#62 nearly did, reading it for
+  the slot's wake).
 - An object another thread can reach is marked multi-threaded and is never
   updated in place, whatever its reference count (ADR 0008). Keep the
   interface inside the stack's owner task: never put it in a `Std.Mutex`
@@ -294,10 +298,14 @@ the old one.
   profile, prove a fast one equal to it and `@[csimp]` it rather than
   changing what the specification says.
 - The interface finds an arriving segment's socket by its four-tuple
-  (`Interface.connections`, #64), not by a walk of the socket set. Every
-  write to `Interface.sockets` must reindex the slot it writes
-  (`Interface.reindex`), as `withSlot`, `addSocket`, `prune` and
-  `connectAt` do; the tests check `indexWellFormed` after each step.
+  (`Interface.connections`, #64), not by a walk of the socket set, and
+  egress visits only the sockets due (`Interface.dueSlots`, #62), by the
+  wake recorded for each slot (`Interface.wake`). Every write to
+  `Interface.sockets` must index and schedule the slot it writes
+  (`Interface.noteSlot`), as `withSlot`, `addSocket`, `prune` and
+  `connectAt` do; the tests check `indexWellFormed` after each step. A
+  wake depends on the addresses and the MTU, so neither may change once
+  the interface holds sockets.
 - The shell's `IO` code (channels, `IO.Promise`, `partial` loops) passes
   the axioms check, so it lives in `Smollet` with the engine.
 

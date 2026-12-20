@@ -5,6 +5,8 @@ import Smollet.Wire.IPv6HopByHop
 import Smollet.TCP.Dispatch
 import Smollet.TCP.Isn
 import Std.Data.HashMap
+import Std.Data.TreeSet
+import Smollet.TCP.Idle
 
 /-!
 # The interface
@@ -354,12 +356,23 @@ def SlotKey.of : Option Slot → SlotKey
     | none => if slot.socket.state == .closed then .empty else .untupled
   | none => .empty
 
+/-- The order of the timer schedule: by instant, then by slot. -/
+def timerOrder (a b : UInt64 × Nat) : Ordering := (compare a.1 b.1).then (compare a.2 b.2)
+
+/-- The slots due at an instant, as pairs of the instant's microseconds and
+the slot, earliest first. -/
+abbrev Timers := Std.TreeSet (UInt64 × Nat) timerOrder
+
 /-- The first ephemeral port, as IANA assigns them. -/
 def ephemeralFirst : UInt16 := 49152
 
 structure Interface where
-  /-- The interface's addresses, in order. -/
+  /-- The interface's addresses, in order. Fixed once the interface holds
+  sockets: each slot's `wake` depends on them, and is recomputed only when
+  the slot is written. -/
   addresses : List Cidr
+  /-- The IP MTU. Fixed once the interface holds sockets, as `addresses`
+  is. -/
   ipMtu : Nat := 1500
   isnSecret : IsnSecret := default
   /-- The socket set. A handle is an index; a closed slot is `none` and is
@@ -385,6 +398,13 @@ structure Interface where
   /-- What `connections` and `untupled` hold each slot under, `SlotKey.empty`
   past its end. -/
   slotKeys : Array SlotKey := #[]
+  /-- When each slot's socket next needs egress, as `wake` gave it when the
+  slot was last written: the ready set (#62). `ingress` past its end. -/
+  wakes : Array PollAt := #[]
+  /-- The slots whose `wakes` is `now`, in slot order. -/
+  dueNow : Std.TreeSet Nat := {}
+  /-- The slots whose `wakes` is an instant, earliest first. -/
+  timers : Timers := {}
   deriving Inhabited
 
 namespace Interface
@@ -501,9 +521,60 @@ def reindex (i : Interface) (idx : Nat) (key : SlotKey) : Interface :=
       else (i.slotKeys ++ Array.replicate (idx - i.slotKeys.size) SlotKey.empty).push key
     { i with connections, untupled, slotKeys }
 
+/-- When the socket in `slot` next needs egress: its `Socket.pollAt`, or
+now if its local address is no longer the interface's, since `prepare`
+then forgets the connection. Before then, `prepare` builds nothing and
+changes nothing (`prepare_of_wake_after`), so egress need not ask it.
+`Socket.pollAt` reads nothing of the context but the MTU, so this does not
+depend on the time: it changes only when the slot does. -/
+def wake (i : Interface) (slot : Option Slot) : PollAt :=
+  match slot with
+  | some slot =>
+    match slot.socket.tuple with
+    | some t => if !i.hasIpAddr t.localEp.addr then .now else slot.socket.pollAt (i.context ⟨0⟩)
+    | none => slot.socket.pollAt (i.context ⟨0⟩)
+  | none => .ingress
+
+/-- Schedule the slot at `idx` for `wake`, its slot's `Interface.wake`, in
+place of what it was scheduled for. -/
+def reschedule (i : Interface) (idx : Nat) (wake : PollAt) : Interface :=
+  let old := i.wakes.getD idx .ingress
+  if old == wake then i
+  else
+    let (dueNow, timers) := match old with
+      | .now => (i.dueNow.erase idx, i.timers)
+      | .time t => (i.dueNow, i.timers.erase (t.micros, idx))
+      | .ingress => (i.dueNow, i.timers)
+    let (dueNow, timers) := match wake with
+      | .now => (dueNow.insert idx, timers)
+      | .time t => (dueNow, timers.insert (t.micros, idx))
+      | .ingress => (dueNow, timers)
+    let wakes := if idx < i.wakes.size then i.wakes.set! idx wake
+      else (i.wakes ++ Array.replicate (idx - i.wakes.size) PollAt.ingress).push wake
+    { i with wakes, dueNow, timers }
+
+/-- Record the slot at `idx` in the connection index under `key` and in
+the ready set for `wake`, its slot's `SlotKey.of` and `wake`. Every write
+to the socket set calls it. -/
+def noteSlot (i : Interface) (idx : Nat) (key : SlotKey) (wake : PollAt) : Interface :=
+  (i.reindex idx key).reschedule idx wake
+
+/-- The slots due at `now`, in slot order: the ready set's slots whose wake
+is now or an instant not after `now`. -/
+def dueSlots (i : Interface) (now : Instant) : Array Nat := Id.run do
+  let mut due := i.dueNow.toArray
+  if i.timers.isEmpty then return due
+  let mut late := false
+  for (t, k) in i.timers do
+    if t > now.micros then break
+    due := due.push k
+    late := true
+  return if late then due.qsort (· < ·) else due
+
 /-- Whether `connections`, `untupled` and `slotKeys` agree with the socket
-set: each slot is indexed under its key and nowhere else. The tests check
-it after every step (`PROOF_DEBT.md`). -/
+set, each slot indexed under its key and nowhere else, and `wakes`,
+`dueNow` and `timers` agree with each slot's `wake`. The tests check it
+after every step (`PROOF_DEBT.md`). -/
 def indexWellFormed (i : Interface) : Bool :=
   let keyAt (k : Nat) : SlotKey := i.slotKeys.getD k .empty
   let slotsAgree := (List.range (max i.sockets.size i.slotKeys.size)).all fun k =>
@@ -515,7 +586,15 @@ def indexWellFormed (i : Interface) : Bool :=
   let untupledAgrees := i.untupled.all (keyAt · == .untupled) &&
     i.untupled.toList.Pairwise (· < ·) &&
     i.untupled.size == i.slotKeys.toList.countP (· == .untupled)
-  slotsAgree && mapAgrees && mapCount == tupled && untupledAgrees
+  let wakeAt (k : Nat) : PollAt := i.wakes.getD k .ingress
+  let wakesAgree := (List.range (max i.sockets.size i.wakes.size)).all fun k =>
+    wakeAt k == i.wake (i.sockets[k]?.join)
+  let dueAgrees := i.dueNow.toList.all (wakeAt · == .now) &&
+    i.dueNow.size == i.wakes.toList.countP (· == .now)
+  let timersAgree := i.timers.toList.all (fun (t, k) => wakeAt k == .time ⟨t⟩) &&
+    i.timers.size == i.wakes.toList.countP fun | .time _ => true | _ => false
+  slotsAgree && mapAgrees && mapCount == tupled && untupledAgrees && wakesAgree && dueAgrees &&
+    timersAgree
 
 /-- The socket in a slot. -/
 def socket? (i : Interface) (h : SocketHandle) : Option Socket :=
@@ -528,12 +607,16 @@ def socket? (i : Interface) (h : SocketHandle) : Option Socket :=
     (f : Slot → Option Slot × α) : Interface × α :=
   if h : idx < i.sockets.size then
     let (slot, sockets) := i.sockets.swapAt idx none
+    -- `i` must not hold the slot while `f` runs, or the slot's buffers are
+    -- shared and copied: `wake` reads `i` after `f`.
+    let i := { i with sockets }
     match slot with
     | some slot =>
       let (slot, a) := f slot
       let key := SlotKey.of slot
-      (({ i with sockets := sockets.set! idx slot }).reindex idx key, a)
-    | none => ({ i with sockets := sockets.set! idx none }, dflt)
+      let wake := i.wake slot
+      (({ i with sockets := i.sockets.set! idx slot }).noteSlot idx key wake, a)
+    | none => ({ i with sockets := i.sockets.set! idx none }, dflt)
   else (i, dflt)
 
 /-- Apply `f` to a socket, noting the change. -/
@@ -557,11 +640,25 @@ def addSocket (i : Interface) (s : Socket) : Interface × SocketHandle :=
   let slot : Slot := { socket := s, id := i.nextId }
   let i := { i with nextId := i.nextId + 1 }
   let key := SlotKey.of (some slot)
+  let wake := i.wake (some slot)
   match i.sockets.findIdx? Option.isNone with
-  | some idx => (({ i with sockets := i.sockets.set! idx (some slot) }).reindex idx key, ⟨idx⟩)
+  | some idx => (({ i with sockets := i.sockets.set! idx (some slot) }).noteSlot idx key wake, ⟨idx⟩)
   | none =>
     let idx := i.sockets.size
-    (({ i with sockets := i.sockets.push (some slot) }).reindex idx key, ⟨idx⟩)
+    (({ i with sockets := i.sockets.push (some slot) }).noteSlot idx key wake, ⟨idx⟩)
+
+/-- Whether `prune` drops the slot at `idx`, holding `slot`. Egress visits
+only the slots that are due, and a closed socket without a tuple never is:
+so every write that can make a slot prunable must prune it, as `release`,
+`processTcp` and `egressSlot` do. The tests check that no slot is left
+prunable after each step. -/
+def prunable (i : Interface) (idx : Nat) (slot : Slot) : Bool :=
+  let s := slot.socket
+  let queued := i.listeners.any fun
+    | some l => l.queue.contains ⟨idx⟩
+    | none => false
+  let closed := s.state == .closed && s.tuple.isNone
+  s.state == .listen || (closed && (slot.released || queued))
 
 /-- Drop the slot at `idx` if its socket is finished with, and its entry in
 any queue. It is finished with once it has closed and sent its last
@@ -570,16 +667,11 @@ connection a listener made that fell back to LISTEN. -/
 def prune (i : Interface) (idx : Nat) : Interface :=
   match i.sockets[idx]? with
   | some (some slot) =>
-    let s := slot.socket
-    let queued := i.listeners.any fun
-      | some l => l.queue.contains ⟨idx⟩
-      | none => false
-    let closed := s.state == .closed && s.tuple.isNone
-    if s.state == .listen || (closed && (slot.released || queued)) then
+    if i.prunable idx slot then
       let i := i.markSocket idx
       let listeners := i.listeners.map (Option.map fun l =>
         { l with queue := l.queue.filter (·.idx != idx) })
-      ({ i with sockets := i.sockets.set! idx none, listeners }).reindex idx .empty
+      ({ i with sockets := i.sockets.set! idx none, listeners }).noteSlot idx .empty .ingress
     else i
   | _ => i
 
@@ -762,7 +854,8 @@ def connectAt (i : Interface) (now : Instant) (h : SocketHandle) (remote : Endpo
   let (i, s) ← i.connectSocket now slot.socket remote slot.bound
   let slot := { slot with socket := s, opened := true, closedBy := none, errorReported := false }
   let key := SlotKey.of (some slot)
-  return (({ i with sockets := i.sockets.set! h.idx (some slot) }).reindex h.idx key).markSocket h.idx
+  let wake := i.wake (some slot)
+  return (({ i with sockets := i.sockets.set! h.idx (some slot) }).noteSlot h.idx key wake).markSocket h.idx
 
 /-! ### Arriving packets -/
 
@@ -1114,17 +1207,19 @@ def egressPass (i : Interface) (now : Instant) (budget : Nat) (out : Array IpPac
 /-- Send what the sockets have to send, at most `budget` packets: smoltcp's
 `poll_egress`, repeated until a pass sends nothing, as `poll` does.
 
-Only the first pass visits every slot. Each later pass visits only the
-slots whose sockets sent a segment in the pass before, in slot order, and
-sends exactly what a pass over every slot would (#62). A socket that has
+Each pass visits only some slots, in slot order, and sends exactly what a
+pass over every slot would (#62). The first visits the slots due at `now`
+(`dueSlots`): before its `wake`, a socket's `prepare` builds nothing and
+changes nothing (`prepare_of_wake_after`). Each later pass visits only the
+slots whose sockets sent a segment in the pass before: a socket that has
 nothing to send at `now` has nothing to send when asked again at the same
-`now`, and is left as it was (`Socket.prepare_idle`); the other sockets'
-sends do not touch it, and a slot dropped meanwhile sends nothing. So a
-full pass would visit the rest for nothing, and the packets come out in
-the same order. -/
+`now`, and is left as it was (`Socket.prepare_idle`). The other sockets'
+sends do not touch a socket, and a slot dropped meanwhile sends nothing.
+So a full pass would visit the rest for nothing, and the packets come out
+in the same order. -/
 def egress (i : Interface) (now : Instant) (budget : Nat := 1 <<< 30) :
     Interface × Array IpPacket := Id.run do
-  let (i, budget, out, sent, exhausted) := i.egressPass now budget #[]
+  let (i, budget, out, sent, exhausted) := i.egressPassOn now budget #[] (i.dueSlots now)
   let mut i := i
   let mut budget := budget
   let mut out := out
@@ -1142,21 +1237,42 @@ def egress (i : Interface) (now : Instant) (budget : Nat := 1 <<< 30) :
   return (i, out)
 
 /-- When `egress` next has work: smoltcp's `poll_at`, with `none` for only
-when something arrives or the user acts. -/
-def pollAt (i : Interface) (now : Instant) : Option Instant :=
-  let cx := i.context now
+when something arrives or the user acts. The earliest wake of the ready
+set, rather than a walk of the socket set (`pollAtScan`). -/
+def pollAt (i : Interface) (_now : Instant) : Option Instant :=
+  if !i.dueNow.isEmpty then some ⟨0⟩
+  else i.timers.min?.map fun (t, _) => ⟨t⟩
+
+/-- When `egress` next has work, by a walk of the socket set: the earliest
+`wake` of any slot, what `pollAt` finds. -/
+def pollAtScan (i : Interface) : Option Instant :=
   i.sockets.foldl (init := none) fun acc slot =>
-    match slot with
-    | none => acc
-    | some slot =>
-      let t := match slot.socket.pollAt cx with
-        | .ingress => none
-        | .time t => some t
-        | .now => some ⟨0⟩
-      match acc, t with
-      | some a, some b => some (if b.micros < a.micros then b else a)
-      | a, none => a
-      | none, b => b
+    let t := match i.wake slot with
+      | .ingress => none
+      | .time t => some t
+      | .now => some ⟨0⟩
+    match acc, t with
+    | some a, some b => some (if b.micros < a.micros then b else a)
+    | a, none => a
+    | none, b => b
+
+/-- Before its slot's `wake`, a socket's `prepare` builds nothing and
+changes nothing: so egress need ask only the slots that are due. -/
+theorem prepare_of_wake_after {i : Interface} {slot : Slot} {now : Instant}
+    (h : (i.wake (some slot)).after now = true) :
+    slot.socket.prepare (i.context now) = (slot.socket, none) := by
+  unfold wake at h
+  cases ht : slot.socket.tuple with
+  | none => exact Socket.prepare_of_tuple_none ht
+  | some t =>
+    simp only [ht] at h
+    split at h
+    · simp [PollAt.after] at h
+    rename_i ha
+    rw [Socket.pollAt_of_ipMtu (cx := i.context ⟨0⟩) (cx' := i.context now) rfl] at h
+    refine Socket.prepare_before_pollAt (fun t' ht' => ?_) h
+    cases ht.symm.trans ht'
+    simpa [hasIpAddr, Context.hasIpAddr, context] using ha
 
 end Interface
 

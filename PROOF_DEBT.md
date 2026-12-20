@@ -115,18 +115,38 @@ Where the interface skips work smoltcp does, because it can show that the
 result is the same, `lake test` checks it against smoltcp's way. Each entry
 says how much of the argument is proved.
 
-**Egress revisits only the sockets that sent
-([#62](https://github.com/ausimian/smollet/issues/62)).** After its first
-pass over the socket set, `Interface.egress` visits only the slots whose
-sockets sent a segment in the pass before, where smoltcp's `poll` passes
-over every socket until a pass sends nothing. `Socket.prepare_idle` proves
-the step the shortcut rests on: a socket `prepare` sends nothing from sends
-nothing when asked again at the same instant, and is left as it was. That
-the loop over the slots then sends the same packets in the same order as
-smoltcp's passes is argued at `Interface.egress`, not proved.
-`Tests/Interface.lean` runs the same connections with both, with and without
-a budget, and asks for the same packets every round, and for nothing left
-for a full pass after each egress.
+**Egress visits only the sockets that are due
+([#62](https://github.com/ausimian/smollet/issues/62)).** smoltcp's `poll`
+passes over every socket until a pass sends nothing, and its `poll_at`
+walks every socket. `Interface.egress` first visits only the slots due at
+the instant (`Interface.dueSlots`), then only the slots whose sockets sent
+a segment in the pass before; `Interface.pollAt` gives the earliest wake.
+Each slot's wake is its socket's `pollAt`, recorded when the slot is
+written (`Interface.wake`, `wakes`, `dueNow`, `timers`).
+
+The steps the shortcut rests on are proved. Before its wake, a socket's
+`prepare` sends nothing and changes nothing
+(`Socket.prepare_before_pollAt`, and `Interface.prepare_of_wake_after` for
+the recorded wake), and the wake does not depend on the time
+(`Socket.pollAt_of_ipMtu`). A socket `prepare` sends nothing from sends
+nothing when asked again at the same instant, and is left as it was
+(`Socket.prepare_idle`).
+
+Three things are not proved. First, that the ready set agrees with the
+socket set (`Interface.indexWellFormed`), which every write to the socket
+set keeps by `Interface.noteSlot`, and which needs the addresses and the
+MTU fixed once sockets exist. Second, that no slot egress skips is one a
+full pass would drop: a pass prunes each slot it visits, and a closed
+socket without a tuple is never due, so every write that can make a slot
+prunable prunes it (`Interface.prunable`). Third, that the loop over the
+slots then sends the same packets in the same order as smoltcp's passes,
+which is argued at `Interface.egress`. `Tests/Interface.lean` checks the
+ready set, and that no slot is left prunable, after every step of its
+exchanges, and checks `pollAt` against a walk (`Interface.pollAtScan`). It runs the same connections with both kinds of
+egress, with and without a budget, and through retransmissions, user
+timeouts, keep-alives, delayed ACKs and TIME-WAIT with nothing arriving. It
+asks for the same packets every time, and for nothing left for a full pass
+after each egress.
 
 **The socket for a segment is found by its tuple
 ([#64](https://github.com/ausimian/smollet/issues/64)).** smoltcp's
@@ -138,7 +158,7 @@ accepts it. No other slot can: a socket with a tuple accepts only segments
 for that tuple, and a closed one accepts none. So it finds the slot the walk
 finds (`Interface.connectionScan`) while the index agrees with the socket
 set (`Interface.indexWellFormed`), which every write to the socket set keeps
-by `Interface.reindex`. Neither is proved. `Tests/Interface.lean` checks the
+by `Interface.noteSlot`. Neither is proved. `Tests/Interface.lean` checks the
 index after every step of its exchanges between interfaces, and every
 arriving segment's slot against the walk; and a connection's tuple taken
 again by a listener while the aborted connection still holds it, and
