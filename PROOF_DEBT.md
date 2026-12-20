@@ -92,8 +92,8 @@ IPv6 packet's payload (`Ipv4Repr.parse_payload_size`,
 `Ipv6Repr.parse_payload_size`, `TcpRepr.received_of_parse`), so the
 assumption is discharged for both families. Jumbograms, the only IPv6
 packets with a longer payload, are left out (ADR 0012). The interface hands
-a socket only segments parsed from IPv4 packets for now; the IPv6 layer
-will hand it those parsed from IPv6 packets (#42). The payload bound keeps a
+a socket segments parsed from either: from an IPv6 packet, the payload
+after any hop-by-hop header, which is shorter still. The payload bound keeps a
 segment's end within 2³¹ of its start, as smoltcp needs too: its
 `SeqNumber + usize` panics past 2³¹ − 1. `Step.receiveSequence` relies on
 it, and so the step invariants say nothing of a socket fed a longer

@@ -89,8 +89,9 @@ theorem _root_.Smollet.Wire.Ipv4Repr.parse_payload_size {b : ByteArray} {ip : Ip
     simp +zetaDelta only [ByteArray.size_extract]
     omega
 
-/-- The payload `Ipv6Repr.parse` returns is at most 65,535 bytes: it ends
-at its payload length, a 16-bit field. Jumbograms, whose length is in a
+/-- The payload `Ipv6Repr.parse` returns, from which `Interface.processIpv6`
+hands `parse` the bytes after any hop-by-hop header, is at most 65,535
+bytes: it ends at its payload length, a 16-bit field. Jumbograms, whose length is in a
 hop-by-hop option, are left out (ADR 0012). -/
 theorem _root_.Smollet.Wire.Ipv6Repr.parse_payload_size {b : ByteArray} {ip : Ipv6Repr}
     {payload : ByteArray} (h : Ipv6Repr.parse b = .ok (ip, payload)) :

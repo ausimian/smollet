@@ -217,8 +217,8 @@ def capacityLimits : TestM Unit := do
       s.stop
       check s!"limits: a {name} buffer over 1 GiB is refused" false
 
-/-- The interface has no IPv6 layer yet, so a stack refuses an IPv6
-address (#42). -/
+/-- The stack and the socket API do not carry IPv6 yet, so a stack refuses
+an IPv6 address (#42). -/
 def ipv6Refused : TestM Unit := do
   let cfg : Stack.Config :=
     { addresses := [{ address := addr 10 0 0 1, prefixLen := 24 },

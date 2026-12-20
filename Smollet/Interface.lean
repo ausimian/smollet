@@ -1,36 +1,70 @@
 import Smollet.Wire.ICMPv4
+import Smollet.Wire.ICMPv6
+import Smollet.Wire.IPv6ExtHeader
+import Smollet.Wire.IPv6HopByHop
 import Smollet.TCP.Dispatch
 import Smollet.TCP.Isn
 
 /-!
 # The interface
 
-smoltcp 0.14.0's `iface::Interface` for an IP medium with IPv4 and TCP
-alone: the features `medium-ip`, `proto-ipv4`, `socket-tcp` and
-`auto-icmp-echo-reply` (ADR 0001). It is the pure step the shell runs: an
-arriving packet (`ingress`), a transmit opportunity (`egress`) or a user
-call, each a function from the interface to a new one and the packets to
-send.
+smoltcp 0.14.0's `iface::Interface` for an IP medium with IPv4, IPv6 and
+TCP alone: the features `medium-ip`, `proto-ipv4`, `proto-ipv6`,
+`socket-tcp` and `auto-icmp-echo-reply` (ADR 0001, ADR 0012). It is the
+pure step the shell runs: an arriving packet (`ingress`), a transmit
+opportunity (`egress`) or a user call, each a function from the interface
+to a new one and the packets to send.
 
 ## What smoltcp does here
 
-- An arriving packet is dropped unless it is IPv4 with a valid header
-  checksum, not a fragment, from a unicast or unspecified source, and for
-  one of the interface's addresses, a broadcast address, or 224.0.0.1 (all
+An arriving packet is IPv4 or IPv6 as its first four bits say, and is
+dropped if they say neither.
+
+Over IPv4:
+
+- A packet is dropped unless it has a valid header checksum, is not a
+  fragment, comes from a unicast or unspecified source, and is for one of
+  the interface's addresses, a broadcast address, or 224.0.0.1 (all
   systems, the one multicast group smoltcp joins without `multicast`).
 - An ICMP echo request is answered. A request to a broadcast address is
-  answered from the interface's first address; one to 224.0.0.1 is not.
-  Other ICMP messages are ignored.
+  answered from the interface's first IPv4 address; one to 224.0.0.1 is
+  not. Other ICMP messages are ignored.
 - A protocol other than ICMP and TCP is answered with an ICMP protocol
   unreachable message quoting at most 528 bytes of its payload, unless it
   came from or went to an address that is not unicast (RFC 1122 §3.2.2).
   Without `socket-udp`, that includes UDP.
+
+Over IPv6 (`processIpv6`):
+
+- A packet is dropped unless its header is valid and its source unicast.
+- A hop-by-hop header is processed next (`processHopByHop`), before the
+  destination is looked at, so a packet for another host can still draw a
+  parameter problem.
+- Then the packet is dropped unless it is for one of the interface's
+  addresses, `ff02::1` (all nodes), what `hasSolicitedNode` takes for a
+  solicited-node group of one of them (any address with the same last 16
+  bits, #48), or `::1`.
+- An ICMPv6 echo request is answered, even one to a multicast group.
+  Neighbour discovery and MLD are ignored, as on any IP medium without
+  `multicast`, and so is every other message (`processIcmpv6`).
+- Any other next header, UDP and the fragment and routing headers
+  included, is answered with a parameter problem (unrecognised next
+  header), whatever the destination (`processNextHeader`).
+- An ICMPv6 reply goes from the packet's destination, or, if that is not
+  unicast, from the address `get_source_address_ipv6` chooses for its
+  source (`icmpv6Reply`). An error quotes as much of the packet as fits
+  IPv6's minimum MTU of 1280.
+
+Over both:
+
 - A TCP segment goes to the first socket that `accepts` it. Failing that, a
   segment that is not an RST is answered with one. smoltcp checks neither
   address for being unicast here, so a listener with no address accepts a
-  SYN sent to a broadcast address.
+  SYN sent to a broadcast or multicast address.
 - A packet longer than the IP MTU is dropped when sent, without telling
-  the socket: smoltcp reports success when it cannot fragment.
+  the socket: smoltcp reports success when it can fragment neither family.
+- A segment is sent in an IPv6 packet with the socket's hop limit, 64 by
+  default, and a flow label of 0, as in smoltcp.
 
 ## Where smollet departs from smoltcp
 
@@ -72,12 +106,19 @@ send.
 namespace Smollet
 
 open Smollet.Wire Smollet.TCP
-open Std.Net (IPAddr IPv4Addr)
+open Std.Net (IPAddr IPv4Addr IPv6Addr)
 
 /-! ## Address classes -/
 
 /-- `224.0.0.1`, the all-systems group. -/
 def allSystems : IPv4Addr := ⟨#v[224, 0, 0, 1]⟩
+
+/-- `ff02::1`, the link-local all-nodes group: smoltcp's
+`IPV6_LINK_LOCAL_ALL_NODES`. -/
+def allNodes : IPv6Addr := IPv6Addr.ofParts 0xff02 0 0 0 0 0 0 1
+
+/-- IPv6's minimum MTU, smoltcp's `IPV6_MIN_MTU`. -/
+def ipv6MinMtu : Nat := 1280
 
 /-- The subnet's broadcast address: smoltcp's `Ipv4Cidr::broadcast`, which
 has none for a /31 or /32. An IPv6 subnet has none. -/
@@ -93,50 +134,80 @@ def TCP.Cidr.broadcast (c : Cidr) : Option IPv4Addr :=
 /-! ## Packets -/
 
 /-- What an IPv4 packet carries. -/
-inductive IpPayload where
+inductive Ipv4Payload where
   | icmpv4 (r : Icmpv4Repr)
   | tcp (r : TcpRepr)
   deriving Inhabited
 
-instance : BEq IpPayload where
+instance : BEq Ipv4Payload where
   beq
     | .icmpv4 a, .icmpv4 b => a == b
     | .tcp a, .tcp b => a == b
     | _, _ => false
 
-/-- An IPv4 packet to send: smoltcp's `iface::Packet`. -/
-structure IpPacket where
-  header : Ipv4Repr
-  payload : IpPayload
-  deriving Inhabited, BEq
+/-- What an IPv6 packet carries. smollet sends no extension headers. -/
+inductive Ipv6Payload where
+  | icmpv6 (r : Icmpv6Repr)
+  | tcp (r : TcpRepr)
+  deriving Inhabited
+
+instance : BEq Ipv6Payload where
+  beq
+    | .icmpv6 a, .icmpv6 b => a == b
+    | .tcp a, .tcp b => a == b
+    | _, _ => false
+
+/-- A packet to send: smoltcp's `iface::Packet`. smoltcp has one payload
+type for both families, and reaches `unreachable!()` if an ICMP message
+is put in a packet of the other family; here each family has its own, so
+no such packet can be made. The bytes are the same. -/
+inductive IpPacket where
+  | ipv4 (header : Ipv4Repr) (payload : Ipv4Payload)
+  | ipv6 (header : Ipv6Repr) (payload : Ipv6Payload)
+  deriving Inhabited
+
+instance : BEq IpPacket where
+  beq
+    | .ipv4 h p, .ipv4 h' p' => h == h' && p == p'
+    | .ipv6 h p, .ipv6 h' p' => h == h' && p == p'
+    | _, _ => false
 
 namespace IpPacket
 
 /-- An ICMP message from `src` to `dst`. -/
 def icmpv4 (src dst : IPv4Addr) (r : Icmpv4Repr) : IpPacket :=
-  { header := { src, dst, protocol := .icmp, payloadLen := r.bufferLen, hopLimit := 64 },
-    payload := .icmpv4 r }
+  .ipv4 { src, dst, protocol := .icmp, payloadLen := r.bufferLen, hopLimit := 64 } (.icmpv4 r)
 
-/-- A TCP segment the engine built, if it is between IPv4 addresses. The
-interface sends only IPv4 until it has an IPv6 layer (#42), and `connect`
-and `accepts` keep a connection's addresses in one family. -/
+/-- An ICMPv6 message from `src` to `dst`, with smoltcp's hop limit of 64. -/
+def icmpv6 (src dst : IPv6Addr) (r : Icmpv6Repr) : IpPacket :=
+  .ipv6 { src, dst, nextHeader := .icmpv6, payloadLen := r.bufferLen, hopLimit := 64 } (.icmpv6 r)
+
+/-- A TCP segment the engine built, in a packet of its addresses' family,
+with the socket's hop limit. `connect` and `accepts` keep a connection's
+addresses in one family, so a segment between two families, which
+smoltcp's `IpRepr::new` would panic on, is never built; it is dropped. -/
 def ofTcp (p : TCP.Packet) : Option IpPacket :=
+  let payloadLen := p.segment.headerLen + p.segment.payload.size
   match p.src, p.dst with
   | .v4 src, .v4 dst =>
-    some { header := { src, dst, protocol := .tcp,
-                       payloadLen := p.segment.headerLen + p.segment.payload.size,
-                       hopLimit := p.hopLimit },
-           payload := .tcp p.segment }
+    some (.ipv4 { src, dst, protocol := .tcp, payloadLen, hopLimit := p.hopLimit } (.tcp p.segment))
+  | .v6 src, .v6 dst =>
+    some (.ipv6 { src, dst, nextHeader := .tcp, payloadLen, hopLimit := p.hopLimit } (.tcp p.segment))
   | _, _ => none
 
 /-- The packet's length on the wire. -/
-def bufferLen (p : IpPacket) : Nat := Ipv4Repr.headerLen + p.header.payloadLen
+def bufferLen : IpPacket → Nat
+  | .ipv4 h _ => Ipv4Repr.headerLen + h.payloadLen
+  | .ipv6 h _ => Ipv6Repr.headerLen + h.payloadLen
 
 /-- The packet's bytes. -/
-def emit (p : IpPacket) : ByteArray :=
-  p.header.emit <| match p.payload with
+def emit : IpPacket → ByteArray
+  | .ipv4 h p => h.emit <| match p with
     | .icmpv4 r => r.emit
-    | .tcp r => r.emit (.v4 p.header.src) (.v4 p.header.dst)
+    | .tcp r => r.emit (.v4 h.src) (.v4 h.dst)
+  | .ipv6 h p => h.emit <| match p with
+    | .icmpv6 r => r.emit h.src h.dst
+    | .tcp r => r.emit (.v6 h.src) (.v6 h.dst)
 
 end IpPacket
 
@@ -250,8 +321,39 @@ def isBroadcastV4 (i : Interface) (a : IPv4Addr) : Bool :=
 /-- smoltcp's `is_unicast_v4`. -/
 def isUnicastV4 (i : Interface) (a : IPv4Addr) : Bool := isUnicast (.v4 a) && !i.isBroadcastV4 a
 
-/-- smoltcp's `has_multicast_group` without `multicast`. -/
+/-- smoltcp's `has_multicast_group` without `multicast`, for IPv4. -/
 def hasMulticastGroup (a : IPv4Addr) : Bool := a == allSystems
+
+/-- smoltcp's `has_solicited_node`: whether `a` is the solicited-node group
+of one of the interface's IPv6 addresses other than `::1`.
+
+smoltcp's comment says it takes the low 24 bits and the group's
+`ff02::1:ff00:0/104` prefix, but its code compares the last two bytes
+alone, and not the prefix. So `a` counts if its last 16 bits are those of
+one of the interface's addresses, whatever it is otherwise, unicast
+included: with `fe80::1`, every destination ending in `:1` but `::1`
+passes. This keeps that bug (#48, smoltcp-rs/smoltcp#1254, open upstream). -/
+def hasSolicitedNode (i : Interface) (a : IPv6Addr) : Bool :=
+  i.addresses.any fun c => match c.address with
+    | .v6 x => x != ipv6Loopback && x.segments[7] == a.segments[7]
+    | .v4 _ => false
+
+/-- smoltcp's `has_multicast_group` without `multicast`, for IPv6: `ff02::1`
+or what `hasSolicitedNode` takes. -/
+def hasMulticastGroupV6 (i : Interface) (a : IPv6Addr) : Bool := a == allNodes || i.hasSolicitedNode a
+
+/-- smoltcp's `get_source_address_ipv6`, as `Context.sourceAddress` makes it
+for `connect`: `::1` for `::1` or when the interface has no IPv6 address,
+and otherwise RFC 6724's choice. smoltcp asserts that `dst` is specified;
+for `::`, which no caller passes, this gives `::1`.
+
+So an interface with IPv4 addresses alone, as every stack has until the
+stack takes IPv6 addresses (#42), answers an ICMPv6 message sent to a
+multicast group from `::1`, as smoltcp with `proto-ipv6` does. -/
+def sourceAddressV6 (i : Interface) (dst : IPv6Addr) : IPv6Addr :=
+  match (i.context ⟨0⟩).sourceAddress (.v6 dst) with
+  | some (.v6 a) => a
+  | _ => ipv6Loopback
 
 /-! ### Changes -/
 
@@ -522,9 +624,11 @@ def connectAt (i : Interface) (now : Instant) (h : SocketHandle) (remote : Endpo
 
 /-! ### Arriving packets -/
 
-/-- How much of a packet an ICMP error quotes: smoltcp's
-`icmp_reply_payload_len`, to fit IPv4's minimum MTU of 576. -/
-def icmpReplyPayloadLen (len : Nat) : Nat := min len (576 - 2 * Ipv4Repr.headerLen - 8)
+/-- How much of a packet of `len` bytes after its header an ICMP error
+quotes: smoltcp's `icmp_reply_payload_len`, so that the error fits `mtu`,
+the family's minimum MTU (576 for IPv4, 1280 for IPv6), with two IP
+headers of `headerLen` and the 8-byte ICMP header. -/
+def icmpReplyPayloadLen (len mtu headerLen : Nat) : Nat := min len (mtu - headerLen * 2 - 8)
 
 /-- smoltcp's `icmpv4_reply`: answer a packet `ip` with `r`. -/
 def icmpv4Reply (i : Interface) (ip : Ipv4Repr) (r : Icmpv4Repr) : Option IpPacket :=
@@ -571,10 +675,10 @@ def closedByTimeout (before : State) (after : Socket) : Option CloseReason :=
   | .closed | .listen | .timeWait => none
   | _ => if after.state == .closed && after.tuple.isSome then some .timedOut else none
 
-/-- smoltcp's `process_tcp`, with the listeners of ADR 0004. -/
-def processTcp (i : Interface) (now : Instant) (ip : Ipv4Repr) (payload : ByteArray) :
+/-- smoltcp's `process_tcp`, with the listeners of ADR 0004, for a segment
+from `src` to `dst`, both of one family. -/
+def processTcp (i : Interface) (now : Instant) (src dst : IPAddr) (payload : ByteArray) :
     Interface × Option IpPacket := Id.run do
-  let (src, dst) : IPAddr × IPAddr := (.v4 ip.src, .v4 ip.dst)
   -- RFC 1122 §3.2.1.3: never from or to the unspecified address.
   if isUnspecified src || isUnspecified dst then return (i, none)
   let .ok repr := TcpRepr.parse src dst payload | return (i, none)
@@ -622,22 +726,141 @@ def processIpv4 (i : Interface) (now : Instant) (frame : ByteArray) :
     else if !i.hasIpAddr (.v4 ip.dst) && !hasMulticastGroup ip.dst && !i.isBroadcastV4 ip.dst then
       (i, none)
     else if ip.protocol == .icmp then (i, i.processIcmpv4 ip payload)
-    else if ip.protocol == .tcp then i.processTcp now ip payload
+    else if ip.protocol == .tcp then i.processTcp now (.v4 ip.src) (.v4 ip.dst) payload
     else
-      let n := icmpReplyPayloadLen payload.size
+      let n := icmpReplyPayloadLen payload.size 576 Ipv4Repr.headerLen
       (i, i.icmpv4Reply ip
         (.dstUnreachable DstUnreachable.protoUnreachable ip (payload.extract 0 n)))
 
+/-! ### Arriving IPv6 packets -/
+
+/-- smoltcp's `icmpv6_reply`: answer a packet `ip` with `r`, from its
+destination if that is unicast, and otherwise from the address
+`get_source_address_ipv6` chooses for its source. Unlike `icmpv4Reply` it
+always answers: `processIpv6` has already dropped a packet whose source is
+not unicast. When the destination is another host's unicast address (a
+hop-by-hop header's parameter problem, sent before the destination is
+looked at, or one `hasSolicitedNode` takes), the reply comes from that
+address, as in smoltcp. An interface with no IPv6 address still answers:
+from `::1` to a packet for `::1`, which `processIpv6` accepts as loopback
+whatever the interface's addresses, and from `::1` to one for `ff02::1`
+(`sourceAddressV6`). -/
+def icmpv6Reply (i : Interface) (ip : Ipv6Repr) (r : Icmpv6Repr) : Option IpPacket :=
+  let src := if isUnicast (.v6 ip.dst) then ip.dst else i.sourceAddressV6 ip.src
+  some (IpPacket.icmpv6 src ip.src r)
+
+/-- smoltcp's `process_icmpv6`: answer an echo request. Every other message
+is ignored: echo replies; neighbour discovery, which smoltcp ignores on an
+IP medium; MLD, which it ignores without `multicast`; and the rest. -/
+def processIcmpv6 (i : Interface) (ip : Ipv6Repr) (payload : ByteArray) : Option IpPacket :=
+  match Icmpv6Repr.parse ip.src ip.dst payload with
+  | .ok (.echoRequest ident seqNo data) => i.icmpv6Reply ip (.echoReply ident seqNo data)
+  | _ => none
+
+/-- What `processHopByHop` decides: smoltcp's `HopByHopResponse`. -/
+inductive HopByHopResponse where
+  /-- Go on with the next header and the bytes after the hop-by-hop header. -/
+  | continue (nextHeader : IpProtocol) (payload : ByteArray)
+  /-- Drop the packet, sending the reply if there is one. -/
+  | discard (reply : Option IpPacket)
+  deriving Inhabited
+
+/-- What an option asks for, if it is unknown and its type's two high bits
+ask for more than skipping it. -/
+def optionFailure : Ipv6OptionRepr → Option Ipv6OptionFailureType
+  | .unknown t _ _ => match Ipv6OptionFailureType.ofType t with
+    | .skip => none
+    | f => some f
+  | _ => none
+
+/-- smoltcp's `process_hopbyhop`, for a packet `ip` whose payload starts
+with a hop-by-hop header. A header or option that fails to parse drops the
+packet silently. Pad1, PadN and the router alert are skipped, and so is an
+unknown option whose type says so. The first unknown option whose type
+says otherwise decides: drop the packet, or drop it and send a parameter
+problem (unrecognised option), unless the destination is multicast and the
+type says to answer only unicast. Only the first `maxOptions` options are
+looked at (`Ipv6HopByHopRepr.parse`).
+
+The parameter problem's pointer is 40, the start of the hop-by-hop header,
+not the option's offset as RFC 8200 §4.2 asks: smoltcp points at the
+header. It quotes the packet from the hop-by-hop header on. -/
+def processHopByHop (i : Interface) (ip : Ipv6Repr) (payload : ByteArray) : HopByHopResponse :=
+  let paramProblem (_ : Unit) : Option IpPacket :=
+    let n := icmpReplyPayloadLen payload.size ipv6MinMtu Ipv6Repr.headerLen
+    i.icmpv6Reply ip (.paramProblem Icmpv6ParamProblem.unrecognizedOption
+      ip.bufferLen.toUInt32 ip (payload.extract 0 n))
+  match Ipv6ExtHeaderRepr.parse payload with
+  | .error _ => .discard none
+  | .ok ext =>
+    match Ipv6HopByHopRepr.parse ext.data.bytes with
+    | .error _ => .discard none
+    | .ok hbh =>
+      match hbh.options.findSome? optionFailure with
+      | none =>
+        .continue ext.nextHeader (payload.extract (Ipv6ExtHeaderRepr.headerLen + ext.data.size) payload.size)
+      | some .discard => .discard none
+      | some .discardSendUnicast =>
+        if isMulticast (.v6 ip.dst) then .discard none else .discard (paramProblem ())
+      | some _ => .discard (paramProblem ())
+
+/-- smoltcp's `process_nxt_hdr`: hand the payload after the IPv6 header, and
+after a hop-by-hop header if there is one, to ICMPv6 or TCP, and answer
+any other next header with a parameter problem (unrecognised next header).
+
+The parameter problem is sent whatever the packet's destination, multicast
+included, unlike ICMPv4's protocol unreachable. Its pointer is 40, and it
+quotes `ip`, the packet's own IPv6 header, then `payload`: after a
+hop-by-hop header, the quote leaves that header out, and the pointer is to
+what followed it, as in smoltcp. -/
+def processNextHeader (i : Interface) (now : Instant) (ip : Ipv6Repr) (nextHeader : IpProtocol)
+    (payload : ByteArray) : Interface × Option IpPacket :=
+  if nextHeader == .icmpv6 then (i, i.processIcmpv6 ip payload)
+  else if nextHeader == .tcp then i.processTcp now (.v6 ip.src) (.v6 ip.dst) payload
+  else
+    let n := icmpReplyPayloadLen payload.size ipv6MinMtu Ipv6Repr.headerLen
+    (i, i.icmpv6Reply ip
+      (.paramProblem Icmpv6ParamProblem.unrecognizedNxtHdr ip.bufferLen.toUInt32 ip (payload.extract 0 n)))
+
+/-- smoltcp's `process_ipv6`: handle an arriving IPv6 packet, returning the
+reply to send, if any. The hop-by-hop header is processed before the
+destination is checked, as smoltcp has done since smoltcp-rs/smoltcp#861.
+With `any_ip`, smoltcp's `has_ip_addr` takes every destination; smollet has
+no `any_ip` (ADR 0001). For a foreign unicast destination smoltcp then
+looks up its routing table, but drops the packet whichever way the lookup
+goes, so smollet, which has no routing table, drops it at once. -/
+def processIpv6 (i : Interface) (now : Instant) (frame : ByteArray) : Interface × Option IpPacket :=
+  match Ipv6Repr.parse frame with
+  | .error _ => (i, none)
+  | .ok (ip, payload) =>
+    if !isUnicast (.v6 ip.src) then (i, none)
+    else
+      let next := if ip.nextHeader == .hopByHop then i.processHopByHop ip payload
+        else .continue ip.nextHeader payload
+      match next with
+      | .discard reply => (i, reply)
+      | .continue nextHeader payload =>
+        if !i.hasIpAddr (.v6 ip.dst) && !i.hasMulticastGroupV6 ip.dst && !isLoopback ip.dst then
+          (i, none)
+        else i.processNextHeader now ip nextHeader payload
+
+/-! ### Either family -/
+
 /-- smoltcp's `dispatch_ip`, short of emitting: a packet longer than the IP
-MTU is dropped, as smoltcp drops it without `proto-ipv4-fragmentation`. -/
+MTU is dropped, as smoltcp drops it without `proto-ipv4-fragmentation`, and
+always for IPv6, which it cannot fragment. -/
 def fits (i : Interface) (p : IpPacket) : Bool := p.bufferLen ≤ i.ipMtu
 
-/-- Handle one arriving packet: smoltcp's `socket_ingress` on an IP medium.
-Returns the reply to send, if any. -/
+/-- Handle one arriving packet: smoltcp's `socket_ingress` and `process_ip`
+on an IP medium, by the version in its first four bits. Returns the reply
+to send, if any. -/
 def ingress (i : Interface) (now : Instant) (frame : ByteArray) : Interface × Option IpPacket :=
   if frame.isEmpty then (i, none)
   else
-    let (i, reply) := i.processIpv4 now frame
+    let (i, reply) := match rd8 frame 0 >>> 4 with
+      | 4 => i.processIpv4 now frame
+      | 6 => i.processIpv6 now frame
+      | _ => (i, none)
     (i, reply.filter i.fits)
 
 /-! ### Sending -/
