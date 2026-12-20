@@ -8,8 +8,10 @@ What the engine and the interface ask of an address, over `Std.Net`'s
 
 The TCP core takes `IPAddr`, as smoltcp's takes `IpAddress`, and looks at
 the family only where smoltcp does (ADR 0012): the IP header's length in
-the MSS (`ipHeaderLen`), and the address bytes in the checksum's
-pseudo-header and in the four-tuple `isnFor` hashes (`ipBytes`).
+the MSS (`ipHeaderLen`), the address bytes in the four-tuple `isnFor`
+hashes (`ipBytes`), and the checksum's pseudo-header, which sums the
+addresses from their fields (`Wire.addrSum`, equal to the sum of their
+`ipBytes` by `Wire.addrSum_eq`).
 
 The address classes serve `connect` and the interface. On an IPv4 address
 each computes exactly what smollet computed before it took `IPAddr`; the
@@ -34,9 +36,15 @@ def addrOfBits (u : UInt32) : IPv4Addr :=
   ⟨#v[(u >>> 24).toUInt8, (u >>> 16).toUInt8, (u >>> 8).toUInt8, u.toUInt8]⟩
 
 /-- The IPv6 address's 16 bytes in network order, each 16-bit segment high
-byte first. -/
+byte first. Written out byte by byte: the checksum's pseudo-header and the
+IPv6 header take it for every segment, and folding a list over the
+segments cost IPv6 several per cent of its throughput (#52). -/
 def ipv6Bytes (a : IPv6Addr) : List UInt8 :=
-  a.segments.toList.flatMap fun (s : UInt16) => [(s >>> 8).toUInt8, s.toUInt8]
+  let s := a.segments
+  [(s[0] >>> 8).toUInt8, s[0].toUInt8, (s[1] >>> 8).toUInt8, s[1].toUInt8,
+    (s[2] >>> 8).toUInt8, s[2].toUInt8, (s[3] >>> 8).toUInt8, s[3].toUInt8,
+    (s[4] >>> 8).toUInt8, s[4].toUInt8, (s[5] >>> 8).toUInt8, s[5].toUInt8,
+    (s[6] >>> 8).toUInt8, s[6].toUInt8, (s[7] >>> 8).toUInt8, s[7].toUInt8]
 
 /-- The address's bytes in network order, as smoltcp's `as_bytes`: 4 for
 IPv4, 16 for IPv6. -/

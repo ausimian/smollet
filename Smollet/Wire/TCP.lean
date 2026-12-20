@@ -35,6 +35,37 @@ open Checksum
 
 /-! ## Pseudo-header -/
 
+/-- The sum of the address's 16-bit words, from its octets or segments:
+`sumWords (ipBytes a)` without building the bytes (`addrSum_eq`). The
+pseudo-header takes it twice for every segment sent and received, and
+building IPv6's 16 bytes each time cost IPv6 several per cent of its
+throughput (#52). -/
+def addrSum : IPAddr → Nat
+  | .v4 a =>
+    let o := a.octets
+    o[0].toNat * 256 + o[1].toNat + (o[2].toNat * 256 + o[3].toNat)
+  | .v6 a =>
+    let s := a.segments
+    s[0].toNat + s[1].toNat + s[2].toNat + s[3].toNat + s[4].toNat + s[5].toNat + s[6].toNat +
+      s[7].toNat
+
+private theorem toNat_hi_lo (x : UInt16) :
+    (x >>> 8).toUInt8.toNat * 256 + x.toUInt8.toNat = x.toNat := by
+  have := x.toNat_lt
+  have h : 2 ^ ((8 : UInt16).toNat % 16) = 256 := by decide
+  simp only [UInt16.toNat_toUInt8, UInt16.toNat_shiftRight, Nat.shiftRight_eq_div_pow, h]
+  omega
+
+theorem addrSum_eq (a : IPAddr) : addrSum a = sumWords (ipBytes a) := by
+  cases a with
+  | v4 a =>
+    show _ = sumWords (addrBytes a)
+    simp only [addrSum, addrBytes_eq, sumWords_cons_cons, sumWords_nil]
+    omega
+  | v6 a =>
+    simp only [addrSum, ipBytes, ipv6Bytes, sumWords_cons_cons, sumWords_nil, toNat_hi_lo]
+    omega
+
 /-- The pseudo-header sum, as smoltcp's `checksum::pseudo_header`: the
 addresses' bytes, then the protocol and the length.
 
@@ -50,10 +81,21 @@ addresses' bytes, then the protocol and the length.
 - Between an IPv4 and an IPv6 address, where smoltcp's `pseudo_header`
   reaches `unreachable!()`, it is the same sum. No IP header carries such a
   pair, and the engine refuses one (`Socket.accepts`, `Socket.connect`), so
-  `parse` and `emit` stay total without asking which pairs they are given. -/
+  `parse` and `emit` stay total without asking which pairs they are given.
+
+The addresses are summed from their fields (`addrSum`); `pseudoHeader_eq`
+gives the sum over their bytes. -/
 def pseudoHeader (src dst : IPAddr) (proto : IpProtocol) (len : Nat) : UInt16 :=
-  combine [ofSum (sumWords (ipBytes src)), ofSum (sumWords (ipBytes dst)),
+  combine [ofSum (addrSum src), ofSum (addrSum dst),
     ofSum (sumWords ([0, proto.val] ++ u16Bytes (UInt16.ofNat len)))]
+
+/-- The pseudo-header sum over the addresses' bytes, as smoltcp's
+`pseudo_header` reads them. -/
+theorem pseudoHeader_eq (src dst : IPAddr) (proto : IpProtocol) (len : Nat) :
+    pseudoHeader src dst proto len =
+      combine [ofSum (sumWords (ipBytes src)), ofSum (sumWords (ipBytes dst)),
+        ofSum (sumWords ([0, proto.val] ++ u16Bytes (UInt16.ofNat len)))] := by
+  simp only [pseudoHeader, addrSum_eq]
 
 /-! ## Representation -/
 

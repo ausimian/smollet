@@ -58,12 +58,8 @@ theorem ipv6Bytes_eq (a : IPv6Addr) :
         hi8 a.segments[2], lo8 a.segments[2], hi8 a.segments[3], lo8 a.segments[3],
         hi8 a.segments[4], lo8 a.segments[4], hi8 a.segments[5], lo8 a.segments[5],
         hi8 a.segments[6], lo8 a.segments[6], hi8 a.segments[7], lo8 a.segments[7]] := by
-  rcases a with ⟨⟨⟨l⟩, hl⟩⟩
-  simp only [List.size_toArray] at hl
-  match l, hl with
-  | [_, _, _, _, _, _, _, _], _ =>
-    simp only [ipv6Bytes, shiftRight_toUInt8_eq_hi8]
-    simp [toUInt8_eq_lo8]
+  simp only [ipv6Bytes, shiftRight_toUInt8_eq_hi8]
+  simp only [toUInt8_eq_lo8]
 
 @[simp] theorem length_ipv6Bytes (a : IPv6Addr) : (ipv6Bytes a).length = 16 := by
   simp [ipv6Bytes_eq]
