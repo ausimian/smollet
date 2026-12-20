@@ -4,15 +4,19 @@ import Tun
 # smollet over a TUN device
 
 Puts a smollet stack on a TUN device so that it talks TCP with the
-kernel's own stack (ADR 0001). The kernel's end of the device has the
-address `--host` (10.200.0.1) and smollet's end `--addr` (10.200.0.2).
+kernel's own stack (ADR 0001), over IPv4 and IPv6 (ADR 0012). The
+kernel's end of the device has the addresses `--host` (10.200.0.1) and
+`--host6` (`fd00:200::1`), and smollet's end `--addr` (10.200.0.2) and
+`--addr6` (`fd00:200::2`).
 
-- `tun serve [PORT]` runs an echo server on smollet's address, port 7 by
-  default, until interrupted or until `--count` connections have finished.
-  Try `ping 10.200.0.2` and `nc 10.200.0.2 7`.
-- `tun connect PORT [BYTES]` connects from smollet to the kernel's address
-  on `PORT`, where an echo server must be listening, sends `BYTES` bytes
-  (1 MiB by default), and checks that the same bytes come back.
+- `tun serve [PORT]` runs an echo server on `[::]`, port 7 by default,
+  which takes both families, until interrupted or until `--count`
+  connections have finished. Try `ping 10.200.0.2`, `ping6 fd00:200::2`,
+  `nc 10.200.0.2 7` and `nc fd00:200::2 7`.
+- `tun connect PORT [BYTES]` connects from smollet to the kernel's IPv4
+  address, or with `--ipv6` its IPv6 one, on `PORT`, where an echo server
+  must be listening, sends `BYTES` bytes (1 MiB by default), and checks
+  that the same bytes come back.
 
 Opening a TUN device needs root (`sudo`). The program configures the
 device with `ifconfig` on macOS and `ip` on Linux unless `--no-configure`
@@ -22,7 +26,7 @@ is given, as it must be for a persistent Linux device set up beforehand.
 open Smollet Smollet.TCP
 open Smollet.TCP.Socket (Server Client)
 open Std.Async (Async)
-open Std.Net (IPv4Addr SocketAddress)
+open Std.Net (IPv4Addr IPv6Addr SocketAddress)
 
 namespace Tun.Main
 
@@ -30,15 +34,18 @@ def usage : String := "\
 usage: tun [OPTIONS] serve [PORT]
        tun [OPTIONS] connect PORT [BYTES]
 
-  serve [PORT]           echo server on smollet's address (port 7)
+  serve [PORT]           echo server on [::], both families (port 7)
   connect PORT [BYTES]   send BYTES (1048576) to an echo server on the
                          kernel's address and check they come back
 
 options:
   --device NAME          the device to open (default: the next free one;
                          on macOS utun<N>)
-  --host A.B.C.D         the kernel's address (10.200.0.1)
-  --addr A.B.C.D         smollet's address (10.200.0.2)
+  --host A.B.C.D         the kernel's IPv4 address (10.200.0.1)
+  --addr A.B.C.D         smollet's IPv4 address (10.200.0.2)
+  --host6 ADDR           the kernel's IPv6 address (fd00:200::1)
+  --addr6 ADDR           smollet's IPv6 address (fd00:200::2)
+  --ipv6                 connect: to the kernel's IPv6 address
   --mtu N                the device's MTU (1500)
   --buffer N             each connection's send and receive buffers, in
                          bytes (262144)
@@ -53,6 +60,9 @@ structure Options where
   device : String := ""
   host : IPv4Addr := ⟨#v[10, 200, 0, 1]⟩
   addr : IPv4Addr := ⟨#v[10, 200, 0, 2]⟩
+  host6 : IPv6Addr := IPv6Addr.ofParts 0xfd00 0x200 0 0 0 0 0 1
+  addr6 : IPv6Addr := IPv6Addr.ofParts 0xfd00 0x200 0 0 0 0 0 2
+  ipv6 : Bool := false
   mtu : Nat := 1500
   buffer : Nat := 256 <<< 10
   count : Option Nat := none
@@ -74,6 +84,11 @@ def parseAddr (s : String) : Except String IPv4Addr := do
   match octets with
   | [a, b, c, d] => return ⟨#v[a, b, c, d]⟩
   | _ => throw s!"not an IPv4 address: {s}"
+
+def parseAddr6 (s : String) : Except String IPv6Addr :=
+  match IPv6Addr.ofString s with
+  | some a => .ok a
+  | none => .error s!"not an IPv6 address: {s}"
 
 def parseNat (what s : String) : Except String Nat :=
   match s.toNat? with
@@ -97,6 +112,9 @@ def parseArgs : List String → Options → Except String (Options × Command)
   | "--device" :: v :: rest, o => parseArgs rest { o with device := v }
   | "--host" :: v :: rest, o => do parseArgs rest { o with host := ← parseAddr v }
   | "--addr" :: v :: rest, o => do parseArgs rest { o with addr := ← parseAddr v }
+  | "--host6" :: v :: rest, o => do parseArgs rest { o with host6 := ← parseAddr6 v }
+  | "--addr6" :: v :: rest, o => do parseArgs rest { o with addr6 := ← parseAddr6 v }
+  | "--ipv6" :: rest, o => parseArgs rest { o with ipv6 := true }
   | "--mtu" :: v :: rest, o => do
     let n ← parseNat "--mtu" v
     if n < 576 || n > 65535 then throw "--mtu must be between 576 and 65535"
@@ -116,15 +134,23 @@ def runCmd (cmd : String) (args : Array String) : IO Unit := do
   if out.exitCode != 0 then
     throw (.userError s!"{cmd} {" ".intercalate args.toList} failed: {out.stderr.trimAscii}")
 
-/-- Give the kernel's end of the device `o.host`, with `o.addr` as its
-peer, set its MTU and bring it up. -/
+/-- Give the kernel's end of the device `o.host` and `o.host6`, with
+`o.addr` and `o.addr6` as their peers, set its MTU and bring it up. On
+Linux the IPv6 address is added once the device is up, since Linux makes
+the route to an IPv6 peer only then, and it skips duplicate address
+detection, which would hold it back for a second or more: smollet has no
+neighbour discovery to answer it with, and needs none on an IP link
+(ADR 0012). -/
 def configure (d : Device) (o : Options) : IO Unit := do
   if System.Platform.isOSX then
     runCmd "ifconfig" #[d.name, "inet", toString o.host, toString o.addr,
       "mtu", toString o.mtu, "up"]
+    runCmd "ifconfig" #[d.name, "inet6", toString o.host6, toString o.addr6, "prefixlen", "128"]
   else
     runCmd "ip" #["addr", "add", toString o.host, "peer", toString o.addr, "dev", d.name]
     runCmd "ip" #["link", "set", "dev", d.name, "mtu", toString o.mtu, "up"]
+    runCmd "ip" #["-6", "addr", "add", toString o.host6, "peer", toString o.addr6, "dev", d.name,
+      "nodad"]
 
 /-- Whether every connection has finished, but for those in TIME-WAIT,
 which only wait out their timer. -/
@@ -177,9 +203,10 @@ partial def waitFinished (finished : IO.Ref Nat) (n : Nat) : IO Unit := do
 
 def serve (s : Stack) (o : Options) (port : UInt16) : IO UInt32 := do
   let srv ← Server.mk s
-  srv.bind (.v4 { addr := o.addr, port })
+  -- `[::]` takes both families; IPv4 peers are named IPv4-mapped.
+  srv.bind (.v6 { addr := IPv6Addr.ofParts 0 0 0 0 0 0 0 0, port })
   srv.listen 16
-  say s!"echo server listening on {o.addr}:{port}"
+  say s!"echo server listening on [::]:{port}, at {o.addr} and {o.addr6}"
   let finished ← IO.mkRef 0
   acceptLoop srv finished 0 o.count
   if let some n := o.count then waitFinished finished n
@@ -212,7 +239,8 @@ def concat (pieces : Array ByteArray) : ByteArray :=
 def connect (s : Stack) (o : Options) (port : UInt16) (bytes : Nat) : IO UInt32 := do
   let data := pattern bytes
   let c ← Client.mk s
-  let remote : SocketAddress := .v4 { addr := o.host, port }
+  let remote : SocketAddress :=
+    if o.ipv6 then .v6 { addr := o.host6, port } else .v4 { addr := o.host, port }
   (c.connect remote).block
   say s!"connected to {remote} from {← c.getSockName}"
   let start ← IO.monoNanosNow
@@ -237,11 +265,13 @@ def run (args : List String) : IO UInt32 := do
     | .ok r => pure r
     | .error e => IO.eprintln s!"{e}\n{usage}"; return 2
   let d ← Device.open o.device o.mtu
-  say s!"opened {d.name}: kernel {o.host}, smollet {o.addr}, MTU {o.mtu}"
+  say s!"opened {d.name}: kernel {o.host} and {o.host6}, smollet {o.addr} and {o.addr6}, \
+    MTU {o.mtu}"
   try
     if o.configure then configure d o
-    let cfg : Stack.Config := { addresses := [{ address := o.addr, prefixLen := 32 }],
-                                rxCapacity := o.buffer, txCapacity := o.buffer }
+    let cfg : Stack.Config :=
+      { addresses := [{ address := o.addr, prefixLen := 32 }, { address := .v6 o.addr6, prefixLen := 128 }],
+        rxCapacity := o.buffer, txCapacity := o.buffer }
     let (s, a) ← d.attach cfg
     try
       let code ← match cmd with

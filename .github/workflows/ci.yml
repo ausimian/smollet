@@ -24,12 +24,14 @@ jobs:
           test: true
           leanchecker: true
       # The TUN example (ADR 0001): smollet against Linux's own TCP, both as
-      # an echo server and as a client, over a TUN device.
+      # an echo server and as a client, over a TUN device, over IPv4 and
+      # IPv6 (ADR 0012). IPv6 must be enabled for the new device.
       - name: TUN example
         timeout-minutes: 10
         run: |
           cd examples/tun
           lake build --wfail
+          sudo sysctl -w net.ipv6.conf.all.disable_ipv6=0 net.ipv6.conf.default.disable_ipv6=0
           sudo ./test.sh
       # The throughput benchmark (ADR 0005) reports in the job summary and never
       # fails the build: a failure or a hang shows as a failed step only.

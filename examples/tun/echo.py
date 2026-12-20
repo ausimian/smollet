@@ -3,7 +3,8 @@
 
   echo.py client HOST PORT BYTES   send BYTES random bytes to an echo server,
                                    reading the echo as it comes, and check it
-  echo.py server PORT              echo one connection on any address, then exit
+  echo.py server PORT              echo one connection on any address of either
+                                   family, then exit
 """
 
 import os
@@ -41,7 +42,7 @@ def client(host: str, port: int, size: int) -> int:
 
 
 def server(port: int) -> int:
-    with socket.create_server(("0.0.0.0", port), reuse_port=False) as srv:
+    with socket.create_server(("::", port), family=socket.AF_INET6, dualstack_ipv6=True) as srv:
         print(f"echo.py: listening on port {port}", flush=True)
         conn, peer = srv.accept()
         with conn:
@@ -50,7 +51,8 @@ def server(port: int) -> int:
                 conn.sendall(chunk)
                 total += len(chunk)
             conn.shutdown(socket.SHUT_WR)
-        print(f"echo.py: echoed {total} bytes to {peer[0]}:{peer[1]}")
+        host = f"[{peer[0]}]" if ":" in peer[0] else peer[0]
+        print(f"echo.py: echoed {total} bytes to {host}:{peer[1]}")
     return 0
 
 
