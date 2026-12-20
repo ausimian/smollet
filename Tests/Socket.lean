@@ -6,8 +6,10 @@ import Tests.Harness
 
 `Smollet.TCP.Socket.Server` and `Client` over the in-memory links: data
 both ways, each failure raising the `IO.Error` that ADR 0007 and ADR 0009
-give (what Lean's own sockets raised on macOS), and the selectors. Every
-wait is bounded, so a missed wake-up fails the test instead of hanging it.
+give (what Lean's own sockets raised on macOS), the selectors, and both
+families, as ADR 0012's table gives them (what Lean's own sockets do,
+dual-stack). Every wait is bounded, so a missed wake-up fails the test
+instead of hanging it.
 -/
 
 namespace Smollet.Tests.Socket
@@ -15,7 +17,7 @@ namespace Smollet.Tests.Socket
 open Smollet Smollet.TCP Smollet.Errno
 open Smollet.TCP.Socket (Server Client)
 open Std.Async (Async Selectable)
-open Std.Net (IPv4Addr SocketAddress)
+open Std.Net (IPv4Addr IPv6Addr SocketAddress)
 
 instance : Repr IPv4Addr := ⟨fun a _ => toString a⟩
 
@@ -24,6 +26,17 @@ def addr (a b c d : UInt8) : IPv4Addr := ⟨#v[a, b, c, d]⟩
 def sa (a : IPv4Addr) (port : UInt16) : SocketAddress := .v4 { addr := a, port }
 
 def cidr (a : IPv4Addr) : Cidr := { address := a, prefixLen := 24 }
+
+/-- `fd00::n`, a unique local address. -/
+def ula (n : UInt16) : IPv6Addr := IPv6Addr.ofParts 0xfd00 0 0 0 0 0 0 n
+
+def sa6 (a : IPv6Addr) (port : UInt16) : SocketAddress := .v6 { addr := a, port }
+
+/-- `[::ffff:a]:port`, IPv4's `a` to an IPv6 socket. -/
+def mapped (a : IPv4Addr) (port : UInt16) : SocketAddress := sa6 (ipv4Mapped a) port
+
+def any4 (port : UInt16) : SocketAddress := sa (addr 0 0 0 0) port
+def any6 (port : UInt16) : SocketAddress := sa6 (IPv6Addr.ofParts 0 0 0 0 0 0 0 0) port
 
 /-- Run `x`, giving up after `ms` milliseconds. -/
 def await {α : Type} (x : Async α) (ms : UInt32 := 5_000) : IO (Except IO.Error α) := do
@@ -70,6 +83,15 @@ def host (a : SocketAddress) : Option IPv4Addr :=
   match a with
   | .v4 a => some a.addr
   | .v6 _ => none
+
+/-- A socket address's address as Lean prints it, IPv6 in brackets. -/
+def hostOf (a : SocketAddress) : String :=
+  match a with
+  | .v4 a => toString a.addr
+  | .v6 a => s!"[{a.addr}]"
+
+/-- A socket address as Lean prints it. -/
+def showSA (a : SocketAddress) : String := s!"{hostOf a}:{port a}"
 
 /-- `n` bytes of a pattern that does not repeat every 256. -/
 def pattern (n : Nat) : ByteArray := Id.run do
@@ -178,10 +200,12 @@ def failures : TestM Unit := withPair fun a b => do
   expectErr "recv size 4 GiB" (← await (c.recv? ((1 : UInt64) <<< 32))) "invalidArgument"
     { einval with details := "receive buffer size must be smaller than 4 GiB" }
   expectErr "keep-alive delay 0" (← (c.keepAlive true 0).toBaseIO) "invalidArgument" einval
-  -- Addresses.
-  let v6 : SocketAddress := .v6 { addr := ⟨#v[0, 0, 0, 0, 0, 0, 0, 1]⟩, port := 80 }
-  expectErr "ipv6 connect" (← await (c.connect v6)) "unsupportedOperation" eafnosupport
-  expectErr "ipv6 bind" (← (c.bind v6).toBaseIO) "unsupportedOperation" eafnosupport
+  -- Addresses. These stacks have no IPv6 address: an OS has no route, where
+  -- smoltcp would send from `::1`.
+  expectErr "ipv6 connect without an ipv6 address" (← await (c.connect (sa6 (ula 2) 80)))
+    "noSuchThing" enetunreach
+  expectErr "ipv6 bind without an ipv6 address" (← (c.bind (sa6 (ula 1) 0)).toBaseIO)
+    "unsupportedOperation" eaddrnotavail
   let s3 ← Server.mk b
   expectErr "bind an address the stack lacks" (← (s3.bind (sa (addr 10 9 9 9) 0)).toBaseIO)
     "unsupportedOperation" eaddrnotavail
@@ -189,6 +213,12 @@ def failures : TestM Unit := withPair fun a b => do
   s3.close
   -- Nothing listening: refused.
   expectErr "refused" (← await (c.connect (sa (addr 10 0 0 2) 81))) "noSuchThing" econnrefused
+  -- Bound to any address and no port, then bound again.
+  let c1 ← Client.mk a
+  c1.bind (any4 0)
+  expectErr "bind twice, the first to 0.0.0.0:0" (← (c1.bind (sa (addr 10 0 0 1) 0)).toBaseIO)
+    "invalidArgument" einval
+  c1.close
   -- Bound to a port, then connected from it.
   let c2 ← Client.mk a
   c2.bind (sa (addr 10 0 0 1) 40000)
@@ -333,17 +363,268 @@ def selectors : TestM Unit := withPair fun a b => do
   s.close
   srv.close
 
+/-! ## Both families
+
+ADR 0012's table, row by row, and the cases it settles, over a pair of
+stacks with an address of each family: 10.0.0.1 and `fd00::1`, 10.0.0.2
+and `fd00::2`. `127.0.0.1` and `[::1]` in the table are the server's
+own 10.0.0.2 and `fd00::2` here. -/
+
+def a4 : IPv4Addr := addr 10 0 0 1
+def b4 : IPv4Addr := addr 10 0 0 2
+def a6 : IPv6Addr := ula 1
+def b6 : IPv6Addr := ula 2
+
+/-- Two stacks on an in-memory pair, each with an address of each family. -/
+def withDual (f : Stack → Stack → TestM Unit) (aToB bToA : Link.Impairment := {}) : TestM Unit := do
+  let (pa, pb) ← Link.pair 1500 aToB bToA
+  let a ← Stack.onPort pa { addresses := [cidr a4, { address := .v6 a6, prefixLen := 64 }] }
+  let b ← Stack.onPort pb { addresses := [cidr b4, { address := .v6 b6, prefixLen := 64 }] }
+  f a b
+  a.stop
+  b.stop
+  pa.shutdown
+
+/-- A server on `st`, bound to `bindTo` unless it is `none`, listening. -/
+def serverOn (st : Stack) (bindTo : Option SocketAddress) : IO Server := do
+  let srv ← Server.mk st
+  if let some b := bindTo then srv.bind b
+  srv.listen 4
+  return srv
+
+/-- What the two ends of a connection report: the client's own name and its
+peer's, then the accepted socket's, each as its address alone. -/
+structure Names where
+  client : String × String
+  server : String × String
+  deriving BEq, Repr
+
+/-- Connect a client on `st`, bound first to `bindTo` if given, to `target`,
+and accept it on `srv`: the names both ends report, or the connect's
+error. Closes both ends. -/
+def namesVia (st : Stack) (srv : Server) (target : SocketAddress)
+    (bindTo : Option SocketAddress := none) : IO (Except IO.Error Names) := do
+  let c ← Client.mk st
+  try
+    if let some b := bindTo then c.bind b
+    match ← await (c.connect target) with
+    | .error e => return .error e
+    | .ok () =>
+      let s ← IO.ofExcept (← await srv.accept)
+      let n : Names := { client := (hostOf (← c.getSockName), hostOf (← c.getPeerName)),
+                         server := (hostOf (← s.getSockName), hostOf (← s.getPeerName)) }
+      s.close
+      return .ok n
+  catch e => return .error e
+  finally c.close
+
+def expectNames (name : String) (r : Except IO.Error Names) (expected : Names) : TestM Unit :=
+  match r with
+  | .ok n => checkEq name n expected
+  | .error e => check name false (toString e)
+
+def v4Names : Names := { client := ("10.0.0.1", "10.0.0.2"), server := ("10.0.0.2", "10.0.0.1") }
+def v6Names : Names := { client := ("[fd00::1]", "[fd00::2]"), server := ("[fd00::2]", "[fd00::1]") }
+def mappedClient : Names :=
+  { client := ("[::ffff:10.0.0.1]", "[::ffff:10.0.0.2]"), server := ("10.0.0.2", "10.0.0.1") }
+def mappedServer : Names :=
+  { client := ("10.0.0.1", "10.0.0.2"), server := ("[::ffff:10.0.0.2]", "[::ffff:10.0.0.1]") }
+def mappedBoth : Names :=
+  { client := ("[::ffff:10.0.0.1]", "[::ffff:10.0.0.2]"),
+    server := ("[::ffff:10.0.0.2]", "[::ffff:10.0.0.1]") }
+
+/-- The table's rows on which clients connect. -/
+def servers : TestM Unit := withDual fun a b => do
+  -- A server on `[::]` takes IPv4 clients, and its accepted socket's names
+  -- are IPv4-mapped. IPv6 clients and IPv4-mapped ones it takes too.
+  let srv ← serverOn b (some (any6 80))
+  checkEq "[::]: sock name" (showSA (← srv.getSockName)) "[::]:80"
+  expectNames "[::]: IPv4 client" (← namesVia a srv (sa b4 80)) mappedServer
+  expectNames "[::]: IPv6 client" (← namesVia a srv (sa6 b6 80)) v6Names
+  expectNames "[::]: IPv4-mapped client" (← namesVia a srv (mapped b4 80)) mappedBoth
+  srv.close
+  -- A server on `0.0.0.0` refuses IPv6 clients.
+  let srv ← serverOn b (some (any4 81))
+  expectErr "0.0.0.0: IPv6 client" (← namesVia a srv (sa6 b6 81)) "noSuchThing" econnrefused
+  expectNames "0.0.0.0: IPv4 client" (← namesVia a srv (sa b4 81)) v4Names
+  srv.close
+  -- A server on an IPv6 address refuses clients of its stack's IPv4 one.
+  let srv ← serverOn b (some (sa6 b6 82))
+  expectErr "[fd00::2]: client to 10.0.0.2" (← namesVia a srv (sa b4 82)) "noSuchThing" econnrefused
+  expectErr "[fd00::2]: client to [::ffff:10.0.0.2]" (← namesVia a srv (mapped b4 82))
+    "noSuchThing" econnrefused
+  expectNames "[fd00::2]: IPv6 client" (← namesVia a srv (sa6 b6 82)) v6Names
+  srv.close
+  -- A server listening unbound is bound to `0.0.0.0`, IPv4 alone.
+  let srv ← serverOn b none
+  let name ← srv.getSockName
+  checkEq "unbound listen: 0.0.0.0" (hostOf name) "0.0.0.0"
+  check "unbound listen: an ephemeral port" (port name ≥ 49152)
+  expectErr "unbound listen: IPv6 client" (← namesVia a srv (sa6 b6 (port name)))
+    "noSuchThing" econnrefused
+  expectNames "unbound listen: IPv4 client" (← namesVia a srv (sa b4 (port name))) v4Names
+  srv.close
+  -- A client to `[::ffff:a.b.c.d]` connects over IPv4: its names are
+  -- IPv4-mapped, the server's are not.
+  let srv ← serverOn b (some (sa b4 83))
+  expectNames "client to [::ffff:10.0.0.2]" (← namesVia a srv (mapped b4 83)) mappedClient
+  srv.close
+
+/-- A client bound in one family connecting to the other raises
+`EAFNOSUPPORT`, in both directions, as on macOS. -/
+def crossFamily : TestM Unit := withDual fun a b => do
+  let srv ← serverOn b (some (any6 80))
+  let cases : List (String × SocketAddress × SocketAddress) := [
+    ("bound to 10.0.0.1, to [fd00::2]", sa a4 0, sa6 b6 80),
+    ("bound to 0.0.0.0, to [::ffff:10.0.0.2]", any4 0, mapped b4 80),
+    ("bound to 10.0.0.1, to [::ffff:10.0.0.2]", sa a4 0, mapped b4 80),
+    ("bound to [fd00::1], to 10.0.0.2", sa6 a6 0, sa b4 80),
+    ("bound to [::], to 10.0.0.2", any6 0, sa b4 80),
+    -- Bound to an address of the other family than the destination's.
+    ("bound to [fd00::1], to [::ffff:10.0.0.2]", sa6 a6 0, mapped b4 80),
+    ("bound to [::ffff:10.0.0.1], to [fd00::2]", mapped a4 0, sa6 b6 80),
+    ("bound to [::ffff:10.0.0.1], to 10.0.0.2", mapped a4 0, sa b4 80),
+    ("bound to [::ffff:0.0.0.0], to [fd00::2]", mapped (addr 0 0 0 0) 0, sa6 b6 80)]
+  for (name, bindTo, target) in cases do
+    expectErr name (← namesVia a srv target bindTo) "unsupportedOperation" eafnosupport
+  srv.close
+
+/-- Two servers on one port: the second to listen fails with `EADDRINUSE`
+when the addresses they take overlap, as on Linux, whichever is first. -/
+def portConflicts : TestM Unit := withDual fun _ b => do
+  let m4 := mapped b4 0
+  let mAny := mapped (addr 0 0 0 0) 0
+  let cases : List (SocketAddress × SocketAddress × Bool) := [
+    (any4 0, any6 0, true), (sa b4 0, any6 0, true), (sa b4 0, sa6 b6 0, false),
+    (any4 0, sa6 b6 0, false), (any6 0, sa6 b6 0, true), (any6 0, any6 0, true),
+    (any4 0, any4 0, true), (sa6 b6 0, sa6 b6 0, true),
+    -- IPv4-mapped addresses are their IPv4 address.
+    (m4, sa b4 0, true), (m4, any6 0, true), (m4, sa6 b6 0, false), (m4, any4 0, true),
+    (m4, m4, true), (mAny, any4 0, true), (mAny, any6 0, true), (mAny, sa6 b6 0, false),
+    (mAny, sa b4 0, true)]
+  let withPort (p : UInt16) : SocketAddress → SocketAddress
+    | .v4 x => .v4 { x with port := p }
+    | .v6 x => .v6 { x with port := p }
+  let mut p : UInt16 := 2000
+  for (x, y, clash) in cases do
+    for (first, second) in [(x, y), (y, x)] do
+      let s1 ← serverOn b (some (withPort p first))
+      let s2 ← Server.mk b
+      s2.bind (withPort p second)
+      let name := s!"{hostOf first} then {hostOf second}"
+      let r ← (s2.listen 4).toBaseIO
+      if clash then expectErr name r "resourceBusy" eaddrinuse
+      else check name r.toBool (match r with | .error e => toString e | .ok _ => "")
+      s1.close
+      s2.close
+      p := p + 1
+
+/-- Cases ADR 0012's table leaves out, settled by what Lean's own sockets
+did on macOS and Linux, or by ADR 0012 where they differ. -/
+def settled : TestM Unit := withDual fun a b => do
+  -- Before a socket is bound: `0.0.0.0:0` (ADR 0009).
+  let c ← Client.mk a
+  checkEq "client before bind" (showSA (← c.getSockName)) "0.0.0.0:0"
+  c.close
+  let srv ← Server.mk b
+  checkEq "server before bind" (showSA (← srv.getSockName)) "0.0.0.0:0"
+  srv.close
+  -- A server on an IPv4-mapped address takes IPv4 clients of that address,
+  -- with IPv4-mapped names, and refuses IPv6 clients.
+  let srv ← serverOn b (some (mapped b4 80))
+  checkEq "[::ffff:10.0.0.2]: sock name" (showSA (← srv.getSockName)) "[::ffff:10.0.0.2]:80"
+  expectNames "[::ffff:10.0.0.2]: IPv4 client" (← namesVia a srv (sa b4 80)) mappedServer
+  expectNames "[::ffff:10.0.0.2]: IPv4-mapped client" (← namesVia a srv (mapped b4 80)) mappedBoth
+  expectErr "[::ffff:10.0.0.2]: IPv6 client" (← namesVia a srv (sa6 b6 80)) "noSuchThing" econnrefused
+  srv.close
+  -- `[::ffff:0.0.0.0]` takes IPv4 alone, and is named as bound, as on Linux.
+  let srv ← serverOn b (some (mapped (addr 0 0 0 0) 81))
+  checkEq "[::ffff:0.0.0.0]: sock name" (showSA (← srv.getSockName)) "[::ffff:0.0.0.0]:81"
+  expectNames "[::ffff:0.0.0.0]: IPv4 client" (← namesVia a srv (sa b4 81)) mappedServer
+  expectErr "[::ffff:0.0.0.0]: IPv6 client" (← namesVia a srv (sa6 b6 81)) "noSuchThing" econnrefused
+  srv.close
+  -- Port 0 on `[::]`: an ephemeral port.
+  let srv ← serverOn b (some (any6 0))
+  let name ← srv.getSockName
+  checkEq "[::]:0: any address" (hostOf name) "[::]"
+  check "[::]:0: an ephemeral port" (port name ≥ 49152)
+  srv.close
+  -- Clients bound in IPv6, before connecting and once connected.
+  let srv ← serverOn b (some (any6 82))
+  for (bindTo, before) in [(any6 0, "[::]:0"), (mapped a4 0, "[::ffff:10.0.0.1]:0"),
+      (mapped (addr 0 0 0 0) 0, "[::ffff:0.0.0.0]:0")] do
+    let c ← Client.mk a
+    c.bind bindTo
+    checkEq s!"bound to {before}: sock name" (showSA (← c.getSockName)) before
+    c.close
+    expectNames s!"bound to {before}: to [::ffff:10.0.0.2]"
+      (← namesVia a srv (mapped b4 82) (some bindTo)) mappedBoth
+  expectNames "bound to [::]: to [fd00::2]" (← namesVia a srv (sa6 b6 82) (some (any6 0))) v6Names
+  srv.close
+  -- An IPv4-mapped address the stack lacks.
+  let c ← Client.mk a
+  expectErr "bind [::ffff:10.9.9.9]" (← (c.bind (mapped (addr 10 9 9 9) 0)).toBaseIO)
+    "unsupportedOperation" eaddrnotavail
+  let s ← Server.mk b
+  expectErr "server bind [::ffff:10.9.9.9]" (← (s.bind (mapped (addr 10 9 9 9) 0)).toBaseIO)
+    "unsupportedOperation" eaddrnotavail
+  s.close
+  -- Unspecified destinations reach nobody, as 0.0.0.0 does.
+  for target in [any4 80, any6 80, mapped (addr 0 0 0 0) 80] do
+    expectErr s!"connect to {showSA target}" (← await (c.connect target)) "noSuchThing" enetunreach
+  c.close
+  -- A socket keeps the family of its first connection: refused over IPv6,
+  -- it may connect again over IPv6, but not over IPv4.
+  let srv ← serverOn b (some (any6 83))
+  let c ← Client.mk a
+  expectErr "refused over IPv6" (← await (c.connect (sa6 b6 84))) "noSuchThing" econnrefused
+  expectErr "then over IPv4" (← await (c.connect (sa b4 83))) "unsupportedOperation" eafnosupport
+  let some () ← expectOk "then over IPv6" (← await (c.connect (sa6 b6 83))) | return
+  c.close
+  let c ← Client.mk a
+  expectErr "refused over IPv4" (← await (c.connect (sa b4 84))) "noSuchThing" econnrefused
+  expectErr "then over IPv6" (← await (c.connect (sa6 b6 83))) "unsupportedOperation" eafnosupport
+  c.close
+  srv.close
+
+/-- `echo` between two stacks with both families, over IPv6. -/
+def echo6 (name : String) (aToB bToA : Link.Impairment) (n : Nat) (ms : UInt32) : TestM Unit :=
+  withDual (aToB := aToB) (bToA := bToA) fun a b => do
+    let srv ← Server.mk b
+    srv.bind (any6 80)
+    srv.listen 4
+    let c ← Client.mk a
+    let accepted ← IO.asTask (await srv.accept)
+    let some () ← expectOk s!"{name}: connect" (← await (c.connect (sa6 b6 80))) | return
+    let some s ← expectOk s!"{name}: accept" (← IO.ofExcept accepted.get) | return
+    let data := pattern n
+    let received ← IO.asTask (await (recvAll s) ms)
+    let some () ← expectOk s!"{name}: send" (← await (c.send data) ms) | return
+    c.close
+    let some got ← expectOk s!"{name}: receive" (← IO.ofExcept received.get) | return
+    checkEq s!"{name}: bytes received" got.size data.size
+    check s!"{name}: bytes intact" (got.data == data.data)
+    s.close
+    srv.close
+
 def suite : TestM Unit := do
   codes
   loopback
   echo "echo" {} {} 200_000 10_000
   echo "lossy echo" { loss := 20_000, duplicate := 10_000, reorder := 20_000, seed := 3 }
     { loss := 20_000, duplicate := 10_000, reorder := 20_000, seed := 4 } 200_000 60_000
+  echo6 "echo over ipv6" {} {} 200_000 10_000
+  echo6 "lossy echo over ipv6" { loss := 20_000, duplicate := 10_000, reorder := 20_000, seed := 7 }
+    { loss := 20_000, duplicate := 10_000, reorder := 20_000, seed := 8 } 200_000 60_000
   failures
   reset
   unaccepted
   timeout
   unreachable
   selectors
+  servers
+  crossFamily
+  portConflicts
+  settled
 
 end Smollet.Tests.Socket

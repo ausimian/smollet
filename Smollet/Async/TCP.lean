@@ -42,12 +42,36 @@ ADR 0009); `Smollet.Errno` has the table.
 - A selector's wait for readiness is cancelled when it loses, for every
   selector on the socket at once, as libuv's `cancelRecv` and
   `cancelAccept` do.
-- IPv6 addresses fail with `EAFNOSUPPORT` until IPv6 lands.
+
+## Families
+
+Sockets are dual-stack, as Lean's own are: libuv leaves `IPV6_V6ONLY`
+off (ADR 0012).
+
+- A socket takes its family, IPv4 or IPv6, from the address of its first
+  `bind`, or of the first `connect` that starts a connection, and keeps
+  it: connecting to an address of the other family raises `EAFNOSUPPORT`,
+  as on macOS. A server that listens unbound is bound to `0.0.0.0`, IPv4
+  alone.
+- `::ffff:a.b.c.d` is IPv4's `a.b.c.d` to an IPv6 socket: a connection to
+  it is an IPv4 connection, and an IPv6 socket reports the IPv4 addresses
+  of its connections in that form. The engine and the wire carry IPv4.
+- A server on `[::]` takes both families; one on `0.0.0.0`, or on
+  `[::ffff:0.0.0.0]`, takes IPv4 alone; one on an address takes that
+  address's. Others are refused with `ECONNREFUSED`.
+- Two servers on one port conflict when the addresses they take overlap,
+  as on Linux: `[::]` holds its port on every address of both families,
+  whichever listens first, while `0.0.0.0` and `[::1]` may both listen.
+- A client bound to an address of one family raises `EAFNOSUPPORT` for a
+  destination of the other, an IPv4-mapped one included, as on macOS.
+  A stack with no IPv6 address raises `ENETUNREACH` for an IPv6
+  destination, and every stack does for an unspecified one: `0.0.0.0`,
+  `[::]` or `[::ffff:0.0.0.0]`.
 -/
 
 namespace Smollet.TCP.Socket
 
-open Std.Net (SocketAddress SocketAddressV4 IPAddr IPv4Addr)
+open Std.Net (SocketAddress IPAddr IPv4Addr IPv6Addr)
 open Std.Async (Async Selector)
 open Std.Async.IO (AsyncRead AsyncWrite)
 open Smollet.Errno
@@ -71,16 +95,27 @@ structure Client where
 
 private def anyAddr : IPv4Addr := ⟨#v[0, 0, 0, 0]⟩
 
-/-- The socket address of an endpoint: `0.0.0.0` with no address. -/
-private def socketAddress (addr : Option IPAddr) (port : UInt16) : SocketAddress :=
-  match addr.getD (.v4 anyAddr) with
-  | .v4 addr => .v4 { addr, port }
-  | .v6 addr => .v6 { addr, port }
+/-- The socket address an endpoint has for a socket of `family`. An IPv6
+socket reports IPv4 addresses IPv4-mapped, and no address as `[::]`, or
+as `[::ffff:0.0.0.0]` when bound to it, as Linux does. A socket with no
+family yet reports `0.0.0.0` (ADR 0009). -/
+private def socketAddress (family : Option SocketFamily) (addr : Option IPAddr) (port : UInt16) :
+    SocketAddress :=
+  match family, addr with
+  | _, some (.v6 a) => .v6 { addr := a, port }
+  | some .ipv4, some (.v4 a) | none, some (.v4 a) => .v4 { addr := a, port }
+  | some _, some (.v4 a) => .v6 { addr := ipv4Mapped a, port }
+  | some .ipv6, none => .v6 { addr := IPv6Addr.ofParts 0 0 0 0 0 0 0 0, port }
+  | some .ipv4Mapped, none => .v6 { addr := ipv4Mapped anyAddr, port }
+  | some .ipv4, none | none, none => .v4 { addr := anyAddr, port }
 
-/-- An IPv4 socket address, or `EAFNOSUPPORT`. -/
-private def v4 : SocketAddress → Except IO.Error SocketAddressV4
-  | .v4 a => .ok a
-  | .v6 _ => .error familyNotSupported
+/-- What a socket address names: the family of a socket bound to it, the
+address on the wire, IPv4 for an IPv4-mapped one, and the port. -/
+private def wire : SocketAddress → SocketFamily × IPAddr × UInt16
+  | .v4 a => (.ipv4, .v4 a.addr, a.port)
+  | .v6 a => match unmapIpv4 a.addr with
+    | some v4 => (.ipv4Mapped, .v4 v4, a.port)
+    | none => (.ipv6, .v6 a.addr, a.port)
 
 private def liftExcept {α : Type} : Except IO.Error α → Async α
   | .ok a => pure a
@@ -166,26 +201,49 @@ def mk (stack : Stack) : IO Client := do
 
 /-- Binds the socket to a local address before connecting. -/
 def bind (c : Client) (addr : SocketAddress) : IO Unit := do
-  let a ← MonadExcept.ofExcept (v4 addr)
+  let (family, a, port) := wire addr
   MonadExcept.ofExcept (← c.stack.step fun _ i =>
-    let ad := bindAddr i a.addr
+    let ad := bindAddr i a
     c.onSlotNow i fun slot =>
-      if slot.opened || slot.socket.state != .closed || slot.bound != {} then
+      if slot.opened || slot.socket.state != .closed || slot.bound != {} || slot.family.isSome then
         (slot, false, .error invalidArgument)
       else match ad with
         | .error e => (slot, false, .error e)
-        | .ok ad => ({ slot with bound := { addr := ad, port := a.port } }, false, .ok ()))
+        | .ok ad => ({ slot with bound := { addr := ad, port }, family := some family }, false, .ok ()))
 
-/-- Start connecting: the first half of `connect`. -/
-private def startConnect (c : Client) (now : Instant) (i : Interface) (remote : Endpoint) :
-    Interface × Except IO.Error Unit :=
-  let st := (i.slot? c.handle c.id).map fun slot => (slot.released, slot.socket.state)
+/-- The error a socket of `family`, bound to `bound`, raises for connecting
+to `remote` through an IPv6 socket address if `ipv6`, an IPv4 one if not:
+`EAFNOSUPPORT` when it does not take that family, as on macOS (ADR 0012),
+and nothing when it does. -/
+private def familyError (family : SocketFamily) (bound : Option IPAddr) (ipv6 : Bool)
+    (remote : IPAddr) : Option IO.Error :=
+  if (family != .ipv4) != ipv6 then some familyNotSupported
+  else if family == .ipv4Mapped && remote.family == .ipv6 then some familyNotSupported
+  else match bound with
+    | some b => if b.family != remote.family then some familyNotSupported else none
+    | none => none
+
+/-- Start connecting: the first half of `connect`. The socket keeps the
+family it had, or takes `family` with its first connection. -/
+private def startConnect (c : Client) (now : Instant) (i : Interface) (family : SocketFamily)
+    (ipv6 : Bool) (remote : Endpoint) : Interface × Except IO.Error Unit :=
+  let st := (i.slot? c.handle c.id).map fun slot =>
+    (slot.released, slot.socket.state, slot.family, slot.bound.addr)
   match st with
   | none | some (true, _) => (i, .error badDescriptor)
-  | some (false, state) =>
+  | some (false, state, had, bound) =>
+    let family := had.getD family
     if state != .closed then (i, .error alreadyConnected)
+    else if let some e := familyError family bound ipv6 remote.addr then (i, .error e)
+    -- smoltcp would send from `::1` (`Interface.sourceAddressV6`); an OS
+    -- has no route.
+    else if remote.addr.family == .ipv6 && !i.addresses.any (·.address.family == .ipv6) then
+      (i, .error networkUnreachable)
     else match i.connectAt now c.handle remote with
-      | .ok i => (i, .ok ())
+      | .ok i =>
+        let (i, ()) := i.withSlot c.handle.idx () fun slot =>
+          (some { slot with family := some family }, ())
+        (i, .ok ())
       | .error .invalidState => (i, .error alreadyConnected)
       | .error .unaddressable => (i, .error networkUnreachable)
       | .error .addressInUse => (i, .error addressInUse)
@@ -203,9 +261,10 @@ private def established (slot : Slot) : Slot × Option (Bool × Except IO.Error 
 
 /-- Connects the client socket to the given address. -/
 def connect (c : Client) (addr : SocketAddress) : Async Unit := do
-  let a ← liftExcept (v4 addr)
-  let remote : Endpoint := { addr := a.addr, port := a.port }
-  liftExcept (← c.stack.stepAsync fun now i => c.startConnect now i remote)
+  let (_, a, port) := wire addr
+  let ipv6 := addr.family == .ipv6
+  let family : SocketFamily := if ipv6 then .ipv6 else .ipv4
+  liftExcept (← c.stack.stepAsync fun now i => c.startConnect now i family ipv6 { addr := a, port })
   c.wait established
 
 /-- Queue as much of `data` from `off` as fits, waiting for room, and give
@@ -343,14 +402,14 @@ def close (c : Client) : IO Unit := do
 /-- Gets the remote address of the client socket. -/
 def getPeerName (c : Client) : IO SocketAddress :=
   c.call fun slot => match slot.socket.remoteEndpoint with
-    | some ep => (slot, false, .ok (socketAddress (some ep.addr) ep.port))
+    | some ep => (slot, false, .ok (socketAddress slot.family (some ep.addr) ep.port))
     | none => (slot, false, .error notConnected)
 
 /-- Gets the local address of the client socket. -/
 def getSockName (c : Client) : IO SocketAddress :=
   c.call fun slot => match slot.socket.localEndpoint with
-    | some ep => (slot, false, .ok (socketAddress (some ep.addr) ep.port))
-    | none => (slot, false, .ok (socketAddress slot.bound.addr slot.bound.port))
+    | some ep => (slot, false, .ok (socketAddress slot.family (some ep.addr) ep.port))
+    | none => (slot, false, .ok (socketAddress slot.family slot.bound.addr slot.bound.port))
 
 /-- Disables Nagle's algorithm for the client socket, as `TCP_NODELAY` does. -/
 def noDelay (c : Client) : IO Unit :=
@@ -400,6 +459,10 @@ def mk (stack : Stack) : IO Server := do
     (i, (h, ((i.listener? h).map (·.id)).getD 0))
   return { stack, handle, id }
 
+/-- Record the server's family. -/
+private def setFamily (s : Server) (i : Interface) (family : SocketFamily) : Interface :=
+  { i with listeners := i.listeners.modify s.handle.idx (Option.map ({ · with family := some family })) }
+
 /-- Give the listener an ephemeral port on `addr`, if it has no port. -/
 private def ensureBound (s : Server) (l : Listener) (i : Interface) (addr : Option IPAddr) :
     Except IO.Error Interface :=
@@ -413,25 +476,28 @@ Binds the server socket to the specified address. Address reuse is enabled to al
 same address: two servers may bind it, and the second to listen fails.
 -/
 def bind (s : Server) (addr : SocketAddress) : IO Unit := do
-  let a ← MonadExcept.ofExcept (v4 addr)
+  let (family, a, port) := wire addr
   s.call fun l i =>
-    if l.template.state == .listen || l.template.listenEndpoint != {} then (i, .error invalidArgument)
-    else match bindAddr i a.addr with
+    if l.template.state == .listen || l.template.listenEndpoint != {} || l.family.isSome then
+      (i, .error invalidArgument)
+    else match bindAddr i a with
       | .error e => (i, .error e)
       | .ok ad =>
-        if a.port == 0 then match s.ensureBound l i ad with
-          | .ok i => (i, .ok ())
+        if port == 0 then match s.ensureBound l i ad with
+          | .ok i => (s.setFamily i family, .ok ())
           | .error e => (i, .error e)
-        else (i.modifyTemplate s.handle ({ · with listenEndpoint := { addr := ad, port := a.port } }),
-          .ok ())
+        else (s.setFamily (i.modifyTemplate s.handle ({ · with listenEndpoint := { addr := ad, port } }))
+          family, .ok ())
 
 /-- Listens for incoming connections with the given backlog, binding to an
-ephemeral port first if the socket is not bound. -/
+ephemeral port on `0.0.0.0` first if the socket is not bound. -/
 def listen (s : Server) (backlog : UInt32) : IO Unit :=
   s.call fun l i =>
     match s.ensureBound l i none with
     | .error e => (i, .error e)
-    | .ok i => match i.startListening s.handle (max backlog.toNat 1) with
+    | .ok i =>
+      let i := if l.family.isNone then s.setFamily i .ipv4 else i
+      match i.startListening s.handle (max backlog.toNat 1) with
       | .ok i => (i, .ok ())
       | .error .addressInUse => (i, .error addressInUse)
       | .error _ => (i, .error invalidArgument)
@@ -443,7 +509,8 @@ private def acceptStep (s : Server) (i : Interface) : Interface × Except IO.Err
     else match i.accept s.handle with
       | (i, none) => (i, .ok none)
       | (i, some h) =>
-        let (i, id) := i.withSlot h.idx 0 fun slot => (some { slot with opened := true }, slot.id)
+        let (i, id) := i.withSlot h.idx 0 fun slot =>
+          (some { slot with opened := true, family := l.family }, slot.id)
         (i, .ok (some { stack := s.stack, handle := h, id }))
 
 /-- Accepts an incoming connection. -/
@@ -506,7 +573,7 @@ def close (s : Server) : IO Unit := do
 def getSockName (s : Server) : IO SocketAddress :=
   s.call fun l i =>
     let ep := l.template.listenEndpoint
-    (i, .ok (socketAddress ep.addr ep.port))
+    (i, .ok (socketAddress l.family ep.addr ep.port))
 
 /-- Disables Nagle's algorithm for the client sockets this server accepts
 from now on, as `TCP_NODELAY` does. -/

@@ -36,6 +36,17 @@ def peer : IPAddr := v4 192 168 1 2
 /-! ## Helpers -/
 
 def helpers : TestM Unit := do
+  -- IPv4-mapped addresses, which only the socket API uses.
+  let a : Std.Net.IPv4Addr := ⟨#v[192, 168, 1, 2]⟩
+  checkEq "mapped: ::ffff:192.168.1.2" (IPAddr.v6 (ipv4Mapped a)) (v6 0 0 0 0 0 0xffff 0xc0a8 0x0102)
+  checkEq "mapped: unmapped back" ((unmapIpv4 (ipv4Mapped a)).map IPAddr.v4) (some (IPAddr.v4 a))
+  checkEq "mapped: ::ffff:0.0.0.0" ((unmapIpv4 (IPv6Addr.ofParts 0 0 0 0 0 0xffff 0 0)).map IPAddr.v4)
+    (some (v4 0 0 0 0))
+  for (name, x) in [("::", IPv6Addr.ofParts 0 0 0 0 0 0 0 0), ("::1", IPv6Addr.ofParts 0 0 0 0 0 0 0 1),
+      ("::fffe:1.2.3.4", IPv6Addr.ofParts 0 0 0 0 0 0xfffe 0x0102 0x0304),
+      ("::1:ffff:1.2.3.4", IPv6Addr.ofParts 0 0 0 0 1 0xffff 0x0102 0x0304),
+      ("fd00::ffff:1.2.3.4", IPv6Addr.ofParts 0xfd00 0 0 0 0 0xffff 0x0102 0x0304)] do
+    checkEq s!"mapped: {name} is not" ((unmapIpv4 x).map IPAddr.v4) none
   checkEq "bytes: IPv4" (ipBytes peer) [192, 168, 1, 2]
   checkEq "bytes: IPv6, segments high byte first" (ipBytes (v6 0xfe80 0 0 0 0 0 0x1234 0xab01))
     [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x12, 0x34, 0xab, 0x01]

@@ -56,7 +56,7 @@ def addressInUse : IO.Error := .resourceBusy eaddrinuse.code eaddrinuse.details
 def addressNotAvailable : IO.Error :=
   .unsupportedOperation eaddrnotavail.code eaddrnotavail.details
 
-/-- An IPv6 address, until IPv6 lands. -/
+/-- A socket of one family connecting to an address of the other (ADR 0012). -/
 def familyNotSupported : IO.Error :=
   .unsupportedOperation eafnosupport.code eafnosupport.details
 
