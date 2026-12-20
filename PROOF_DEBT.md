@@ -9,12 +9,14 @@ its issue.
 
 `Smollet.TCP.Socket.invariants` (`Smollet/TCP/Invariants.lean`) lists
 properties every engine step should preserve. `lake test` checks them around
-every engine step of every replayed test vector (`Tests/Invariants.lean`):
-997 steps, and every one of the 268 segments sent against `sendsQueuedData`.
-835 steps start from a state satisfying all of them, and must end in one.
-The other 162 start from a state a test wrote directly that breaks one (a
-peer MSS below 48, CLOSE-WAIT without the peer's FIN, a 6-byte receive
-buffer under a 64-byte window), and must keep the rest. Each invariant also flags a socket built to break it.
+every engine step of every replayed test vector (`Tests/Invariants.lean`),
+over IPv4 and over IPv6. Each set has 997 steps, and every one of its 268
+segments sent is checked against `sendsQueuedData`. In each set 835 steps
+start from a state satisfying all of them, and must end in one. The other
+162 start from a state a test wrote directly that breaks one, and must keep
+the rest: 102 a peer MSS below 48, 43 CLOSE-WAIT without the peer's FIN, 16
+a 6-byte receive buffer under a 64-byte window, and one endpoints at odds
+with the state. Each invariant also flags a socket built to break it.
 
 All ten are proved, for every step `Smollet.TCP.Socket.Step` lists, and are
 no longer debt: `buffersWellFormed` (`Step.buffersWellFormed`, closing #7),

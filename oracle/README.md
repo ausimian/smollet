@@ -2,26 +2,40 @@
 
 smollet's TCP engine is checked against smoltcp 0.14.0's own socket tests
 (ADR 0002, ADR 0006). This directory records those tests as JSON test
-vectors in `Tests/vectors/tcp`, which are committed, so building and
-testing smollet never needs Rust. `Tests/Replay.lean` replays them.
+vectors, which are committed, so building and testing smollet never needs
+Rust. The tests are recorded twice, once for each feature set (ADR 0012):
+
+| Set | smoltcp's protocol feature | Addresses | Base MSS | Vectors |
+| --- | --- | --- | --- | --- |
+| `ipv4` | `proto-ipv4` | `192.168.1.1`, `192.168.1.2` | 1460 | `Tests/vectors/tcp` |
+| `ipv6` | `proto-ipv6` | `fe80::1`, `fe80::2` | 1440 | `Tests/vectors/tcp-ipv6` |
+
+`Tests/Replay.lean` replays both sets alike.
 
 ## Regenerating
 
 ```console
-python3 oracle/generate.py           # rewrite Tests/vectors/tcp
-python3 oracle/generate.py --check   # fail if the committed vectors are stale
+python3 oracle/generate.py              # rewrite both sets' vectors
+python3 oracle/generate.py ipv6         # rewrite one set's
+python3 oracle/generate.py --check      # fail if either set's vectors are stale
 ```
 
 The script needs Python 3.9 or later, `cargo` and `patch`. On its first run it
 also needs network access, to download smoltcp 0.14.0 from crates.io into
 `oracle/work/`. It checks the download against the SHA-256 pinned in the
 script, unpacks a fresh copy, adds the recorder, and runs the crate's TCP
-socket tests with `SMOLTCP_VECTOR_DIR` set. The output is deterministic:
-the tests use no clock and no randomness.
+socket tests with `SMOLTCP_VECTOR_DIR` set, once for each set. The output
+is deterministic: the tests use no clock and no randomness.
 
-The tests run with smoltcp's features `std`, `medium-ip`, `proto-ipv4`,
-`socket-tcp` and `socket-tcp-reno`. Since CUBIC is not enabled, every socket
-starts with Reno congestion control, the baseline milestone 1 ports.
+The `ipv4` set runs the tests with smoltcp's features `std`, `medium-ip`,
+`proto-ipv4`, `socket-tcp` and `socket-tcp-reno`. The `ipv6` set has
+`proto-ipv6` in place of `proto-ipv4`. Since CUBIC is not enabled, every
+socket starts with Reno congestion control, the baseline milestone 1 ports.
+The tests choose their addresses and MSS by feature (the table above), and
+the harness gives the interface `192.168.1.1/24` and `127.0.0.1/8` under
+`proto-ipv4`, and `fe80::1/64`, `::1/128` and `fdbe::1/64` under
+`proto-ipv6`. The recorder has no code for either family: it prints
+addresses as smoltcp's `Display` does.
 
 ### The recorder
 
@@ -48,16 +62,33 @@ copy you are editing. Bump `VERSION` in `vectors.rs`, and the reader in
 
 ## What is and is not covered
 
-`Tests/vectors/tcp/index.json` lists all 195 of smoltcp 0.14.0's socket
-tests (`#[test]` functions in `src/socket/tcp.rs`). Each entry has:
+Each set's `index.json` lists all 195 of smoltcp 0.14.0's socket tests
+(`#[test]` functions in `src/socket/tcp.rs`), and the features it was
+recorded with. Each entry has:
 
 - `vector`: whether the test has a vector. 191 do. Two are compiled out of
-  this feature set (`socket-tcp-pause-synack`, `segmentation-offload`). Two
+  either feature set (`socket-tcp-pause-synack`, `segmentation-offload`). Two
   test `RttEstimator` and `Timer` directly, without a socket.
 - `note`: a caveat, such as an assertion on an internal function that the
   vector does not record.
 - `panics`: the test expects a panic (`#[should_panic]`). Its vector stops
   before the call that panics, and has `panicked: true`.
+
+### The two sets
+
+No test's coverage differs between the sets. The same 193 tests compile
+under each, the same 191 record a vector, and each IPv6 vector takes the
+same steps as its IPv4 one: the same sockets, operations, calls and
+results. Mapped back to the IPv4 addresses (`fe80::1` to `192.168.1.1`, and
+so on), 157 IPv6 vectors are identical to their IPv4 ones. The other 34
+differ only in what the base MSS decides: the MSS option of the SYNs
+(1440 or 1360 in place of 1460 or 1380), `remote_mss` and Reno's `mss`,
+`cwnd` and `ssthresh`, and in
+`test_established_options_reduce_payload_when_remote_mss_limited`, how
+many bytes `send_slice` queues.
+
+`test_segmentation_offload` is the one test with code for each family, and it
+is compiled out of both.
 
 The unit tests of smoltcp's `Assembler`, `RingBuffer`, `RttEstimator`, `Timer`
 and `Reno` test those components directly, so they are ported as Lean unit
@@ -98,6 +129,14 @@ or 0 if there was none.
 | `call` | `at`, `name`, `args`, `result` | A socket call, by its smoltcp name: `accepts` (whether the socket takes a segment between `src_addr` and `dst_addr`), `poll_at`, `send_slice`, `recv`, `recv_slice`, `peek_slice`, `listen`, `connect`, `close`, `abort`, `reset` and the `set_*` options. `result` is `{"ok": value}` or `{"error": name}` for calls that can fail, the value otherwise (null for none). `recv`'s `len` is how many bytes the test's closure took. Its result has them as `data`, and how many bytes it was offered, which depends on where the ring buffer wraps, as `offered`. |
 
 Every step also has `state`.
+
+Addresses are strings, as smoltcp's `Display` prints them, which for its
+addresses is Rust's `core::net`'s: a dotted quad for IPv4, and RFC 5952's
+form for IPv6, lowercase with the first longest run of two or more zero
+groups compressed (`fe80::1`, `::`). An endpoint is `address:port` with no
+brackets around an IPv6 address, so `fe80::2:49500` and `:::0` (`::` port
+0): the port is after the last colon. ADR 0012 gives `[fe80::1]:80`, which
+is not what smoltcp prints. A CIDR is `address/prefix`, as `fe80::1/64`.
 
 A segment is an object with these fields:
 
@@ -143,10 +182,10 @@ numbers are unsigned 32-bit, optional values are null when absent, and a
 
 ## Replaying
 
-`Tests/Replay.lean` replays each socket of a vector against a *subject*: an
-implementation that starts from a recorded state and answers each step. A
-replay stops at the first difference, naming the test, socket, step and what
-differed. Segments compare whole, PSH flag included, even where the Rust
+`Tests/Replay.lean` replays each socket of a vector, in both sets, against
+a *subject*: an implementation that starts from a recorded state and
+answers each step. A replay stops at the first difference, naming the set,
+test, socket, step and what differed. Segments compare whole, PSH flag included, even where the Rust
 test ignored it. The subject chooses which state fields to compare after
 every step.
 
@@ -156,7 +195,9 @@ replays every vector through it, checks that each vector is consistent
 (states name known fields, and every segment survives smollet's `emit` and
 `parse`), and checks that the runner reports a perturbed step at the step
 perturbed: a reply, a dispatched segment or its PSH flag, an input segment or
-its addresses, a time, a call's arguments or result, or a state field.
+its addresses, a time, a call's arguments or result, or a state field. Each
+segment is emitted and parsed between the set's own addresses, so with the
+set's pseudo-header. Every check and count names its set.
 
 The second is smollet's engine (`Tests/Engine.lean`), compared on every
 field. `lake test` checks that every recorded state decodes into the engine
