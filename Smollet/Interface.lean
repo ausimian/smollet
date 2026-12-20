@@ -453,8 +453,9 @@ for `connect`: `::1` for `::1` or when the interface has no IPv6 address,
 and otherwise RFC 6724's choice. smoltcp asserts that `dst` is specified;
 for `::`, which no caller passes, this gives `::1`.
 
-So an interface with IPv4 addresses alone answers an ICMPv6 message sent
-to a multicast group from `::1`, as smoltcp with `proto-ipv6` does. A
+So an interface with IPv4 addresses alone would answer an ICMPv6 message
+sent to a multicast group from `::1`, as smoltcp with `proto-ipv6` does;
+`icmpv6Reply` sends nothing from `::1` off the interface instead (#60). A
 connection it opens to an IPv6 address would start from `::1`, which
 `prepare` will not send from; the socket API refuses that connection
 first, with `ENETUNREACH` (ADR 0012). -/
@@ -993,22 +994,27 @@ def processIpv4 (i : Interface) (now : Instant) (frame : ByteArray) :
 /-! ### Arriving IPv6 packets -/
 
 /-- smoltcp's `icmpv6_reply`: answer a packet `ip` with `r`, from its
-destination if that is one of the interface's addresses or `::1`, and
-otherwise from the address `get_source_address_ipv6` chooses for its
-source, as RFC 4443 §2.2 asks. Unlike `icmpv4Reply` it always answers:
-`processIpv6` has already dropped a packet whose source is not unicast.
+destination if that is one of the interface's addresses, and otherwise
+from the address `get_source_address_ipv6` chooses for its source, as RFC
+4443 §2.2 asks. `processIpv6` has already dropped a packet whose source is
+not unicast.
+
+Nothing is sent from `::1` to an address the interface does not hold: RFC
+4291 §2.5.3 keeps `::1` from being "used as the source address in IPv6
+packets that are sent outside of a single node". smoltcp answers from
+`::1` whenever `get_source_address_ipv6` chooses it, which it does for an
+interface with no IPv6 address, so such an interface answered an echo
+request to `ff02::1`, and a hop-by-hop option error for any destination,
+from `::1` onto the link (#60).
 
 smoltcp answers from the destination whenever it is unicast. A
 hop-by-hop header's parameter problem is sent before the destination is
 looked at, so for a packet to another host smoltcp answers from that
-host's address; smollet answers from its own (#50). An interface with no
-IPv6 address still answers: from `::1` to a packet for `::1`, which
-`processIpv6` accepts as loopback whatever the interface's addresses,
-and from `::1` to any other (`sourceAddressV6`). -/
+host's address; smollet answers from its own (#50). -/
 def icmpv6Reply (i : Interface) (ip : Ipv6Repr) (r : Icmpv6Repr) : Option IpPacket :=
-  let src := if i.hasIpAddr (.v6 ip.dst) || isLoopback ip.dst then ip.dst
-    else i.sourceAddressV6 ip.src
-  some (IpPacket.icmpv6 src ip.src r)
+  let src := if i.hasIpAddr (.v6 ip.dst) then ip.dst else i.sourceAddressV6 ip.src
+  if isLoopback src && !i.hasIpAddr (.v6 ip.src) then none
+  else some (IpPacket.icmpv6 src ip.src r)
 
 /-- smoltcp's `process_icmpv6`: answer an echo request. Every other message
 is ignored: echo replies; neighbour discovery, which smoltcp ignores on an
@@ -1101,9 +1107,32 @@ def processNextHeader (i : Interface) (now : Instant) (ip : Ipv6Repr) (nextHeade
     (i, i.icmpv6Reply ip (.paramProblem Icmpv6ParamProblem.unrecognizedNxtHdr
       nextHeaderAt.toUInt32 ip (invoking.extract 0 n)))
 
+/-- Whether a packet from `src` to `dst` may be taken in, as far as `::1`
+goes. A packet to `::1` is taken only by an interface that holds `::1`,
+and only from one of the interface's own addresses: RFC 4291 §2.5.3 asks
+that "a packet received on an interface with a destination address of
+loopback must be dropped". A packet the stack sent itself, over a loopback
+link, comes from its own address; this is a filter, not proof of where a
+packet came from, since a host on the link can forge the source.
+
+The interface does not know what its link is. Holding `::1` is what makes
+it a loopback interface, as holding `127.0.0.1` lets an IPv4 interface
+take packets for it: give a stack on `Link.loopback` the address `::1`,
+and do not give it to a stack on any other link.
+
+smoltcp takes a packet to `::1` whatever the interface's addresses and
+whatever its source, so a packet from the link to `::1` was taken for the
+interface's own: an echo request was answered, an unknown next header
+drew a parameter problem, and a SYN reached a listener on any address
+(#59). -/
+def loopbackAllowed (i : Interface) (src dst : IPv6Addr) : Bool :=
+  !isLoopback dst || (i.hasIpAddr (.v6 dst) && i.hasIpAddr (.v6 src))
+
 /-- smoltcp's `process_ipv6`: handle an arriving IPv6 packet, returning the
-reply to send, if any. The hop-by-hop header is processed before the
-destination is checked, as smoltcp has done since smoltcp-rs/smoltcp#861.
+reply to send, if any. A packet to `::1` from outside the interface's own
+addresses is dropped first (`loopbackAllowed`, #59). The hop-by-hop header
+is processed before the destination is checked, as smoltcp has done since
+smoltcp-rs/smoltcp#861.
 With `any_ip`, smoltcp's `has_ip_addr` takes every destination; smollet has
 no `any_ip` (ADR 0001). For a foreign unicast destination smoltcp then
 looks up its routing table, but drops the packet whichever way the lookup
@@ -1112,14 +1141,14 @@ def processIpv6 (i : Interface) (now : Instant) (frame : ByteArray) : Interface 
   match Ipv6Repr.parse frame with
   | .error _ => (i, none)
   | .ok (ip, payload) =>
-    if !isUnicast (.v6 ip.src) then (i, none)
+    if !isUnicast (.v6 ip.src) || !i.loopbackAllowed ip.src ip.dst then (i, none)
     else
       let hbh := ip.nextHeader == .hopByHop
       let next := if hbh then i.processHopByHop ip payload else .continue ip.nextHeader payload
       match next with
       | .discard reply => (i, reply)
       | .continue nextHeader rest =>
-        if !i.hasIpAddr (.v6 ip.dst) && !i.hasMulticastGroupV6 ip.dst && !isLoopback ip.dst then
+        if !i.hasIpAddr (.v6 ip.dst) && !i.hasMulticastGroupV6 ip.dst then
           (i, none)
         else
           -- The field that named `nextHeader`: the hop-by-hop header's

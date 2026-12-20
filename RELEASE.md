@@ -183,3 +183,16 @@
     option can draw, comes from one of the interface's own addresses,
     chosen as for any packet to the sender. smoltcp sent it from the other
     host's address.
+- The interface takes an IPv6 packet to `::1` only if it holds `::1` and
+  the packet comes from one of its own addresses, as over a loopback link,
+  and it answers nothing from `::1` to an address it does not hold, as RFC
+  4291 asks. smoltcp 0.14.0 took a packet to `::1` from anywhere, so a
+  packet from the link to `::1` was answered from `::1` (an echo reply, or
+  a parameter problem for an unknown next header), and a SYN to it drew an
+  RST or reached a listener on any address. Those packets are now dropped.
+  A stack whose IPv6 traffic loops back to itself over `::1` must hold
+  `::1`, as one over `127.0.0.1` holds `127.0.0.1`.
+- An interface with no IPv6 address no longer answers IPv6 packets from
+  `::1`. smoltcp 0.14.0 answered an echo request to `ff02::1`, and sent a
+  hop-by-hop option's parameter problem, from `::1` onto the link; these
+  now draw nothing.

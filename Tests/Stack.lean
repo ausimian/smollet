@@ -148,6 +148,15 @@ def loopback : TestM Unit := do
   s.stop
   port.shutdown
 
+/-- A stack talking to itself over `::1`, which it holds: the interface
+takes a packet to `::1` only then, and only from its own addresses (#59). -/
+def loopbackIpv6 : TestM Unit := do
+  let port ← Link.loopback
+  let s ← Stack.onPort port { addresses := [{ address := .v6 ipv6Loopback, prefixLen := 128 }] }
+  transfer "loopback over ::1" s s (.v6 ipv6Loopback) (pattern 100_000) 5_000
+  s.stop
+  port.shutdown
+
 /-- Two stacks over a pair, with addresses `a` and `b` of one family. -/
 def pairOf (name : String) (a b : Cidr) (aToB bToA : Link.Impairment) (n : Nat) (ms : UInt32) :
     TestM Unit := do
@@ -244,6 +253,7 @@ def ipv6Accepted : TestM Unit := do
 
 def suite : TestM Unit := do
   loopback
+  loopbackIpv6
   pair "pair" {} {} 200_000 5_000
   pair "lossy pair" { loss := 20_000, duplicate := 10_000, reorder := 20_000, seed := 1 }
     { loss := 20_000, duplicate := 10_000, reorder := 20_000, seed := 2 } 200_000 60_000

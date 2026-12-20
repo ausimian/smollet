@@ -152,6 +152,12 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
    a multicast group draws none; and `icmpv6Reply` answers from the
    destination only if it is the interface's own. The interface alone
    changes; no vector step does.
+5. Merged: #59 and #60. `Interface.loopbackAllowed` takes a packet to
+   `::1` only if the interface holds `::1` and the packet comes from one
+   of its own addresses, and `icmpv6Reply` answers nothing from `::1` to
+   an address the interface does not hold (RFC 4291 §2.5.3). Holding `::1`
+   is what makes an interface a loopback one; the link does not say. The
+   interface alone changes; no vector step does.
 
 Next: M4 (refinement against RFC 9293, ADR 0005).
 
