@@ -106,6 +106,15 @@ def unmapIpv4 (a : IPv6Addr) : Option IPv4Addr :=
     some ⟨#v[(s[6] >>> 8).toUInt8, s[6].toUInt8, (s[7] >>> 8).toUInt8, s[7].toUInt8]⟩
   else none
 
+/-! ## Solicited-node groups -/
+
+/-- smoltcp's `solicited_node`: the solicited-node group of `a`, its
+low-order 24 bits appended to `ff02::1:ff00:0/104` (RFC 4291 §2.7.1).
+smoltcp asserts that `a` is unicast; this is total, and gives the same
+group for any address. -/
+def solicitedNode (a : IPv6Addr) : IPv6Addr :=
+  IPv6Addr.ofParts 0xff02 0 0 0 0 1 ((0xff00 : UInt16) ||| (a.segments[6] &&& 0xff)) a.segments[7]
+
 /-! ## IPv6 scopes
 
 What smoltcp's `get_source_address_ipv6` and its IPv6 layer ask of an

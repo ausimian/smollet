@@ -81,8 +81,9 @@ and source-address selection use (`test_basic_multicast`,
 
 - the address classes' `is_solicited_node_multicast` assertions, and
   `test_sollicited_node_multicast`: smollet has no such test. The interface
-  asks `has_solicited_node` instead, which compares the low bytes alone
-  (`Interface.hasSolicitedNode`).
+  asks `has_solicited_node` instead (`Interface.hasSolicitedNode`), which
+  compares an address with each of its addresses' groups (`solicitedNode`,
+  checked in `Tests/Addr.lean`).
 - `test_mask` and `test_cidr`: smoltcp's prefix arithmetic, of which
   smollet has `Cidr.containsAddr` and `Smollet.prefixMatches`, checked in
   `Tests/Addr.lean`.

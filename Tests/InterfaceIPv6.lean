@@ -7,9 +7,11 @@ import Tests.Interface
 
 smoltcp 0.14.0's IPv6 interface tests that run on `medium-ip`, ported from
 `iface/interface/tests/ipv6.rs`, with `tcp_not_accepted` from
-`iface/interface/tests/mod.rs`. Then smollet's own checks: smoltcp's quirks
-(`Interface.processIpv6` and the functions it calls), the error replies'
-size, an interface with no IPv6 address, and TCP over IPv6.
+`iface/interface/tests/mod.rs`. Then smollet's own checks: the
+solicited-node groups it takes, where it departs from smoltcp (#48);
+smoltcp's quirks (`Interface.processIpv6` and the functions it calls);
+the error replies' size; an interface with no IPv6 address; and TCP over
+IPv6.
 
 Each ported test runs on `Interface.setup`, smoltcp's `setup` for an IP
 medium with both families: 192.168.1.1/24, 127.0.0.1/8, fe80::1/64, ::1/128
@@ -192,6 +194,41 @@ def ported : TestM Unit := do
   check "tcp not accepted: unspecified destination"
     (isNone (setup.processTcp t0 (.v6 ll2) (.v6 unspecified) (syn.emit (.v6 ll2) (.v6 unspecified))).2)
 
+/-! ## Solicited-node groups
+
+The interface takes a destination for one of its solicited-node groups
+only if it is that group, as RFC 4291 §2.7.1 forms it from the address's
+low-order 24 bits (#48). smoltcp 0.14.0 compares the last 16 bits alone,
+so with `fe80::1` it takes every destination ending in `:1`, unicast
+included, and answers from it. -/
+
+def solicitedNodes : TestM Unit := do
+  let foreign := v6 0x2001 0xdb8 0 0 0 0 0 1
+  check "solicited node: echo to another host's unicast address" (isNone (answer (echo peer foreign)))
+  let syn := { seg 4242 4243 .syn (0 - 10001) with windowLen := 256 }
+  check "solicited node: SYN to another host's unicast address"
+    (isNone (answer (frame peer foreign .tcp (syn.emit (.v6 peer) (.v6 foreign)))))
+  check "solicited node: unknown next header to another host's unicast address"
+    (isNone (answer (frame peer foreign ⟨0x0c⟩ .empty)))
+  check "solicited node: wrong prefix" (!setup.hasSolicitedNode (v6 0xff02 0 0 0 0 2 0xff00 1))
+  check "solicited node: wrong third-last byte"
+    (!setup.hasSolicitedNode (v6 0xff02 0 0 0 0 1 0xffaa 1))
+  check "solicited node: echo to a wrong third-last byte"
+    (isNone (answer (echo peer (v6 0xff02 0 0 0 0 1 0xffaa 1))))
+  -- All 24 bits count, and the high byte of the seventh segment does not.
+  let wide : Interface := { setup with addresses :=
+    [{ address := .v6 (v6 0x2001 0xdb8 0 0 0 0 0x12ab 0xcdef), prefixLen := 64 }] ++ setup.addresses }
+  checkEq "solicited node: low 24 bits"
+    ([v6 0xff02 0 0 0 0 1 0xffab 0xcdef, v6 0xff02 0 0 0 0 1 0xff12 0xcdef,
+      v6 0xff02 0 0 0 0 1 0xffac 0xcdef].map wide.hasSolicitedNode)
+    [true, false, false]
+  check "solicited node: echo to a 24-bit group"
+    ((wide.ingress t0 (echo peer (v6 0xff02 0 0 0 0 1 0xffab 0xcdef))).2 == echoReply me peer)
+  -- `::1` has none, as in smoltcp.
+  check "solicited node: not ::1" (!({ setup with addresses :=
+    [{ address := .v6 ipv6Loopback, prefixLen := 128 }] } : Interface).hasSolicitedNode
+      (v6 0xff02 0 0 0 0 1 0xff00 1))
+
 /-! ## smoltcp's quirks -/
 
 def quirks : TestM Unit := do
@@ -207,16 +244,6 @@ def quirks : TestM Unit := do
     (answer (echo peer (v6 0xff02 0 0 0 0 1 0xff00 1)) == echoReply me peer)
   check "echo not for us" (isNone (answer (echo peer fdbe3)))
   check "echo to all routers" (isNone (answer (echo peer (v6 0xff02 0 0 0 0 0 0 2))))
-  -- has_solicited_node compares the last 16 bits alone: any destination
-  -- ending in :1, unicast included, is taken for the interface's, and
-  -- answered from that address.
-  let foreign := v6 0x2001 0xdb8 0 0 0 0 0 1
-  check "solicited node, low bits only: unicast answered"
-    (answer (echo peer foreign) == echoReply foreign peer)
-  check "solicited node, low bits only: wrong prefix"
-    (setup.hasSolicitedNode (v6 0xff02 0 0 0 0 1 0xffaa 1))
-  check "solicited node: not ::1" (!({ setup with addresses :=
-    [{ address := .v6 ipv6Loopback, prefixLen := 128 }] } : Interface).hasSolicitedNode ipv6Loopback)
   -- A source that is not unicast is dropped.
   check "unspecified source" (isNone (answer (echo unspecified me)))
   check "multicast source" (isNone (answer (echo allNodes me)))
@@ -399,6 +426,7 @@ def tcp : TestM Unit := do
 
 def suite : TestM Unit := do
   ported
+  solicitedNodes
   quirks
   v4only
   tcp

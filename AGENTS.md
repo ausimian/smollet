@@ -108,12 +108,12 @@ PR.
    `IPv6HopByHop` (with `Ipv6HopByHopRepr.parse_emit`), with smoltcp's
    tests. `Interface.processIpv6` and the functions it calls port
    `process_ipv6`, `process_hopbyhop`, `process_nxt_hdr`,
-   `process_icmpv6` and `icmpv6_reply`, quirks included (#48:
-   `has_solicited_node` compares the last 16 bits alone). `IpPacket` has
-   a constructor per family, and `ofTcp` sends segments between IPv6
-   addresses. `Tests/InterfaceIPv6.lean` ports smoltcp's IPv6 interface
-   tests for an IP medium, and the interface tests run on smoltcp's
-   five-address `setup`. The engine did not change. `Stack.new` still
+   `process_icmpv6` and `icmpv6_reply`, quirks included (#48, since
+   fixed: `has_solicited_node` compared the last 16 bits alone).
+   `IpPacket` has a constructor per family, and `ofTcp` sends segments
+   between IPv6 addresses. `Tests/InterfaceIPv6.lean` ports smoltcp's
+   IPv6 interface tests for an IP medium, and the interface tests run on
+   smoltcp's five-address `setup`. The engine did not change. `Stack.new` still
    refused an IPv6 address.
 6. Merged: the stack and the socket API over IPv6. `Stack.new` takes
    IPv6 addresses, and `Smollet.Async.TCP` takes and gives IPv6 socket
@@ -139,8 +139,13 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
    where smoltcp gives a 2³⁰-byte receive buffer scale 15, so
    `Step.windowScalesInRange` assumes nothing of the buffer. No vector
    step changes.
+3. Merged: #48. `Interface.hasSolicitedNode` compares the whole
+   solicited-node group, RFC 4291's (`Smollet.solicitedNode`), where
+   smoltcp compares the last 16 bits alone and so takes foreign unicast
+   destinations for its own. The interface alone changes; no vector step
+   does.
 
-Next: #48 and #50. Then M4 (refinement against RFC 9293, ADR
+Next: #50. Then M4 (refinement against RFC 9293, ADR
 0005).
 
 Update this section when a slice or milestone merges.
