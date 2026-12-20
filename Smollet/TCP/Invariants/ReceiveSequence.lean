@@ -609,7 +609,7 @@ theorem Step.receiveSequence {s s' : Socket} (h : Step s s') (hw : s.windowScale
     · simp [Socket.receiveSequence, Socket.reset]
   | connect h =>
     obtain ⟨_, rfl⟩ := connect_ok h
-    simp [Socket.receiveSequence, Socket.reset, RingBuffer.clear, RingBuffer.len]
+    simp [Socket.receiveSequence, Socket.reset, RingBuffer.clear]
   | sendSlice h => obtain ⟨_, _, rfl⟩ := sendSlice_ok h; exact hs
   | recv h =>
     obtain ⟨_, rfl⟩ := recv_ok h

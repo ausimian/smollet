@@ -43,9 +43,9 @@ def ringBuffer : TestM Unit := do
   -- test_buffer_length_changes
   let r := RingBuffer.new 2
   check "length_changes: empty" (r.isEmpty && !r.isFull && r.len == 0 && r.capacity == 2 && r.window == 2)
-  let r := { r with length := 1 }
+  let r := { r with len := 1 }
   check "length_changes: one" (!r.isEmpty && !r.isFull && r.len == 1 && r.window == 1)
-  let r := { r with length := 2 }
+  let r := { r with len := 2 }
   check "length_changes: full" (!r.isEmpty && r.isFull && r.len == 2 && r.window == 0)
 
   -- test_buffer_enqueue_many_with

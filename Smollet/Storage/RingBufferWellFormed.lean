@@ -22,7 +22,7 @@ theorem _root_.ByteArray.size_copySlice {src dest : ByteArray} {srcOff destOff l
 namespace RingBuffer
 
 theorem wellFormed_iff (b : RingBuffer) :
-    b.wellFormed ↔ b.length ≤ b.capacity ∧ (b.capacity = 0 → b.readAt = 0) ∧
+    b.wellFormed ↔ b.len ≤ b.capacity ∧ (b.capacity = 0 → b.readAt = 0) ∧
       (b.capacity ≠ 0 → b.readAt < b.capacity) := by
   simp only [wellFormed, Bool.and_eq_true, decide_eq_true_eq]
   split <;> simp_all
@@ -53,8 +53,8 @@ theorem size_copy {data dest : ByteArray} {off s n : Nat} (h : s + n ≤ dest.si
   omega
 
 theorem getIdx_add_contiguousWindow (b : RingBuffer) :
-    b.getIdx b.length + b.contiguousWindow ≤ b.capacity := by
-  have := b.getIdx_le b.length
+    b.getIdx b.len + b.contiguousWindow ≤ b.capacity := by
+  have := b.getIdx_le b.len
   simp only [contiguousWindow]
   omega
 
@@ -63,10 +63,10 @@ theorem getIdx_add_contiguousWindow (b : RingBuffer) :
   -- Whether or not `readAt` moves to 0 first, the copy lands in the
   -- contiguous free space.
   have key (b' : RingBuffer) (n : Nat) (hn : n ≤ b'.contiguousWindow) :
-      (data.copySlice 0 b'.storage (b'.getIdx b'.length) n).size = b'.storage.size := by
+      (data.copySlice 0 b'.storage (b'.getIdx b'.len) n).size = b'.storage.size := by
     have := b'.getIdx_add_contiguousWindow
     exact size_copy (by simp only [capacity] at this; omega)
-  by_cases h0 : b.length = 0
+  by_cases h0 : b.len = 0
   · have := key { b with readAt := 0 } (min ({ b with readAt := 0 } : RingBuffer).contiguousWindow
       data.size) (Nat.min_le_left _ _)
     simpa [enqueueMany, capacity, h0] using this
@@ -91,7 +91,7 @@ theorem getIdx_add_contiguousWindow (b : RingBuffer) :
 
 theorem unallocatedRange_le (b : RingBuffer) (offset size : Nat) :
     (b.unallocatedRange offset size).1 + (b.unallocatedRange offset size).2 ≤ b.capacity := by
-  have := b.getIdx_le (b.length + offset)
+  have := b.getIdx_le (b.len + offset)
   simp only [unallocatedRange]
   split <;> simp only <;> omega
 
@@ -125,12 +125,12 @@ theorem unallocatedRange_le (b : RingBuffer) (offset size : Nat) :
 
 theorem wellFormed_enqueueMany {b : RingBuffer} (h : b.wellFormed) (data : ByteArray) :
     (b.enqueueMany data).1.wellFormed := by
-  have hw (b' : RingBuffer) : b'.contiguousWindow ≤ b'.capacity - b'.length := by
-    simp only [contiguousWindow, window, len]
+  have hw (b' : RingBuffer) : b'.contiguousWindow ≤ b'.capacity - b'.len := by
+    simp only [contiguousWindow, window]
     omega
   rw [wellFormed_iff] at h ⊢
   rw [capacity_enqueueMany]
-  by_cases h0 : b.length = 0
+  by_cases h0 : b.len = 0
   · have := hw { b with readAt := 0 }
     simp only [enqueueMany, h0, ↓reduceIte] at this ⊢
     simp only [capacity] at *
@@ -178,7 +178,7 @@ theorem wellFormed_enqueueUnallocated {b : RingBuffer} (h : b.wellFormed) (n : N
     (b.enqueueUnallocated n).wellFormed := by
   rw [wellFormed_iff] at h ⊢
   rw [capacity_enqueueUnallocated]
-  simp only [enqueueUnallocated, window, len]
+  simp only [enqueueUnallocated, window]
   omega
 
 /-! ## Lengths -/
@@ -188,7 +188,7 @@ theorem len_le_capacity {b : RingBuffer} (h : b.wellFormed) : b.len ≤ b.capaci
 
 theorem len_enqueueMany (b : RingBuffer) (data : ByteArray) :
     (b.enqueueMany data).1.len = b.len + (b.enqueueMany data).2 := by
-  simp only [enqueueMany, len]
+  simp only [enqueueMany]
   split <;> rfl
 
 theorem len_enqueueSlice (b : RingBuffer) (data : ByteArray) :
@@ -198,7 +198,7 @@ theorem len_enqueueSlice (b : RingBuffer) (data : ByteArray) :
 
 theorem len_dequeueMany (b : RingBuffer) (n : Nat) :
     (b.dequeueMany n).1.len + (b.dequeueMany n).2.size = b.len := by
-  simp only [dequeueMany, offered, len, ByteArray.size_extract]
+  simp only [dequeueMany, offered, ByteArray.size_extract]
   omega
 
 theorem len_dequeueSlice (b : RingBuffer) (n : Nat) :
@@ -210,7 +210,7 @@ theorem len_dequeueSlice (b : RingBuffer) (n : Nat) :
 
 theorem len_dequeueAllocated (b : RingBuffer) (n : Nat) :
     (b.dequeueAllocated n).len = b.len - n := by
-  simp only [dequeueAllocated, len]
+  simp only [dequeueAllocated]
   omega
 
 theorem len_writeUnallocated (b : RingBuffer) (offset : Nat) (data : ByteArray) :
@@ -221,7 +221,7 @@ theorem len_enqueueUnallocated (b : RingBuffer) (n : Nat) :
 
 theorem size_getAllocated (b : RingBuffer) (offset size : Nat) :
     (b.getAllocated offset size).size ≤ min size (b.len - offset) := by
-  simp only [getAllocated, len]
+  simp only [getAllocated]
   split
   · simp
   · simp only [ByteArray.size_extract]
