@@ -134,28 +134,28 @@ def add (w : Waiters) (on : Waitable) (c : Call) : Waiters :=
   { calls := w.calls.alter on fun cs => some ((cs.getD #[]).push c) }
 
 /-- Remove and return the calls waiting on `on`. -/
-def takeOn (w : Waiters) (on : Waitable) : Array Call × Waiters :=
+def takeOn (w : Waiters) (on : Waitable) : Waiters × Array Call :=
   match w.calls[on]? with
-  | some cs => (cs, { calls := w.calls.erase on })
-  | none => (#[], w)
+  | some cs => ({ calls := w.calls.erase on }, cs)
+  | none => (w, #[])
 
 /-- Remove and return the calls waiting on what changed: those on the
 sockets, then those on the listeners, in the order the changes give. -/
-def take (w : Waiters) (changes : Interface.Changes) : Array Call × Waiters :=
-  let step (acc : Array Call × Waiters) (on : Waitable) :=
-    let (out, w) := acc
-    let (cs, w) := w.takeOn on
-    (out ++ cs, w)
-  let acc := changes.sockets.foldl (fun acc h => step acc (.socket h)) (#[], w)
+def take (w : Waiters) (changes : Interface.Changes) : Waiters × Array Call :=
+  let step (acc : Waiters × Array Call) (on : Waitable) :=
+    let (w, out) := acc
+    let (w, cs) := w.takeOn on
+    (w, out ++ cs)
+  let acc := changes.sockets.foldl (fun acc h => step acc (.socket h)) (w, #[])
   changes.listeners.foldl (fun acc h => step acc (.listener h)) acc
 
 /-- Remove and return the cancellable calls waiting on `on`. -/
-def cancel (w : Waiters) (on : Waitable) : Array Call × Waiters :=
+def cancel (w : Waiters) (on : Waitable) : Waiters × Array Call :=
   match w.calls[on]? with
-  | none => (#[], w)
+  | none => (w, #[])
   | some cs =>
     let (gone, rest) := cs.partition (·.cancellable)
-    (gone, { calls := if rest.isEmpty then w.calls.erase on else w.calls.insert on rest })
+    ({ calls := if rest.isEmpty then w.calls.erase on else w.calls.insert on rest }, gone)
 
 /-- Every waiting call. -/
 def all (w : Waiters) : Array Call :=
@@ -199,50 +199,74 @@ which a link may do. -/
 def transmit (s : Stack) (p : IpPacket) : IO Unit :=
   try s.link.send p.emit catch _ => pure ()
 
-/-- Try a call, keeping it to wait if it cannot finish. -/
-def tryCall (now : Instant) (i : Interface) (w : Waiters) (done : Array (BaseIO Unit))
-    (c : Call) : Interface × Waiters × Array (BaseIO Unit) :=
-  match c.attempt now i with
-  | (i, some k) => (i, w, done.push k)
-  | (i, none) => match c.on with
-    | some on => (i, w.add on c, done)
-    | none => (i, w, done)
+/-- What the owner holds: the interface, the waiting calls, and `done`,
+the actions that give the batch's finished calls their results once the
+batch ends.
 
-/-- Handle one message. -/
-def handle (s : Stack) (now : Instant) (i : Interface) (w : Waiters) (done : Array (BaseIO Unit)) :
-    Message → IO (Interface × Waiters × Array (BaseIO Unit))
-  | .packet frame => do
-    let (i, reply) := i.ingress now frame
-    if let some p := reply then s.transmit p
-    return (i, w, done)
-  | .call c => return tryCall now i w done c
-  | .cancel on => do
-    let (gone, w) := w.cancel on
-    for c in gone do c.fail cancelledError
-    return (i, w, done)
+Every function here takes the record apart before it changes the
+interface, and builds a new one afterwards, so that the interface has a
+single reference while it changes. Changing `o.iface` while `o` is still
+live leaves it a second one, and every write to a buffer then copies the
+buffer (ADR 0008). -/
+structure Owner where
+  iface : Interface
+  waiters : Waiters := {}
+  done : Array (BaseIO Unit) := #[]
+
+namespace Owner
+
+/-- Run `f` on the interface, which nothing else holds while it runs. -/
+@[inline] def withIface {α : Type} (o : Owner) (f : Interface → Interface × α) : Owner × α :=
+  let { iface, waiters, done } := o
+  let (iface, a) := f iface
+  ({ iface, waiters, done }, a)
+
+/-- Run `f` on the waiting calls, which nothing else holds while it runs. -/
+@[inline] def withWaiters {α : Type} (o : Owner) (f : Waiters → Waiters × α) : Owner × α :=
+  let { iface, waiters, done } := o
+  let (waiters, a) := f waiters
+  ({ iface, waiters, done }, a)
+
+/-- Try a call, keeping it to wait if it cannot finish. -/
+def tryCall (o : Owner) (now : Instant) (c : Call) : Owner :=
+  let { iface, waiters, done } := o
+  match c.attempt now iface with
+  | (iface, some k) => { iface, waiters, done := done.push k }
+  | (iface, none) =>
+    { iface, done, waiters := if let some on := c.on then waiters.add on c else waiters }
 
 /-- Retry the calls waiting on what changed, until a round finishes none. -/
-partial def retry (now : Instant) (i : Interface) (w : Waiters) (done : Array (BaseIO Unit)) :
-    Interface × Waiters × Array (BaseIO Unit) :=
-  let (i, changes) := i.takeChanges
-  let (calls, w) := w.take changes
-  if calls.isEmpty then (i, w, done)
+partial def retry (o : Owner) (now : Instant) : Owner :=
+  let (o, changes) := o.withIface (·.takeChanges)
+  let (o, calls) := o.withWaiters (·.take changes)
+  if calls.isEmpty then o
   else
-    let before := done.size
-    let (i, w, done) := calls.foldl (init := (i, w, done)) fun (i, w, done) c =>
-      tryCall now i w done c
-    if done.size == before then (i, w, done) else retry now i w done
+    let before := o.done.size
+    let o := calls.foldl (·.tryCall now ·) o
+    if o.done.size == before then o else o.retry now
+
+end Owner
+
+/-- Handle one message. -/
+def handle (s : Stack) (now : Instant) (o : Owner) : Message → IO Owner
+  | .packet frame => do
+    let (o, reply) := o.withIface (·.ingress now frame)
+    if let some p := reply then s.transmit p
+    return o
+  | .call c => return o.tryCall now c
+  | .cancel on => do
+    let (o, gone) := o.withWaiters (·.cancel on)
+    for c in gone do c.fail cancelledError
+    return o
 
 /-- Retry waiting calls, then egress, until egress wakes none. -/
-partial def settle (s : Stack) (now : Instant) (i : Interface) (w : Waiters)
-    (done : Array (BaseIO Unit)) : IO (Interface × Waiters × Array (BaseIO Unit)) := do
-  let (i, w, done) := retry now i w done
-  let (i, out) := i.egress now
+partial def settle (s : Stack) (now : Instant) (o : Owner) : IO Owner := do
+  let (o, out) := (o.retry now).withIface (·.egress now)
   for p in out do s.transmit p
-  let before := done.size
-  let (i, w, done) := retry now i w done
-  if done.size == before then return (i, w, done)
-  settle s now i w done
+  let before := o.done.size
+  let o := o.retry now
+  if o.done.size == before then return o
+  s.settle now o
 
 /-- What the owner's wait for a message ends with. -/
 inductive Wake where
@@ -277,16 +301,14 @@ def next (recv : Task (Option Message)) (now : Instant) (deadline : Option Insta
     return r
 
 /-- Handle the messages already waiting, up to `n` of them. -/
-partial def drain (s : Stack) (now : Instant) (i : Interface) (w : Waiters) (done : Array (BaseIO Unit))
-    (n : Nat) : IO (Interface × Waiters × Array (BaseIO Unit)) := do
-  if n == 0 then return (i, w, done)
-  let some m ← s.inbox.tryRecv | return (i, w, done)
-  let (i, w, done) ← s.handle now i w done m
-  drain s now i w done (n - 1)
+partial def drain (s : Stack) (now : Instant) (o : Owner) (n : Nat) : IO Owner := do
+  if n == 0 then return o
+  let some m ← s.inbox.tryRecv | return o
+  s.drain now (← s.handle now o m) (n - 1)
 
 /-- The owner's loop. `recv` is a receive from the inbox left outstanding
 when the timer came first: it may already hold the next message. -/
-partial def ownerLoop (s : Stack) (i : Interface) (w : Waiters) (recv : Option (Task (Option Message))) :
+partial def ownerLoop (s : Stack) (o : Owner) (recv : Option (Task (Option Message))) :
     IO Unit := do
   let now ← s.clock
   let recv ← recv.getDM s.inbox.recv
@@ -294,22 +316,21 @@ partial def ownerLoop (s : Stack) (i : Interface) (w : Waiters) (recv : Option (
   -- under load there nearly always is one, and arming and stopping a timer
   -- for it took a tenth of the owner's time (#65).
   let first ← if ← IO.hasFinished recv then pure (Wake.ofReceived recv.get)
-    else next recv now (i.pollAt now)
+    else next recv now (o.iface.pollAt now)
   -- Time has passed while waiting.
   let now ← s.clock
-  let (i, w, done, recv) ← match first with
+  let (o, recv) ← match first with
     | .closed =>
       -- Stopped: fail the waiting calls and finish.
-      for c in w.all do c.fail stoppedError
+      for c in o.waiters.all do c.fail stoppedError
       return
     | .message m => do
-      let (i, w, done) ← s.handle now i w #[] m
-      let (i, w, done) ← s.drain now i w done (batchLimit - 1)
-      pure (i, w, done, none)
-    | .timeout => pure (i, w, #[], some recv)
-  let (i, w, done) ← s.settle now i w done
+      let o ← s.handle now o m
+      pure (← s.drain now o (batchLimit - 1), none)
+    | .timeout => pure (o, some recv)
+  let { iface, waiters, done } ← s.settle now o
   for k in done do k
-  ownerLoop s i w recv
+  s.ownerLoop { iface, waiters } recv
 
 /-- Once the owner has finished, normally or by throwing: close the inbox
 and fail what is still in it, so that no caller waits forever. -/
@@ -341,7 +362,7 @@ def new (link : Link) (cfg : Config) : IO Stack := do
                      finished := ← IO.Promise.new, rxCapacity := cfg.rxCapacity,
                      txCapacity := cfg.txCapacity, timeout := cfg.timeout }
   let _ ← IO.asTask (prio := .dedicated) do
-    try s.ownerLoop iface {} none finally s.abandon
+    try s.ownerLoop { iface } none finally s.abandon
   return s
 
 /-- Hand the stack an arriving IP packet. It never blocks. Once the stack
