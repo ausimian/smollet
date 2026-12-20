@@ -312,6 +312,15 @@ def connecting : TestM Unit := do
     (match ({ setup with addresses := [] } : Interface).connect t0 (Socket.new 64 64) remote with
       | .error e => some e
       | .ok _ => none) (some .unaddressable)
+  -- An IPv6 remote, which the interface cannot carry until its IPv6 layer
+  -- (#42). With no IPv6 address the source chosen is ::1, as smoltcp
+  -- chooses, and the SYN is not sent. The socket API refuses the family
+  -- before it reaches the interface (EAFNOSUPPORT).
+  let v6peer : Endpoint := { addr := .v6 (Std.Net.IPv6Addr.ofParts 0xfe80 0 0 0 0 0 0 2), port := 80 }
+  let .ok (six, h6) := setup.connect t0 (Socket.new 64 64) v6peer | check "IPv6 remote: connect" false
+  checkEq "IPv6 remote: source address"
+    ((six.socket? h6).bind (·.localEndpoint) |>.map (·.addr)) (some (.v6 ipv6Loopback))
+  checkEq "IPv6 remote: the SYN is not sent" (six.egress t0).2.size 0
   checkEq "port 0"
     (match setup.connect t0 (Socket.new 64 64) { remote with port := 0 } with
       | .error e => some e
