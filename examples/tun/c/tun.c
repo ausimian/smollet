@@ -1,6 +1,6 @@
 /*
  * The C shim for the TUN example (ADR 0001): open a macOS utun or Linux
- * TUN device, and read and write raw IPv4 packets on it.
+ * TUN device, and read and write raw IPv4 and IPv6 packets on it.
  *
  * The descriptor is non-blocking. A write that the device cannot take at
  * once is dropped, as smollet's links may drop (ADR 0008), and a read
@@ -8,7 +8,8 @@
  * that it has been asked to stop.
  *
  * On macOS every packet on a utun socket carries a 4-byte header, the
- * protocol family in network byte order: reads strip it and writes add it.
+ * protocol family in network byte order: reads strip it, and writes add
+ * AF_INET or AF_INET6 as the packet's version says.
  * On Linux the device is opened with IFF_NO_PI, so packets carry no header.
  */
 
@@ -173,15 +174,16 @@ LEAN_EXPORT lean_obj_res smollet_tun_read(uint32_t fd, uint32_t max, uint32_t ti
 }
 
 /*
- * Write one IPv4 packet. Gives false if the device could not take it at
- * once and dropped it.
+ * Write one IP packet, IPv4 or IPv6. Gives false if the device could not
+ * take it at once and dropped it.
  */
 LEAN_EXPORT lean_obj_res smollet_tun_write(uint32_t fd, b_lean_obj_arg packet) {
   size_t size = lean_sarray_size(packet);
   uint8_t *data = lean_sarray_cptr(packet);
   ssize_t n;
 #if defined(__APPLE__)
-  uint32_t family = htonl(AF_INET);
+  /* The version is the first byte's high four bits (RFC 791, RFC 8200). */
+  uint32_t family = htonl(size > 0 && (data[0] >> 4) == 6 ? AF_INET6 : AF_INET);
   struct iovec iov[2] = {{.iov_base = &family, .iov_len = sizeof family},
                          {.iov_base = data, .iov_len = size}};
   do {
