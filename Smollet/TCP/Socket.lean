@@ -383,7 +383,7 @@ def remoteEndpoint (s : Socket) : Option Endpoint := s.tuple.map (·.remoteEp)
 /-! ## Windows and sequence space -/
 
 /-- Saturate to 16 bits: `u16::try_from(n).unwrap_or(u16::MAX)`. -/
-def sat16 (n : Nat) : UInt16 := if n ≤ 0xFFFF then n.toUInt16 else 0xFFFF
+def sat16 (n : Nat) : UInt16 := (min n 0xFFFF).toUInt16
 
 /-- The receive window to advertise, scaled. -/
 def scaledWindow (s : Socket) : UInt16 := sat16 (s.rxBuffer.window >>> s.remoteWinShift.toNat)
