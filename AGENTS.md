@@ -280,6 +280,12 @@ the old one.
   interface inside the stack's owner task: never put it in a `Std.Mutex`
   or `IO.Ref` that tasks share, and hand callers fresh values, not parts
   of it. `dbgTraceIfShared` reports a multi-threaded object as shared.
+- Code that runs for every segment (checksums, IP and TCP headers) should
+  not build lists through generic combinators such as `toList` and
+  `flatMap`. Write a fixed-size value out field by field, or compute from
+  the fields, and prove it equal to the specification (`addrSum_eq`).
+  Building IPv6 addresses' bytes this way cost IPv6 9–14% of its
+  throughput (#52).
 - The shell's `IO` code (channels, `IO.Promise`, `partial` loops) passes
   the axioms check, so it lives in `Smollet` with the engine.
 
