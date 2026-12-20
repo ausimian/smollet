@@ -50,11 +50,20 @@ Over IPv6 (`processIpv6`):
   `multicast`, and so is every other message (`processIcmpv6`).
 - Any other next header, UDP and the fragment and routing headers
   included, is answered with a parameter problem (unrecognised next
-  header), whatever the destination (`processNextHeader`).
+  header), whatever the destination (`processNextHeader`). smollet sends
+  none for a multicast destination, as RFC 4443 §2.4 (e.3) asks (#50).
 - An ICMPv6 reply goes from the packet's destination, or, if that is not
   unicast, from the address `get_source_address_ipv6` chooses for its
-  source (`icmpv6Reply`). An error quotes as much of the packet as fits
-  IPv6's minimum MTU of 1280.
+  source (`icmpv6Reply`). smollet answers from the destination only if it
+  is the interface's own, as RFC 4443 §2.2 asks, so a hop-by-hop error for
+  another host's packet comes from the interface's address, not that
+  host's (#50).
+- An error quotes as much of the packet as fits IPv6's minimum MTU of
+  1280. smoltcp points every parameter problem at byte 40, the end of the
+  IPv6 header, and leaves a hop-by-hop header out of the quote before an
+  unrecognised next header; smollet points at the offending octet, as RFC
+  8200 §4 and §4.2 ask, and quotes the packet from its IPv6 header on
+  (#50).
 
 Over both:
 
@@ -800,17 +809,21 @@ def processIpv4 (i : Interface) (now : Instant) (frame : ByteArray) :
 /-! ### Arriving IPv6 packets -/
 
 /-- smoltcp's `icmpv6_reply`: answer a packet `ip` with `r`, from its
-destination if that is unicast, and otherwise from the address
-`get_source_address_ipv6` chooses for its source. Unlike `icmpv4Reply` it
-always answers: `processIpv6` has already dropped a packet whose source is
-not unicast. When the destination is another host's unicast address (a
-hop-by-hop header's parameter problem, sent before the destination is
-looked at), the reply comes from that address, as in smoltcp. An
-interface with no IPv6 address still answers: from `::1` to a packet for
-`::1`, which `processIpv6` accepts as loopback whatever the interface's
-addresses, and from `::1` to one for `ff02::1` (`sourceAddressV6`). -/
+destination if that is one of the interface's addresses or `::1`, and
+otherwise from the address `get_source_address_ipv6` chooses for its
+source, as RFC 4443 §2.2 asks. Unlike `icmpv4Reply` it always answers:
+`processIpv6` has already dropped a packet whose source is not unicast.
+
+smoltcp answers from the destination whenever it is unicast. A
+hop-by-hop header's parameter problem is sent before the destination is
+looked at, so for a packet to another host smoltcp answers from that
+host's address; smollet answers from its own (#50). An interface with no
+IPv6 address still answers: from `::1` to a packet for `::1`, which
+`processIpv6` accepts as loopback whatever the interface's addresses,
+and from `::1` to any other (`sourceAddressV6`). -/
 def icmpv6Reply (i : Interface) (ip : Ipv6Repr) (r : Icmpv6Repr) : Option IpPacket :=
-  let src := if isUnicast (.v6 ip.dst) then ip.dst else i.sourceAddressV6 ip.src
+  let src := if i.hasIpAddr (.v6 ip.dst) || isLoopback ip.dst then ip.dst
+    else i.sourceAddressV6 ip.src
   some (IpPacket.icmpv6 src ip.src r)
 
 /-- smoltcp's `process_icmpv6`: answer an echo request. Every other message
@@ -837,6 +850,16 @@ def optionFailure : Ipv6OptionRepr → Option Ipv6OptionFailureType
     | f => some f
   | _ => none
 
+/-- The first option in `os` that asks for more than skipping it, with its
+offset: `off` plus the length of the options before it. Each option parses
+from exactly `bufferLen` bytes, so this is its type's offset in the bytes
+the options were parsed from, when `off` is theirs. -/
+def optionFailureAt : List Ipv6OptionRepr → Nat → Option (Ipv6OptionFailureType × Nat)
+  | [], _ => none
+  | o :: os, off => match optionFailure o with
+    | some f => some (f, off)
+    | none => optionFailureAt os (off + o.bufferLen)
+
 /-- smoltcp's `process_hopbyhop`, for a packet `ip` whose payload starts
 with a hop-by-hop header. A header or option that fails to parse drops the
 packet silently. Pad1, PadN and the router alert are skipped, and so is an
@@ -846,45 +869,53 @@ problem (unrecognised option), unless the destination is multicast and the
 type says to answer only unicast. Only the first `maxOptions` options are
 looked at (`Ipv6HopByHopRepr.parse`).
 
-The parameter problem's pointer is 40, the start of the hop-by-hop header,
-not the option's offset as RFC 8200 §4.2 asks: smoltcp points at the
-header. It quotes the packet from the hop-by-hop header on. -/
+The parameter problem quotes the packet from its IPv6 header on, and
+points at the option's type, as RFC 8200 §4.2 asks: 40 for the IPv6
+header, 2 for the hop-by-hop header's next header and length, and the
+length of the options before it. smoltcp points at 40, the start of the
+hop-by-hop header, whatever the option (#50). -/
 def processHopByHop (i : Interface) (ip : Ipv6Repr) (payload : ByteArray) : HopByHopResponse :=
-  let paramProblem (_ : Unit) : Option IpPacket :=
+  let paramProblem (pointer : Nat) : Option IpPacket :=
     let n := icmpReplyPayloadLen payload.size ipv6MinMtu Ipv6Repr.headerLen
     i.icmpv6Reply ip (.paramProblem Icmpv6ParamProblem.unrecognizedOption
-      ip.bufferLen.toUInt32 ip (payload.extract 0 n))
+      pointer.toUInt32 ip (payload.extract 0 n))
   match Ipv6ExtHeaderRepr.parse payload with
   | .error _ => .discard none
   | .ok ext =>
     match Ipv6HopByHopRepr.parse ext.data.bytes with
     | .error _ => .discard none
     | .ok hbh =>
-      match hbh.options.findSome? optionFailure with
+      match optionFailureAt hbh.options (Ipv6Repr.headerLen + Ipv6ExtHeaderRepr.headerLen) with
       | none =>
         .continue ext.nextHeader (payload.extract (Ipv6ExtHeaderRepr.headerLen + ext.data.size) payload.size)
-      | some .discard => .discard none
-      | some .discardSendUnicast =>
-        if isMulticast (.v6 ip.dst) then .discard none else .discard (paramProblem ())
-      | some _ => .discard (paramProblem ())
+      | some (.discard, _) => .discard none
+      | some (.discardSendUnicast, off) =>
+        if isMulticast (.v6 ip.dst) then .discard none else .discard (paramProblem off)
+      | some (_, off) => .discard (paramProblem off)
 
-/-- smoltcp's `process_nxt_hdr`: hand the payload after the IPv6 header, and
-after a hop-by-hop header if there is one, to ICMPv6 or TCP, and answer
-any other next header with a parameter problem (unrecognised next header).
+/-- smoltcp's `process_nxt_hdr`: hand `payload` to ICMPv6 or TCP, and
+answer any other next header with a parameter problem (unrecognised next
+header). `payload` is what follows the IPv6 header, or the hop-by-hop
+header if there is one; `invoking` is all that follows the IPv6 header,
+and `nextHeaderAt` the offset of the next header field that named
+`nextHeader`: 6 in the IPv6 header, or 40 in a hop-by-hop header after it.
 
-The parameter problem is sent whatever the packet's destination, multicast
-included, unlike ICMPv4's protocol unreachable. Its pointer is 40, and it
-quotes `ip`, the packet's own IPv6 header, then `payload`: after a
-hop-by-hop header, the quote leaves that header out, and the pointer is to
-what followed it, as in smoltcp. -/
-def processNextHeader (i : Interface) (now : Instant) (ip : Ipv6Repr) (nextHeader : IpProtocol)
-    (payload : ByteArray) : Interface × Option IpPacket :=
+The parameter problem quotes the packet from its IPv6 header on, hop-by-hop
+header included, as RFC 4443 §3.4 asks, and points at that next header
+field, as RFC 8200 §4 asks. It is not sent for a multicast destination,
+which RFC 4443 §2.4 (e.3) forbids, as ICMPv4's protocol unreachable is not.
+smoltcp points at 40 whatever the field, quotes the IPv6 header and then
+what follows the hop-by-hop header, leaving that header out, and answers
+multicast destinations too (#50). -/
+def processNextHeader (i : Interface) (now : Instant) (ip : Ipv6Repr) (nextHeaderAt : Nat)
+    (nextHeader : IpProtocol) (invoking payload : ByteArray) : Interface × Option IpPacket :=
   if nextHeader == .icmpv6 then (i, i.processIcmpv6 ip payload)
   else if nextHeader == .tcp then i.processTcp now (.v6 ip.src) (.v6 ip.dst) payload
+  else if isMulticast (.v6 ip.dst) then (i, none)
   else
-    let n := icmpReplyPayloadLen payload.size ipv6MinMtu Ipv6Repr.headerLen
-    (i, i.icmpv6Reply ip
-      (.paramProblem Icmpv6ParamProblem.unrecognizedNxtHdr ip.bufferLen.toUInt32 ip (payload.extract 0 n)))
+    let n := icmpReplyPayloadLen invoking.size ipv6MinMtu Ipv6Repr.headerLen
+    (i, i.icmpv6Reply ip (.paramProblem Icmpv6ParamProblem.unrecognizedNxtHdr
+      nextHeaderAt.toUInt32 ip (invoking.extract 0 n)))
 
 /-- smoltcp's `process_ipv6`: handle an arriving IPv6 packet, returning the
 reply to send, if any. The hop-by-hop header is processed before the
@@ -899,14 +930,18 @@ def processIpv6 (i : Interface) (now : Instant) (frame : ByteArray) : Interface 
   | .ok (ip, payload) =>
     if !isUnicast (.v6 ip.src) then (i, none)
     else
-      let next := if ip.nextHeader == .hopByHop then i.processHopByHop ip payload
-        else .continue ip.nextHeader payload
+      let hbh := ip.nextHeader == .hopByHop
+      let next := if hbh then i.processHopByHop ip payload else .continue ip.nextHeader payload
       match next with
       | .discard reply => (i, reply)
-      | .continue nextHeader payload =>
+      | .continue nextHeader rest =>
         if !i.hasIpAddr (.v6 ip.dst) && !i.hasMulticastGroupV6 ip.dst && !isLoopback ip.dst then
           (i, none)
-        else i.processNextHeader now ip nextHeader payload
+        else
+          -- The field that named `nextHeader`: the hop-by-hop header's
+          -- first byte, or the IPv6 header's seventh.
+          let nextHeaderAt := if hbh then Ipv6Repr.headerLen else 6
+          i.processNextHeader now ip nextHeaderAt nextHeader payload rest
 
 /-! ### Either family -/
 
