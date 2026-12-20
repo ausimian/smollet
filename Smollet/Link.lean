@@ -111,8 +111,8 @@ def new (imp : Impairment := {}) : IO Pipe := do
   return { queue, receiver, finished }
 
 /-- Queue a packet: dropped if the pipe is closed. -/
-def send (p : Pipe) (packet : ByteArray) : IO Unit := do
-  let _ ← p.queue.trySend packet
+def send (p : Pipe) (packet : ByteArray) : IO Unit :=
+  Functor.discard <| p.queue.trySend packet
 
 /-- Close the pipe: it delivers what is queued, then its task finishes.
 Without a receiver, what is queued is dropped. -/
