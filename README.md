@@ -27,6 +27,7 @@ IPv4 only. Refinement against RFC 9293 (milestone M4) follows.
 |---|---|
 | `Smollet.Wire.TcpRepr.parse_emit` | Parsing an emitted TCP segment (checksum verified) recovers it, for any well-formed segment between IPv4 or IPv6 addresses |
 | `Smollet.Wire.Ipv4Repr.parse_emit` | Parsing an emitted IPv4 packet recovers its header and payload |
+| `Smollet.Wire.Ipv6Repr.parse_emit` | Parsing an emitted IPv6 packet recovers its header and payload |
 | `Smollet.Wire.Icmpv4Repr.parse_emit` | Parsing an emitted ICMPv4 message recovers it: any echo, and any error message quoting a complete packet |
 | `Smollet.Checksum.verify_fill`, `verify_fill_pseudo` | Filling a zeroed checksum field makes verification pass, with or without a pseudo-header |
 | `Smollet.Checksum.sumFrom_eq` | The executable checksum loop computes the specified sum |

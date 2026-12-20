@@ -4,15 +4,15 @@ import Tests.Harness
 /-!
 # Wire-format fixtures
 
-Byte fixtures lifted from smoltcp 0.14.0's own `wire::ipv4`, `wire::icmpv4`
-and `wire::tcp` unit tests, checking that the Lean encoders and decoders agree with smoltcp
+Byte fixtures lifted from smoltcp 0.14.0's own `wire::ipv4`, `wire::ipv6`,
+`wire::icmpv4` and `wire::tcp` unit tests, checking that the Lean encoders and decoders agree with smoltcp
 byte for byte.
 -/
 
 namespace Smollet.Tests.Wire
 
 open Smollet Smollet.Wire
-open Std.Net (IPv4Addr)
+open Std.Net (IPv4Addr IPv6Addr)
 
 def addr (a b c d : UInt8) : IPv4Addr := ⟨#v[a, b, c, d]⟩
 
@@ -70,6 +70,114 @@ def ipv4 : TestM Unit := do
   checkEq "bad checksum"
     (match Ipv4Repr.parse (ba (ipv4ReprBytes.set 11 0x7a)) with
       | .error .badChecksum => true | _ => false) true
+
+/-! ## IPv6 (smoltcp `wire::ipv6::test`)
+
+The packet tests and the `Repr` tests are ported. Left out:
+
+- `test_basic_multicast`, `test_basic_link_local`, `test_basic_loopback`,
+  `test_unique_local`, `test_global_unicast`,
+  `test_sollicited_node_multicast`, `test_mask`, `test_cidr`,
+  `test_from_eui_64` and `test_scope`: the address classes, prefixes,
+  scopes and link-layer EUI-64 addresses belong to the interface's IPv6
+  layer and source-address selection (#42's fifth slice).
+  `Tests/Addr.lean` checks what `Smollet.Addr` has of them so far.
+- `test_pretty_print`: smollet has no pretty printer.
+
+smollet has no `Packet` with setters, so `test_packet_construction`'s
+expected bytes, with a traffic class of `0x99` and a flow label of
+`0x54321`, are parsed instead of built, and emitted again: the two fields
+are not kept, and are emitted as 0. -/
+
+def v6 (a b c d e f g h : UInt16) : IPv6Addr := IPv6Addr.ofParts a b c d e f g h
+
+def ipv6ReprBytes : List UInt8 :=
+  [0x60, 0x00, 0x00, 0x00, 0x00, 0x0c, 0x11, 0x40, 0xfe, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
+   0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0xff, 0x02, 0x00, 0x00, 0x00, 0x00,
+   0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x02, 0x00,
+   0x0c, 0x02, 0x4e, 0xff, 0xff, 0xff, 0xff]
+
+def ipv6Payload : List UInt8 :=
+  [0x00, 0x01, 0x00, 0x02, 0x00, 0x0c, 0x02, 0x4e, 0xff, 0xff, 0xff, 0xff]
+
+/-- smoltcp's `packet_repr`: `fe80::1` to `ff02::1` (`LINK_LOCAL_ALL_NODES`). -/
+def ipv6Repr : Ipv6Repr :=
+  { src := v6 0xfe80 0 0 0 0 0 0 1, dst := v6 0xff02 0 0 0 0 0 0 1
+    nextHeader := .udp, payloadLen := 12, hopLimit := 64 }
+
+/-- `test_packet_construction`'s expected bytes: traffic class `0x99`, flow
+label `0x54321`, hop limit `0xfe`, from `ff02::2` to `ff02::1`. -/
+def ipv6ConstructedBytes : List UInt8 :=
+  [0x69, 0x95, 0x43, 0x21, 0x00, 0x0c, 0x11, 0xfe, 0xff, 0x02, 0x00, 0x00, 0x00, 0x00,
+   0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0x02, 0x00, 0x00,
+   0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01] ++ ipv6Payload
+
+/-- A 40-byte header of zeros but for the version and the payload length, as
+smoltcp's `test_repr_parse_*` failures build it. -/
+def ipv6Bare (version : UInt8) (payloadLen : UInt16) : List UInt8 :=
+  [version <<< 4, 0, 0, 0] ++ u16Bytes payloadLen ++ List.replicate 34 0
+
+/-- Whether `parse` failed with `e`. -/
+def ipv6FailsWith (b : List UInt8) (e : ParseError) : Bool :=
+  match Ipv6Repr.parse (ba b) with
+  | .error e' => e' == e
+  | .ok _ => false
+
+/-- The next header `parse` reads from `ipv6ReprBytes` with byte 6 set to `n`. -/
+def ipv6NextHeader (n : UInt8) : Option IpProtocol :=
+  match Ipv6Repr.parse (ba (ipv6ReprBytes.set 6 n)) with
+  | .ok (r, _) => some r.nextHeader
+  | .error _ => none
+
+def ipv6 : TestM Unit := do
+  -- test_packet_deconstruction and test_repr_parse_valid
+  match Ipv6Repr.parse (ba ipv6ReprBytes) with
+  | .ok (r, p) =>
+    check "parse repr" (r == ipv6Repr)
+    checkEq "parse total length" (Ipv6Repr.headerLen + r.payloadLen) 0x34
+    checkEq "parse payload" p.bytes ipv6Payload
+  | .error e => check "parse" false s!"{repr e}"
+  -- test_packet_construction, parsed: the traffic class and flow label are dropped
+  let constructed : Ipv6Repr :=
+    { src := v6 0xff02 0 0 0 0 0 0 2, dst := v6 0xff02 0 0 0 0 0 0 1
+      nextHeader := .udp, payloadLen := 12, hopLimit := 0xfe }
+  check "construction parses" (okEq (Ipv6Repr.parse (ba ipv6ConstructedBytes))
+    (constructed, ba ipv6Payload))
+  checkEq "traffic class and flow label emitted as 0"
+    (constructed.emit (ba ipv6Payload)).bytes ([0x60, 0, 0, 0] ++ ipv6ConstructedBytes.drop 4)
+  -- test_overlong: bytes past the payload length are ignored
+  check "overlong" (okEq (Ipv6Repr.parse (ba (ipv6ReprBytes ++ [0])))
+    (ipv6Repr, ba ipv6Payload))
+  -- test_total_len_overflow: a payload length past the buffer
+  check "total length overflow" (ipv6FailsWith (ipv6ReprBytes.set 5 0x80) .truncated)
+  -- test_repr_parse_bad_version
+  check "bad version" (ipv6FailsWith (ipv6Bare 4 0) .malformed)
+  -- test_repr_parse_smaller_than_header: 40 + 39 bytes are claimed
+  check "smaller than header" (ipv6FailsWith (ipv6Bare 6 39) .truncated)
+  -- test_repr_parse_smaller_than_payload
+  check "smaller than payload" (ipv6FailsWith (ipv6Bare 6 1) .truncated)
+  -- check_len's first test, which smoltcp's suite leaves to the second
+  check "shorter than a header" (ipv6FailsWith ((ipv6Bare 6 0).take 39) .truncated)
+  check "header alone" (okEq (Ipv6Repr.parse (ba (ipv6Bare 6 0)))
+    ({ src := v6 0 0 0 0 0 0 0 0, dst := v6 0 0 0 0 0 0 0 0, nextHeader := .hopByHop
+       payloadLen := 0, hopLimit := 0 }, .empty))
+  -- test_basic_repr_emit
+  checkEq "emit" (ipv6Repr.emit (ba ipv6Payload)).bytes ipv6ReprBytes
+  checkEq "buffer_len" ipv6Repr.bufferLen 40
+  -- next headers are carried whether or not they have a name
+  checkEq "next header: hop-by-hop" (ipv6NextHeader 0) (some .hopByHop)
+  checkEq "next header: ICMPv6" (ipv6NextHeader 58) (some .icmpv6)
+  checkEq "next header: unnamed" (ipv6NextHeader 253) (some ⟨253⟩)
+  check "next header: hop-by-hop round trip"
+    (okEq (Ipv6Repr.parse ({ ipv6Repr with nextHeader := .hopByHop }.emit (ba ipv6Payload)))
+      ({ ipv6Repr with nextHeader := .hopByHop }, ba ipv6Payload))
+  -- addresses are read and written high byte first
+  let addrs : Ipv6Repr := { ipv6Repr with
+    src := v6 0x2001 0xdb8 0x3 0 0 0 0x1234 0xab01, dst := v6 0xfd00 0 0 201 1 1 1 0xfe02 }
+  checkEq "addresses high byte first" ((addrs.emit (ba ipv6Payload)).bytes.extract 8 40)
+    (ipBytes (.v6 addrs.src) ++ ipBytes (.v6 addrs.dst))
+  check "addresses round trip"
+    (okEq (Ipv6Repr.parse (addrs.emit (ba ipv6Payload))) (addrs, ba ipv6Payload))
 
 /-! ## TCP (smoltcp `wire::tcp::test`) -/
 
@@ -151,6 +259,19 @@ def tcp : TestM Unit := do
     control := .none, ackNumber := some ⟨0xfffffff0⟩
     sackRanges := [(1, 2), (3, 4)], timestamp := some ⟨5, 6⟩ }
   check "sack round trip" (okEq (TcpRepr.parse srcAddr dstAddr (sack.emit srcAddr dstAddr)) sack)
+  -- a segment an IPv6 packet carries parses back through both layers
+  let src := v6 0xfe80 0 0 0 0 0 0 1
+  let dst := v6 0xfe80 0 0 0 0 0 0 2
+  for (name, seg) in [("syn", packetRepr), ("syn with options", syn), ("sack", sack)] do
+    let tcpBytes := seg.emit (.v6 src) (.v6 dst)
+    let ip : Ipv6Repr :=
+      { src, dst, nextHeader := .tcp, payloadLen := tcpBytes.size, hopLimit := 64 }
+    match Ipv6Repr.parse (ip.emit tcpBytes) with
+    | .ok (ip', payload) =>
+      check s!"over IPv6, {name}: IPv6 header" (ip' == ip)
+      check s!"over IPv6, {name}: segment"
+        (okEq (TcpRepr.parse (.v6 ip'.src) (.v6 ip'.dst) payload) seg)
+    | .error e => check s!"over IPv6, {name}" false s!"{repr e}"
 
 /-! ## Sequence numbers (smoltcp `SeqNumber`) -/
 
