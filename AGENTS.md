@@ -204,7 +204,24 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
     state decoded from a vector takes its window from an older segment,
     so the next segment's window is taken. No vector step changes.
 
-Next: M4 (refinement against RFC 9293, ADR 0017, #94).
+M4 (refinement against RFC 9293, ADR 0017, #94) is under way on the
+`m4` branch, in six slices, each its own PR into `m4`; `m4` merges to
+`main` when M4 is done. Fixes M4 finds in the engine go to `main` in PRs
+of their own (ADR 0013), and `m4` takes `main` in by merge, not rebase.
+
+1. Merged into `m4`: the spec, `Smollet.Spec.Rfc9293`: RFC 9293 §3.10 as an
+   executable relation, `Spec.next rs t l` listing every TCB reachable
+   on a label with the relaxations `rs`, and `Spec.Step` membership in
+   it. It imports `Smollet.Seq` and `Smollet.Time` alone;
+   `Smollet.Spec.OfRepr` maps a `TcpRepr` onto its `Seg`. `Spec.kept`
+   holds the one relaxation, ADR 0014's (`closeAfterSynAcked`): urgent
+   data is left out of the spec, so it is not one (ADR 0017 and ADR 0018
+   amended). The module's documentation lists its readings of the RFC.
+   `Tests/Spec.lean` runs short traces through it, the relaxation's
+   witnesses among them. No proofs.
+
+Next: slice 2, `LStep`, `Refines`, `Spec.seed`, `Spec.follow` and the
+executable check over both vector sets.
 
 Update this section when a slice or milestone merges.
 
@@ -248,7 +265,8 @@ the old one.
   and tested for necessity
 - 0018 (#87): no urgent data. URG and the urgent pointer are ignored and
   sent as zero, the bytes delivered in line, and the departure from
-  MUST-30 kept for good, as `Std.Async.TCP` has no urgent calls
+  MUST-30 kept for good, as `Std.Async.TCP` has no urgent calls; M4's
+  spec leaves urgent data out, so it is no relaxation
 
 ## Porting from smoltcp
 

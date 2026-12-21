@@ -63,6 +63,16 @@
   free space (with window scales within 14, the peer's FIN received in
   exactly the states after it, and RCV.NXT between the last ACK sent and
   the edge).
+- RFC 9293's event processing (§3.10) as an executable relation
+  (`Smollet.Spec`), the specification milestone M4's refinement is to be
+  proved against: the user calls with the results the RFC gives them,
+  SEGMENT ARRIVES in every state, the segments a connection may send, and
+  the timeouts, with RFC 5961's challenge ACKs, RFC 7323's window scaling
+  and RFC 1122's corrections. Where the RFC leaves a choice open, it
+  allows every choice but a few it narrows, which its documentation
+  lists. The one departure smollet keeps (a close in
+  SYN-RECEIVED waits for the ACK of our SYN, ADR 0014) is a relaxation
+  that can be enabled or not. Urgent data is left out (ADR 0018).
 - A proof that every data segment the engine sends is the queued data at
   its sequence number, inside the peer's window but for zero-window probes
   and fast retransmissions (for transmit buffers of at most 2³⁰ bytes,

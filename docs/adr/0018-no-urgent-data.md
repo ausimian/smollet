@@ -4,7 +4,8 @@
 
 Accepted. Keeps a departure from RFC 9293 for good, under ADR 0013:
 smollet does not support TCP's urgent mechanism (MUST-30 to MUST-33,
-MUST-62). Settles #87. M4 lists it as a relaxation (ADR 0017).
+MUST-62). Settles #87. M4 leaves urgent data out of its spec (ADR
+0017), so it is not a relaxation there.
 
 ## Context
 
@@ -76,10 +77,14 @@ departure.**
   zero. MUST-62 then has nothing to apply to.
 - **The socket API** has no urgent calls.
 
-**M4 lists this as a relaxation** (ADR 0017). Under it, the spec leaves
-out SND.UP and RCV.UP, and §3.10.7.4's sixth step does not signal the
-user. Its witness is a segment with URG set, followed by a RECEIVE, which
-reports no urgent condition where the RFC would signal one.
+**M4 leaves urgent data out of its spec** (ADR 0017), as it is out of
+the engine. The spec has no URG bit, no SND.UP and no RCV.UP, and
+§3.10.7.4's sixth step is not in it. This ADR first had M4 list the
+departure as a relaxation, with a witness: a segment with URG set
+followed by a RECEIVE that reports no urgent condition. A spec able to
+reject that witness would have to model urgent data only for the
+relaxation to turn it off, and no engine step could show the URG bit,
+which `TcpRepr` drops. M4's first slice amended this.
 
 **What would reopen it:** `Std.Async.TCP` gaining a call for urgent or
 out-of-band data, or an application on smollet that must interoperate
@@ -93,6 +98,7 @@ supersede this one.
 - A peer that uses urgent data, such as a Telnet client sending an
   interrupt, still gets its bytes through in order. The application on
   smollet acts on the urgent data only when it reads that far.
-- ADR 0017's open question on urgent data is settled, and its list of
-  relaxations gains this one.
+- ADR 0017's open question on urgent data is settled. ADR 0017's spec
+  leaves urgent data out, so its list of relaxations does not include
+  this one.
 - `Smollet.Wire.TCP`'s note on URG cites this ADR.

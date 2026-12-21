@@ -22,8 +22,9 @@ IPv4 (ADR 0012): the TCP core takes addresses of either family and matches
 smoltcp over IPv6, the interface carries IPv6 with ICMPv6 and hop-by-hop
 headers, and the stack and the socket API take both families, dual-stack
 as Lean's own sockets are. Where smoltcp departs from the RFCs, smollet
-now follows the RFCs (ADR 0013): the known cases are fixed first, then
-comes refinement against RFC 9293 (milestone M4).
+now follows the RFCs (ADR 0013). Refinement against RFC 9293 (milestone
+M4, ADR 0017) is under way: RFC 9293's event processing is written as an
+executable relation (`Smollet.Spec`).
 
 ## What is proved so far
 
