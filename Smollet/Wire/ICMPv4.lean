@@ -108,15 +108,15 @@ def parse (b : ByteArray) : Except ParseError Icmpv4Repr := do
   let ty := rd8 b 0
   let code := rd8 b 1
   let rest := b.extract 8 b.size
-  if ty == 8 && code == 0 then return .echoRequest (rd16 b 4) (rd16 b 6) rest
-  if ty == 0 && code == 0 then return .echoReply (rd16 b 4) (rd16 b 6) rest
-  if ty == 3 then
+  let quoting (mk : Ipv4Repr → ByteArray → Icmpv4Repr) := do
     let (header, data) ← parseQuoted rest
-    return .dstUnreachable code header data
-  if ty == 11 then
-    let (header, data) ← parseQuoted rest
-    return .timeExceeded code header data
-  throw .unsupported
+    return mk header data
+  match ty, code with
+  | 8, 0 => return .echoRequest (rd16 b 4) (rd16 b 6) rest
+  | 0, 0 => return .echoReply (rd16 b 4) (rd16 b 6) rest
+  | 3, _ => quoting (.dstUnreachable code)
+  | 11, _ => quoting (.timeExceeded code)
+  | _, _ => throw .unsupported
 
 /-! ## Round trip -/
 
