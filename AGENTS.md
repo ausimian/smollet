@@ -197,6 +197,12 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
     smoltcp takes an ACK for anything queued and drops unsent data as
     delivered. A state decoded from a vector takes everything queued as
     sent, so the vectors keep smoltcp's bound. No vector step changes.
+12. Merged: #86. `takeAck` takes the peer's window only from a segment
+    `windowFresh` allows: a SYN, or one no older than the segment it was
+    last taken from, by RFC 9293's SND.WL1 and SND.WL2 test (`sndWl1`,
+    `sndWl2`), where smoltcp takes every acceptable segment's window. A
+    state decoded from a vector takes its window from an older segment,
+    so the next segment's window is taken. No vector step changes.
 
 Next: M4 (refinement against RFC 9293, ADR 0017, #94).
 

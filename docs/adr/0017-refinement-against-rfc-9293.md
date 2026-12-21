@@ -45,11 +45,12 @@ Five things about the engine shape the design:
 - `Socket.Step` (`Smollet/TCP/Step.lean`) relates a socket to the next
   and drops the rest: the event, the segment that arrived, the segment
   sent and what a user call returned. A refinement needs all of them.
-- The engine does not keep all of the RFC's variables. It keeps no
-  SND.WL1 or SND.WL2: `takeAck` takes the peer's window from every
-  acceptable segment. After a retransmission timeout `runTimers` rewinds
-  `remoteLastSeq` to SND.UNA. Since #85 the socket also keeps the highest
-  sequence number sent (`sndMax`), which it never rewinds.
+- The engine did not keep all of the RFC's variables. It kept no SND.WL1
+  or SND.WL2, and took the peer's window from every acceptable segment;
+  since #86 it keeps them (`sndWl1`, `sndWl2`). After a retransmission
+  timeout `runTimers` rewinds `remoteLastSeq` to SND.UNA. Since #85 the
+  socket also keeps the highest sequence number sent (`sndMax`), which
+  it never rewinds.
 - Some steps have no RFC event: `bind`, `reset`, the setters, and
   `prepare` without `afterSend`, which the interface keeps when it has no
   room to send.
@@ -137,13 +138,14 @@ spec reaches from `t` in zero or more steps showing the same label. The
 initial socket and the initial TCB are related.
 
 `Refines` is a relation, not a function of the socket, because the spec
-keeps what the engine forgets: SND.WL1 and SND.WL2 are not in the socket
-at all. SND.NXT is `sndMax`, the highest sequence number sent (#85), and
-`remoteLastSeq`, where sending resumes, lies between SND.UNA and it.
-**No ghost field is added to `Socket`.** The rest of the map follows the
-field comments: `localSeqNo` is SND.UNA, `remoteWinLen` is SND.WND,
-RCV.NXT is `remoteSeqNo` plus the queued data, and RCV.WND comes from
-`advertisedEdge` (ADR 0010).
+keeps what the engine does not: the segments it owes (above), which the
+engine may have sent already or not yet built. SND.WL1 and SND.WL2 are
+`sndWl1` and `sndWl2` (#86). SND.NXT is `sndMax`, the highest sequence
+number sent (#85), and `remoteLastSeq`, where sending resumes, lies
+between SND.UNA and it. **No ghost field is added to `Socket`.** The
+rest of the map follows the field comments: `localSeqNo` is SND.UNA,
+`remoteWinLen` is SND.WND, RCV.NXT is `remoteSeqNo` plus the queued
+data, and RCV.WND comes from `advertisedEdge` (ADR 0010).
 
 `Refines` includes `Socket.invariants`, so the M3 proofs supply the
 facts that the simulation proofs need. The refinement assumes what M3's
@@ -263,9 +265,8 @@ refinement is checked at run time first. Two functions make it
 executable:
 
 - `Spec.seed : Socket → Tcb` (*proposed*) gives a TCB related to a
-  socket. It takes SND.NXT from `sndMax`. The socket does not
-  keep SND.WL1 and SND.WL2, so slice 2 decides how the seed sets them.
-  A fresh socket has neither yet, so the seed is exact there.
+  socket. It takes SND.NXT from `sndMax`, and SND.WL1 and SND.WL2 from
+  `sndWl1` and `sndWl2` (#86).
 - `Spec.follow : Tcb → Label → Option Tcb` (*proposed*) chooses, from
   `Spec.next`, the successor to follow. It is proved to choose only
   from that list, and the simulation proofs can use its choice as their
@@ -310,10 +311,11 @@ listed under ADR 0013.
   machines and carry it to the engine through `Socket.refines`.
 - The executable check will likely find departures the vectors cannot
   show. Each is filed before the proof that would meet it. Drafting this
-  ADR found two. The engine takes the peer's window without SND.WL1 and
-  SND.WL2 (#86). `checkAck` took an ACK up to everything queued, sent or
-  not, where §3.10.7.4 bounds it by SND.NXT. That is fixed (#85), and the
-  fix keeps the SND.NXT that `Refines` reads (`sndMax`).
+  ADR found two. The engine took the peer's window without SND.WL1 and
+  SND.WL2, and `checkAck` took an ACK up to everything queued, sent or
+  not, where §3.10.7.4 bounds it by SND.NXT. Both are fixed (#86, #85),
+  and the fixes keep the SND.WL1, SND.WL2 and SND.NXT that `Refines`
+  reads (`sndWl1`, `sndWl2`, `sndMax`).
 - Congestion control, the retransmission timer and timestamps are not
   checked against their RFCs, only allowed. They need their own ADRs.
 - The relaxations list is proved sufficient, not necessary. Necessity is

@@ -339,16 +339,42 @@ def transition (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr)
     else pure s
   | _, _ => throw (s, none)
 
+/-- Whether a segment's window may be taken: RFC 9293 §3.10.7.4 takes it
+"If (SND.WL1 < SEG.SEQ or (SND.WL1 = SEG.SEQ and SND.WL2 =< SEG.ACK))",
+so that an old segment does not replace a newer window. smoltcp takes every
+acceptable segment's window (#86).
+
+A SYN's window is always taken. In SYN-SENT that is the RFC's: RFC 1122
+§4.2.2.20 (c) sets SND.WND, SND.WL1 and SND.WL2 from a SYN|ACK, which RFC
+9293 left out, and RFC 9293 sets them from a bare SYN. In LISTEN no RFC sets
+them, and taking the SYN's window there is smoltcp's, kept. The ACK that
+completes SYN-RECEIVED comes after the peer's SYN, so it passes and sets
+all three, as RFC 9293 and RFC 1122 §4.2.2.20 (f) ask.
+
+`checkAck` drops an ACK below SND.UNA, and SND.WL2 is never above SND.UNA,
+so the SND.WL2 test always passes here; it is kept as the RFC states it. -/
+def windowFresh (s : Socket) (repr : TcpRepr) : Bool :=
+  repr.control == .syn || SeqNum.slt s.sndWl1 repr.seqNumber ||
+    (s.sndWl1 == repr.seqNumber &&
+      match repr.ackNumber with
+      | some a => SeqNum.sle s.sndWl2 a
+      | none => false)
+
 /-- Take the peer's window and acknowledgement: free acknowledged data, count
 duplicate ACKs, feed the RTT estimator and congestion control, and advance
-SND.UNA. -/
+SND.UNA. The window is taken only from a segment `windowFresh` allows. -/
 def takeAck (s : Socket) (cx : Context) (repr : TcpRepr) (ackLen : Nat) : Socket := Id.run do
   let mut s := { s with remoteLastTs := some cx.now }
   -- RFC 1323: every window but a SYN's is scaled.
   let scale := if repr.control == .syn then 0 else (s.remoteWinScale.getD 0).toNat
   let newWin := repr.windowLen.toNat <<< scale
+  let fresh := s.windowFresh repr
+  -- RFC 5681 §2 (e): an ACK with another window is no duplicate, taken or
+  -- not.
   let isWindowUpdate := newWin != s.remoteWinLen
-  s := { s with remoteWinLen := newWin, congestion := s.congestion.setRemoteWindow newWin }
+  if fresh then
+    s := { s with remoteWinLen := newWin, congestion := s.congestion.setRemoteWindow newWin,
+                  sndWl1 := repr.seqNumber, sndWl2 := repr.ackNumber.getD s.localSeqNo }
   if ackLen > 0 then
     s := { s with txBuffer := s.txBuffer.dequeueAllocated ackLen }
   if let some a := repr.ackNumber then
