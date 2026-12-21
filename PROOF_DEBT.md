@@ -112,23 +112,39 @@ bytes sent is milestone 5's end-to-end property.
 ## Refinement against RFC 9293 (milestone 4)
 
 ADR 0017 states that the engine refines RFC 9293's event processing
-(`Smollet.Spec.Rfc9293`) with the relaxations `Spec.kept`. It is not yet
-proved ([#94](https://github.com/ausimian/smollet/issues/94)); `lake test`
-checks it over both vector sets (`Tests/Refinement.lean`). Every engine
+(`Smollet.Spec.Rfc9293`) with the relaxations `Spec.kept`
+([#94](https://github.com/ausimian/smollet/issues/94)).
+
+**Proved: the user calls.** `Smollet.TCP.Refinement.Calls` has a theorem
+for each constructor of `Socket.LStep` that is a user call, a refusal, a
+setter, `bind` or `reset`: from a socket that refines a TCB, the spec
+follows the step's labels to a TCB the next socket refines. They assume a
+transmit buffer of at most 2³⁰ bytes, as `Step.sendSequence` does (above).
+`refines_status` says that a socket's state is what STATUS answers.
+
+**Not yet proved: the segments and the timers**, that is `process`,
+`prepare` and `dispatch`, and so `Socket.refines` itself. The user calls'
+theorems start from a socket that refines a TCB, and until these three are
+proved to keep `Refines`, only the check says that a connection's sockets
+do. One case is ADR 0025's: that nothing is received before ESTABLISHED.
+
+`lake test` checks the refinement over both vector sets
+(`Tests/Refinement.lean`). Every engine
 step, labelled as `Socket.LStep` labels it, is followed in the spec from a
 TCB related to the socket before it (`Socket.Refines`, `Spec.seed`) to one
 related to the socket after it. In each set 835 steps start from a socket
-that keeps the invariants: 822 are followed, 12 are departures the test
+that keeps the invariants: 833 are followed, one is a departure the test
 lists, and one follows a departure that leaves the socket related to no
 TCB. The other 162 start from a socket a test broke, which `Refines`, as
 it includes the invariants, relates to no TCB; they are skipped, as the
 invariant check counts them. Engine traces from `Socket.new` witness the
-departures no vector shows. Three are kept as relaxations (ADR 0019, ADR
-0020, ADR 0021), three are engine bugs filed (#98, #99, #100), and two
-are fixed in `m4` (#102, #103). The rest of the departures the test
-lists are neither relaxations nor fixed until #94 settles them.
+departures no vector shows. Seven are kept as relaxations (ADR 0019 to
+ADR 0025), three are engine bugs filed (#98, #99, #100), and five are
+fixed in `m4` (#102, #103, #105, #106, #107). The rest of
+the departures the test lists are neither relaxations nor fixed until #94
+settles them.
 
-The check is weaker than the proof will be. Of the steps followed, 242
+The check is weaker than a proof. Of the steps followed, 242
 in each set show no label, and most runs between seeds are a step or
 none. `Tests/Refinement.lean` labels the vector steps by hand, as
 `Socket.LStep` labels them, which nothing but inspection ties together.
