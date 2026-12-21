@@ -146,13 +146,17 @@ not change, so that every M3 invariant holds along labelled steps
 (`LStep.preserves`). Another, `Step.toLStep`, that every `Step` is some
 `LStep`, keeps the two lists of steps in step.
 
-A label is a function of what the step was given and returned, the same
-in every state: the spec, not the label, says which are allowed. Where
-the engine's result is coarser than the RFC's, as `invalidState` is, the
-error is chosen by the engine's reason for it; where the RFC has none,
-as for a SEND before ESTABLISHED, which it queues, the label carries the
+A label is what the step was given and returned: the call, the
+segments, the octets, and whether a call succeeded. The spec, not the
+label, says which are allowed. The engine's errors are coarser than the
+RFC's (`invalidState`), so a refused call's error is chosen by the
+state, as the one the RFC gives there: the check shows whether a call
+was refused, not which error it gave. Where the RFC refuses nothing, as
+for a SEND before ESTABLISHED, which it queues, the label carries the
 RFC's refusal, "connection illegal for this process", so that the check
-shows the departure.
+shows the departure. `reset`, and a connection whose local address is
+gone, are labelled USER TIMEOUT, which the spec allows in every state, so
+the check cannot show a connection dropped that way.
 
 **The refinement is a forward simulation through a relation.** The
 headline theorem, `Socket.refines` (*proposed*), says: if `Refines s t`
@@ -336,12 +340,22 @@ listed under ADR 0013. Engine traces from `Socket.new` witness the
 departures no vector shows, through the same labels and relation.
 
 The second slice's check followed 814 of the 835 steps in each set, and
-819 once the MSS floor was kept. It
-found two choices the spec had narrowed and the engine does not make,
-fixed in the spec: an RST in the window but not at RCV.NXT resets the
-connection, as RFC 793's check does, and TIME-WAIT's timer restarts on
-the retransmitted FIN that the first step drops, not on a segment that
-reaches the fifth. The departures it found are listed in the test.
+819 once the MSS floor was kept. Of those, 242 show no label: a dispatch
+that sends nothing, a setter, or a query that is no step at all. Runs
+between seeds are short, most of them a step or none, so the history a
+TCB carries (the RSTs owed, MAX.SND.WND, SND.WL1 and SND.WL2) is seldom
+checked over many steps; the engine traces carry it further. A seed
+takes MAX.SND.WND as SND.WND, the widest MAY-12 allows after it.
+
+The check changed two of the spec's readings. RFC 793's RST check is
+allowed beside RFC 5961's, as RFC 9293 gives RFC 5961's only to stacks
+that implement it: an RST whose SEQ is in the window but not at RCV.NXT
+may reset the connection. TIME-WAIT's timer restarts where the first
+step drops the peer's retransmitted FIN, rather than at the fifth step,
+which a FIN before RCV.NXT never reaches; another segment dropped there
+may restart it or not. The departures it found are listed in the test,
+and `bind`, which in SYN-RECEIVED would have changed whether the
+connection came from a passive OPEN, is a step only in CLOSED.
 
 **Slices**, each its own PR, as in M3:
 

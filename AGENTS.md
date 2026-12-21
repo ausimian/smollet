@@ -241,7 +241,8 @@ of their own (ADR 0013), and `m4` takes `main` in by merge, not rebase.
    restarting on the retransmitted FIN. Three departures are kept as
    relaxations, with engine traces as their necessity witnesses (ADR
    0019, ADR 0020, ADR 0021), and three engine bugs are filed for
-   `main` (#98, #99, #100). No simulation proofs yet.
+   `main` (#98, #99, #100). `bind` is a step only in CLOSED. No
+   simulation proofs yet.
 
 Next: slice 3, the user calls (OPEN, SEND, RECEIVE, CLOSE, ABORT and
 STATUS).

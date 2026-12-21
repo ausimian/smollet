@@ -127,7 +127,7 @@ def stepOf (e : Engine) (action : Action) : Except String (Engine × Option (Lis
         let ep ← withField args "local" decodeListenEndpoint
         pure <| match s.listen ep with
           | .ok _ => some [Socket.listenLabel now ep (.ok ())]
-          | .error er => some [Socket.listenLabel now ep (.error (Socket.listenError er))]
+          | .error er => some [Socket.listenLabel now ep (.error (s.listenError er))]
       | "connect" =>
         let remote ← parseEndpoint (← strF args "remote")
         let localEp ← withField args "local" decodeListenEndpoint
@@ -333,6 +333,10 @@ def checkSet (set : FeatureSet) : TestM Unit := do
   -- After the FIN just past a zero window, RCV.NXT is past the edge.
   checkEq s!"{label}: steps from a socket no TCB is related to, after a rejection"
     t.unrelated 1
+  -- As PROOF_DEBT.md counts them, the same in both sets.
+  checkEq s!"{label}: steps from sockets that keep the invariants" t.checked 835
+  checkEq s!"{label}: steps skipped, from sockets a test broke" skipped 162
+  checkEq s!"{label}: steps rejected" rejected 15
   check s!"{label}: {t.checked + skipped} steps: {t.checked - rejected - t.unrelated} \
     followed, {rejected} rejected, {t.unrelated} from a socket no TCB is related to after \
     a rejection, {skipped} skipped ({why})" (t.failed.isEmpty && t.badSeeds.isEmpty)
@@ -385,6 +389,18 @@ def accepted (wscale : Option UInt8 := none) : List Action :=
 def timeWait : List Action :=
   accepted ++ [call 0 "close", dispatch 0, seg 0 .fin 1001 (some 10002)]
 
+/-- Both ends close at once: CLOSING. -/
+def closing : List Action :=
+  accepted ++ [call 0 "close", dispatch 0, seg 0 .fin 1001 (some 10001)]
+
+/-- The peer's FIN, then our close: LAST-ACK. -/
+def lastAck : List Action :=
+  accepted ++ [seg 0 .fin 1001 (some 10001), call 0 "close"]
+
+/-- A passive OPEN on `port`, on any address. -/
+def listenOn (port : Nat) : Action :=
+  call 0 "listen" [("local", Json.mkObj [("addr", Json.null), ("port", port)])]
+
 /-- The first step of `actions` from `e` that the spec rejects, and why. -/
 def firstRejection (rs : List Spec.Relaxation) (e : Engine) (actions : List Action) :
     Except String (Option (Nat × String)) := do
@@ -435,14 +451,16 @@ def witnesses : List Witness := [
     actions := accepted ++
       [sendText 0 "abc", dispatch 0, seg 0 .none 1001 (some 10004),
        seg 0 .psh 1001 (some 10001) "xy"]
-    rejects := some (7, "SEGMENT ARRIVES ACK+text in ESTABLISHED: not related by") },
+    rejects := some (7, "SEGMENT ARRIVES ACK+text in ESTABLISHED: not related by RCV.NXT, RCV.WND, \
+      received") },
   { name := "the receive window is the last edge advertised, not the furthest"
     engine := engine 131072 64
     actions := accepted (some 0) ++ [dispatch 0, seg 0 .psh 1001 (some 10001) "a", dispatch 20]
     rejects := some (6, "send ACK in ESTABLISHED: not related by RCV.WND") },
   { name := "text on a SYN|ACK is dropped (ADR 0020)"
     actions := [connect, dispatch 0, seg 0 .syn 1000 (some 10001) "abc"]
-    rejects := some (2, "SEGMENT ARRIVES SYN,ACK+text in SYN-SENT: not related by")
+    rejects := some (2, "SEGMENT ARRIVES SYN,ACK+text in SYN-SENT: not related by RCV.NXT, RCV.WND, \
+      received")
     relaxes := some .synAckTextDropped },
   { name := "TIME-WAIT: a segment in the window leaves the timer as it was"
     actions := accepted ++
@@ -481,6 +499,60 @@ def witnesses : List Witness := [
     actions := [connect, dispatch 0, seg 0 .syn 1000 (some 10001) (mss := some 0)]
     rejects := some (2, "SEGMENT ARRIVES SYN,ACK in SYN-SENT: not related by send MSS")
     relaxes := some .peerMssFloor },
+  { name := "close in SYN-RECEIVED waits for the ACK of our SYN (ADR 0014)"
+    actions := [listen, seg 0 .syn 1000 none, dispatch 0, call 0 "close"]
+    rejects := some (3, "CLOSE, ok in SYN-RECEIVED: not related by state, close queued")
+    relaxes := some .closeAfterSynAcked },
+  { name := "a passive OPEN with no port on an open socket shows the RFC's error"
+    actions := accepted ++ [listenOn 0]
+    rejects := none },
+  { name := "RECEIVE after the peer's FIN and an RST: no connection"
+    actions := accepted ++ [seg 0 .fin 1001 (some 10001), seg 0 .rst 1002 none, recvSlice 0 3]
+    rejects := none },
+  { name := "TIME-WAIT: old text dropped there restarts the timer, as the spec allows"
+    actions := timeWait ++ [seg 5000 .none 1000 (some 10002) "a", dispatch 240000, dispatch 245000]
+    rejects := none },
+  { name := "an in-window SYN with no ACK in SYN-RECEIVED is dropped, not returned to LISTEN"
+    actions := [listen, seg 0 .syn 1000 none, dispatch 0, seg 0 .syn 1005 none]
+    rejects := some (3, "SEGMENT ARRIVES SYN in SYN-RECEIVED: not related by state") },
+  { name := "an in-window SYN with our SYN's ACK in SYN-RECEIVED is dropped, not returned to LISTEN"
+    actions := [listen, seg 0 .syn 1000 none, dispatch 0, seg 0 .syn 1005 (some 10001)]
+    rejects := some (3, "SEGMENT ARRIVES SYN,ACK in SYN-RECEIVED: not related by state") },
+  { name := "ABORT in CLOSED answers ok"
+    actions := [call 0 "abort"]
+    rejects := some (0, "refuses ABORT, ok in CLOSED") },
+  { name := "ABORT in CLOSING owes an RST"
+    actions := closing ++ [call 0 "abort"]
+    rejects := some (7, "ABORT, ok in CLOSING: not related by RST owed") },
+  { name := "ABORT in LAST-ACK owes an RST"
+    actions := lastAck ++ [call 0 "abort"]
+    rejects := some (6, "ABORT, ok in LAST-ACK: not related by RST owed") },
+  { name := "ABORT in TIME-WAIT owes an RST"
+    actions := timeWait ++ [call 0 "abort"]
+    rejects := some (7, "ABORT, ok in TIME-WAIT: not related by RST owed") },
+  { name := "CLOSE in CLOSING answers ok"
+    actions := closing ++ [call 0 "close"]
+    rejects := some (7, "refuses CLOSE, ok in CLOSING") },
+  { name := "CLOSE in LAST-ACK answers ok"
+    actions := lastAck ++ [call 0 "close"]
+    rejects := some (6, "refuses CLOSE, ok in LAST-ACK") },
+  { name := "CLOSE in TIME-WAIT answers ok"
+    actions := timeWait ++ [call 0 "close"]
+    rejects := some (7, "refuses CLOSE, ok in TIME-WAIT") },
+  { name := "an active OPEN in LISTEN is refused"
+    actions := [listen, connect]
+    rejects := some (1, "refuses OPEN active, error connection already exists in LISTEN") },
+  { name := "a second FIN at RCV.NXT in CLOSE-WAIT is dropped"
+    actions := accepted ++ [seg 0 .fin 1001 (some 10001), seg 0 .fin 1002 (some 10001)]
+    rejects := some (5, "SEGMENT ARRIVES FIN,ACK in CLOSE-WAIT: not related by SND.WND, SND.WL1, \
+      SND.WL2, RCV.NXT, RCV.WND") },
+  { name := "a second FIN at RCV.NXT in TIME-WAIT is dropped"
+    actions := timeWait ++ [seg 5000 .fin 1002 (some 10002)]
+    rejects := some (7, "SEGMENT ARRIVES FIN,ACK in TIME-WAIT: not related by RCV.NXT, RCV.WND, \
+      TIME-WAIT") },
+  { name := "an RST before RCV.NXT, its text in the window, resets the connection"
+    actions := accepted ++ [seg 0 .rst 999 none "abcd"]
+    rejects := some (4, "SEGMENT ARRIVES RST+text in ESTABLISHED: not related by state") },
   { name := "text on a SYN in LISTEN is dropped, as the spec allows (ADR 0020)"
     actions := [listen, seg 0 .syn 1000 none "abc", dispatch 0]
     rejects := none },
@@ -528,6 +600,24 @@ def relationBites : TestM Unit := do
     ("window scales", { t with peerScale := some 3, ourScale := some 3 })]
   for (name, broken) in cases do
     checkEq s!"relation: {name} flags a TCB breaking it" (s.unrelated broken) [name]
+  -- SND.UNA ≤ remoteLastSeq ≤ SND.NXT is of the socket alone.
+  let far := { s with remoteLastSeq := s.sndMax.add 1 }
+  check "relation: SND.UNA ≤ remoteLastSeq ≤ SND.NXT flags a socket breaking it"
+    ((far.unrelated t).contains "SND.UNA ≤ remoteLastSeq ≤ SND.NXT")
+  -- The parts that hold only in some states, each from a trace to one.
+  let inState (what : String) (actions : List Action) (name : String)
+      (breakIt : TCP.Socket → Spec.Tcb → Spec.Tcb) : TestM Unit :=
+    match followTrace engine actions with
+    | .ok (s, t) =>
+      checkEq s!"relation: {name} flags a TCB breaking it, {what}"
+        (s.unrelated t, s.unrelated (breakIt s t)) ([], [name])
+    | .error err => check s!"relation: the trace to {what} is followed" false err
+  let synRcvd := [listen, seg 0 .syn 1000 none, dispatch 0]
+  inState "in SYN-RECEIVED" synRcvd "passive or active" fun _ t => { t with origin := .active }
+  inState "in SYN-RECEIVED" synRcvd "ISS" fun _ t => { t with iss := t.iss.add 1 }
+  inState "in TIME-WAIT" timeWait "TIME-WAIT" fun _ t =>
+    { t with timeWaitFrom := t.timeWaitFrom + Duration.ofMillis 1 }
+  inState "after an ABORT" (accepted ++ [call 0 "abort"]) "RST owed" fun _ t => { t with owed := [] }
 
 def checkWitnesses : TestM Unit := do
   for w in witnesses do
