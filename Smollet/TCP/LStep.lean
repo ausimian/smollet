@@ -87,6 +87,10 @@ def closeError : CloseError → Spec.Error
   | .invalidState => .connectionDoesNotExist
   | .closing => .connectionClosing
 
+/-- The error a refused ABORT gives (§3.10.5): no connection in CLOSED. -/
+def abortError : AbortError → Spec.Error
+  | .invalidState => .connectionDoesNotExist
+
 /-- Whether `connect` was given no remote socket: a port of 0 or the
 unspecified address, which `connect` refuses as `unaddressable`. -/
 def remoteUnspecified (remote : Endpoint) : Bool := remote.port == 0 || isUnspecified remote.addr
@@ -100,8 +104,8 @@ def connectError (remote : Endpoint) : ConnectError → Spec.Error
 
 /-- The error for a SEND or RECEIVE that the engine refuses for a reason
 the RFC has no error for: before ESTABLISHED the RFC queues both, where the
-engine refuses them. "error: connection illegal for this process", which
-the RFC gives only in CLOSED, is the RFC's refusal. -/
+engine refuses them (ADR 0025). "error: connection illegal for this
+process", which the RFC gives only in CLOSED, is the RFC's refusal. -/
 def refusedError : Spec.Error := .connectionIllegal
 
 /-- The error a refused `sendSlice` gives, by why `maySend` is false: no
@@ -221,8 +225,13 @@ inductive LStep : Socket → List Spec.Label → Socket → Prop where
   (`close_of_closeErrorCheck`). -/
   | closeError {s : Socket} {now : Instant} {e : CloseError} :
       s.closeErrorCheck = .error e → LStep s [label now (.close (.error (closeError e)))] s
-  /-- `abort` returns nothing: its result is `ok`. -/
-  | abort {s : Socket} {now : Instant} : LStep s [label now (.abort (.ok ()))] s.abort
+  /-- An ABORT that `abortErrorCheck` lets through. -/
+  | abort {s : Socket} {now : Instant} :
+      s.abortErrorCheck = .ok () → LStep s [label now (.abort (.ok ()))] s.abort
+  /-- A refused ABORT, which `abort` would leave as it was
+  (`abort_of_abortErrorCheck`). -/
+  | abortError {s : Socket} {now : Instant} {e : AbortError} :
+      s.abortErrorCheck = .error e → LStep s [label now (.abort (.error (abortError e)))] s
   /-- A SEND of the octets that fit. -/
   | sendSlice {s s' : Socket} {now : Instant} {data : ByteArray} {n : Nat} :
       s.sendSlice data = .ok (s', n) →
@@ -264,6 +273,7 @@ theorem LStep.toStep {s s' : Socket} {ls : List Spec.Label} (h : LStep s ls s') 
   | close => exact .inl .close
   | closeError => exact .inr rfl
   | abort => exact .inl .abort
+  | abortError => exact .inr rfl
   | sendSlice h => exact .inl (.sendSlice h)
   | sendSliceError => exact .inr rfl
   | recv h => exact .inl (.recv h)
@@ -293,7 +303,12 @@ theorem Step.toLStep {s s' : Socket} (h : Step s s') : ∃ ls, LStep s ls s' := 
     | .error _ =>
       rw [close_of_closeErrorCheck hc]
       exact ⟨_, LStep.closeError (now := ⟨0⟩) hc⟩
-  | abort => exact ⟨_, .abort (now := ⟨0⟩)⟩
+  | abort =>
+    match hc : s.abortErrorCheck with
+    | .ok () => exact ⟨_, .abort (now := ⟨0⟩) hc⟩
+    | .error _ =>
+      rw [abort_of_abortErrorCheck hc]
+      exact ⟨_, LStep.abortError (now := ⟨0⟩) hc⟩
   | sendSlice h => exact ⟨_, .sendSlice (now := ⟨0⟩) h⟩
   | recv h => exact ⟨_, .recv (now := ⟨0⟩) h⟩
   | recvSlice h => exact ⟨_, .recvSlice (now := ⟨0⟩) h⟩

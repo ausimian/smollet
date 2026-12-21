@@ -80,6 +80,16 @@ the clause. The main ones:
   first step drops in TIME-WAIT, but an RST, may restart it or not. A FIN
   in the window restarts it too (the eighth step). Nothing else of
   ESTABLISHED's processing of the ACK applies in TIME-WAIT.
+- **Unread octets after an RST.** "All segment queues should be flushed"
+  (§3.10.7.4, second step) carries no requirement ID. The octets received
+  and not yet read may be flushed, or kept for a RECEIVE to return in
+  CLOSED: they arrived in order before the RST.
+- **The RST of an ABORT** (§3.10.5) is given as `<SEQ=SND.NXT><CTL=RST>`.
+  It may also carry an ACK of RCV.NXT, or a window: §3.10.7.4 checks the
+  RST bit before the ACK field, so a peer in a synchronized state reads
+  neither, and §3.5.2 asks only that a reset's sequence number be one the
+  peer accepts. An RST that answers a segment, `<SEQ=SEG.ACK><CTL=RST>`,
+  carries neither.
 - **Overlapping text.** "When a segment overlaps other already received
   segments, we reconstruct the segment to contain just the new data"
   (§3.10): an octet already held is kept, and a later copy of it ignored.
@@ -207,6 +217,15 @@ structure Packet where
   seg : Seg
   deriving DecidableEq, Inhabited
 
+/-- Whether `p` is the segment owed as `q`. The RST of an abandoned
+connection is owed with the ACK it may carry (`Tcb.oweReset`): it may go
+without it, and with any window (the module's note). Any other goes as it is
+owed. -/
+def Packet.pays (p q : Packet) : Bool :=
+  p == q ||
+    (q.seg.rst && q.seg.ack.isSome && (p.seg.ack.isNone || p.seg.ack == q.seg.ack) &&
+      p == { q with seg := { q.seg with ack := p.seg.ack, wnd := p.seg.wnd } })
+
 /-- `<SEQ=seq><CTL=RST>`, answering `p`. -/
 def Packet.resetFor (p : Packet) (seq : SeqNum) : Packet :=
   { src := p.dst, dst := p.src, seg := { seq, rst := true } }
@@ -245,7 +264,8 @@ inductive Origin where
 
 /-- The transmission control block: §3.3.1's variables, with what §3.10
 needs beside them. SND.UP and RCV.UP are left out (ADR 0018). Every field
-has a default, and a CLOSED TCB is the default but for the segments owed.
+has a default, and a CLOSED TCB is the default but for the segments owed
+and any octets kept unread.
 
 Sequence space on the send side: SND.UNA is our ISS until our SYN is
 acknowledged (`synAcked`), and the queued octets start just after the SYN.
@@ -291,7 +311,9 @@ structure Tcb where
   /-- A CLOSE in SYN-RECEIVED waits for ESTABLISHED (§3.10.4). -/
   closeQueued : Bool := false
   /-- Octets received in order and not yet returned by a RECEIVE: the last
-  is just before RCV.NXT, or the peer's FIN. -/
+  is just before RCV.NXT, or the peer's FIN. A deleted TCB may keep them for
+  a RECEIVE in CLOSED (the module's note on an RST, and the relaxation
+  `unreadOutlastsClose`). -/
   received : List UInt8 := []
   /-- Octets held out of order, by their distance from RCV.NXT: `none` for
   an octet not yet received. It never ends in `none`. Once text is taken,
@@ -369,6 +391,36 @@ inductive Relaxation where
   below 48 is taken as 48, as Linux's `TCP_MIN_SND_MSS` is, and one of 0
   as absent, so that the send MSS is the default of MUST-15. -/
   | peerMssFloor
+  /-- **Unread octets outlast the connection** (ADR 0022). §3.10.3 answers a
+  RECEIVE in CLOSING, LAST-ACK and TIME-WAIT with "error: connection
+  closing", though in CLOSE-WAIT "RECEIVE calls must be satisfied by data
+  already on hand", and once the TCB is deleted there is no connection to
+  receive from. Relaxed, a RECEIVE returns the octets on hand in CLOSING,
+  LAST-ACK and TIME-WAIT, and in CLOSED after the ACK of our FIN in
+  LAST-ACK, a user timeout or an ABORT. The end of TIME-WAIT still drops
+  them. After an RST they may be kept without it (the module's note). -/
+  | unreadOutlastsClose
+  /-- **Abandoning a connection sends an RST** (ADR 0023). §3.10.5 sends one
+  for an ABORT in SYN-RECEIVED to CLOSE-WAIT alone: in SYN-SENT, CLOSING,
+  LAST-ACK and TIME-WAIT it deletes the TCB and sends nothing. §3.10.4
+  sends none for a CLOSE in SYN-SENT, and §3.10.8 none when the user
+  timeout expires. Relaxed, an ABORT owes `<SEQ=SND.NXT><CTL=RST>` in every
+  state with a remote socket, a CLOSE does in SYN-SENT, and an expired user
+  timeout may in any state. -/
+  | resetOnAbandon
+  /-- **An active OPEN in LISTEN is refused** (ADR 0024). §3.10.1, LISTEN
+  STATE: "If the OPEN call is active and the remote socket is specified,
+  then change the connection from passive to active". Relaxed, it may
+  answer "error: connection already exists", as every later state does. -/
+  | activeOpenInListenRefused
+  /-- **SEND and RECEIVE are refused before ESTABLISHED** (ADR 0025).
+  §3.10.2 queues a SEND in SYN-SENT and SYN-RECEIVED "for transmission
+  after entering ESTABLISHED state", and §3.10.3 queues a RECEIVE in
+  LISTEN, SYN-SENT and SYN-RECEIVED "for processing after entering
+  ESTABLISHED state". Relaxed, both may be refused there, with the error
+  the RFC gives a call it does not allow, "connection illegal for this
+  process". -/
+  | callsRefusedBeforeEstablished
   deriving DecidableEq, Repr, Inhabited
 
 /-- The timeouts of §3.10.8. -/
@@ -417,6 +469,15 @@ def sends (t : Tcb) (p : Packet) : Bool :=
 owed, which are on their way out. -/
 def deleted (t : Tcb) : Tcb := { owed := t.owed }
 
+/-- `deleted`, but with the octets received and not yet read kept for a
+RECEIVE in CLOSED. -/
+def deletedKeepingUnread (t : Tcb) : Tcb := { owed := t.owed, received := t.received }
+
+/-- `deleted`, or, relaxed (`unreadOutlastsClose`), with the unread octets
+kept. -/
+def deletedWith (rs : List Relaxation) (t : Tcb) : Tcb :=
+  if rs.contains .unreadOutlastsClose then t.deletedKeepingUnread else t.deleted
+
 /-- A TCB in LISTEN on `l`. -/
 def listening (l : LocalSocket) (owed : List Packet) : Tcb :=
   { state := .listen, localSocket := l, origin := .passive l, owed }
@@ -425,10 +486,11 @@ def listening (l : LocalSocket) (owed : List Packet) : Tcb :=
 def owe (t : Tcb) (p : Packet) : Tcb := { t with owed := t.owed ++ [p] }
 
 /-- Owe `<SEQ=seq><CTL=RST>` to the remote socket, if the connection has
-one. -/
+one, with the ACK it may carry: RCV.NXT, which is 0 until the peer's SYN
+arrives. -/
 def oweReset (t : Tcb) (seq : SeqNum) : Tcb :=
   match t.localEndpoint, t.remote with
-  | some l, some r => t.owe { src := l, dst := r, seg := { seq, rst := true } }
+  | some l, some r => t.owe { src := l, dst := r, seg := { seq, ack := some t.rcvNxt, rst := true } }
   | _, _ => t
 
 /-- Record a window advertised `wnd` octets past RCV.NXT, `granule` being
@@ -467,8 +529,10 @@ def openPassive (t : Tcb) (l : LocalSocket) : Except Error Unit → List Tcb
 /-- An active OPEN from `localEp` to `remote`, with initial send sequence
 number `iss` (§3.10.1). From CLOSED, and from LISTEN, which "change[s] the
 connection from passive to active", it sends a SYN, sets SND.UNA to ISS
-and SND.NXT to ISS + 1, and enters SYN-SENT. -/
-def openActive (t : Tcb) (localEp : Endpoint) (remote : Option Endpoint) (iss : SeqNum) :
+and SND.NXT to ISS + 1, and enters SYN-SENT. Relaxed
+(`activeOpenInListenRefused`), LISTEN may refuse it as "connection already
+exists". -/
+def openActive (rs : List Relaxation) (t : Tcb) (localEp : Endpoint) (remote : Option Endpoint) (iss : SeqNum) :
     Except Error Unit → List Tcb
   | .ok () =>
     match remote with
@@ -489,6 +553,8 @@ def openActive (t : Tcb) (localEp : Endpoint) (remote : Option Endpoint) (iss : 
       if remote.isNone then [t] else []
     | .closed, .connectionIllegal | .closed, .insufficientResources
     | .listen, .insufficientResources => [t]
+    | .listen, .connectionAlreadyExists =>
+      if rs.contains .activeOpenInListenRefused then [t] else []
     | .closed, _ | .listen, _ => []
     | _, .connectionAlreadyExists => [t]
     | _, _ => []
@@ -503,8 +569,10 @@ call took: a call that takes part of its buffer is a SEND of that part.
   ESTABLISHED and CLOSE-WAIT segmentize it; here all four queue it, and
   the send step sends it. Each may answer "insufficient resources".
 - Once CLOSE is called, in the closing states and in SYN-RECEIVED with the
-  close queued, "connection closing". -/
-def send (t : Tcb) (data : List UInt8) : Except Error Unit → List Tcb
+  close queued, "connection closing".
+- Relaxed (`callsRefusedBeforeEstablished`), SYN-SENT and SYN-RECEIVED may
+  refuse it. -/
+def send (rs : List Relaxation) (t : Tcb) (data : List UInt8) : Except Error Unit → List Tcb
   | .ok () =>
     match t.state with
     | .synSent | .synReceived | .established | .closeWait =>
@@ -516,6 +584,10 @@ def send (t : Tcb) (data : List UInt8) : Except Error Unit → List Tcb
     | .listen, .remoteSocketUnspecified | .listen, .insufficientResources => [t]
     | .synSent, .insufficientResources | .established, .insufficientResources
     | .closeWait, .insufficientResources => [t]
+    | .synSent, .connectionIllegal =>
+      if rs.contains .callsRefusedBeforeEstablished then [t] else []
+    | .synReceived, .connectionIllegal =>
+      if rs.contains .callsRefusedBeforeEstablished && !t.closeQueued then [t] else []
     | .synReceived, .insufficientResources => if t.closeQueued then [] else [t]
     | .synReceived, .connectionClosing => if t.closeQueued then [t] else []
     | .finWait1, .connectionClosing | .finWait2, .connectionClosing
@@ -532,8 +604,12 @@ def send (t : Tcb) (data : List UInt8) : Except Error Unit → List Tcb
 - In CLOSE-WAIT it returns them while any remain, and then "connection
   closing".
 - In CLOSING, LAST-ACK and TIME-WAIT, "connection closing", even with
-  octets unread. -/
-def receive (t : Tcb) : Except Error (List UInt8) → List Tcb
+  octets unread; relaxed (`unreadOutlastsClose`), it may return them.
+- In CLOSED, "connection does not exist", or the octets the connection left
+  unread, if it kept them.
+- Relaxed (`callsRefusedBeforeEstablished`), LISTEN, SYN-SENT and
+  SYN-RECEIVED may refuse it. -/
+def receive (rs : List Relaxation) (t : Tcb) : Except Error (List UInt8) → List Tcb
   | .ok data =>
     let deliver :=
       if data == t.received.take data.length then
@@ -542,11 +618,15 @@ def receive (t : Tcb) : Except Error (List UInt8) → List Tcb
     match t.state with
     | .listen | .synSent | .synReceived => if data.isEmpty then [t] else []
     | .established | .finWait1 | .finWait2 => deliver
-    | .closeWait => if t.received.isEmpty then [] else deliver
-    | _ => []
+    | .closeWait | .closed => if t.received.isEmpty then [] else deliver
+    | .closing | .lastAck | .timeWait =>
+      if rs.contains .unreadOutlastsClose && !t.received.isEmpty then deliver else []
   | .error e =>
     match t.state, e with
     | .closed, e => if e.noConnection then [t] else []
+    | .listen, .connectionIllegal | .synSent, .connectionIllegal
+    | .synReceived, .connectionIllegal =>
+      if rs.contains .callsRefusedBeforeEstablished then [t] else []
     | .listen, .insufficientResources | .synSent, .insufficientResources
     | .synReceived, .insufficientResources | .established, .insufficientResources
     | .finWait1, .insufficientResources | .finWait2, .insufficientResources => [t]
@@ -557,7 +637,8 @@ def receive (t : Tcb) : Except Error (List UInt8) → List Tcb
 
 /-- A CLOSE (§3.10.4).
 
-- LISTEN and SYN-SENT delete the TCB.
+- LISTEN and SYN-SENT delete the TCB; relaxed (`resetOnAbandon`), SYN-SENT
+  owes an RST too.
 - SYN-RECEIVED sends a FIN and enters FIN-WAIT-1 if nothing is queued to
   send, and otherwise queues the close for after ESTABLISHED; relaxed
   (`closeAfterSynAcked`), it always queues it. A second CLOSE with the
@@ -571,7 +652,9 @@ def receive (t : Tcb) : Except Error (List UInt8) → List Tcb
 def close (rs : List Relaxation) (t : Tcb) : Except Error Unit → List Tcb
   | .ok () =>
     match t.state with
-    | .listen | .synSent => [t.deleted]
+    | .listen => [t.deleted]
+    | .synSent =>
+      if rs.contains .resetOnAbandon then [(t.oweReset t.sndNxt).deleted] else [t.deleted]
     | .synReceived =>
       if t.closeQueued then [t]
       else if rs.contains .closeAfterSynAcked || !t.sendQueue.isEmpty then
@@ -591,14 +674,18 @@ def close (rs : List Relaxation) (t : Tcb) : Except Error Unit → List Tcb
     | _, _ => []
 
 /-- An ABORT (§3.10.5). From SYN-RECEIVED to CLOSE-WAIT it owes the peer
-`<SEQ=SND.NXT><CTL=RST>`; from every state but CLOSED it deletes the TCB. -/
-def abort (t : Tcb) : Except Error Unit → List Tcb
+`<SEQ=SND.NXT><CTL=RST>`; from every state but CLOSED it deletes the TCB.
+Relaxed, it owes the RST from every state with a remote socket
+(`resetOnAbandon`), and keeps the unread octets (`unreadOutlastsClose`). -/
+def abort (rs : List Relaxation) (t : Tcb) : Except Error Unit → List Tcb
   | .ok () =>
     match t.state with
     | .closed => []
     | .synReceived | .established | .finWait1 | .finWait2 | .closeWait =>
-      [(t.oweReset t.sndNxt).deleted]
-    | _ => [t.deleted]
+      [(t.oweReset t.sndNxt).deletedWith rs]
+    | .listen => [t.deletedWith rs]
+    | .synSent | .closing | .lastAck | .timeWait =>
+      [(if rs.contains .resetOnAbandon then t.oweReset t.sndNxt else t).deletedWith rs]
   | .error e => if t.state == .closed && e.noConnection then [t] else []
 
 /-- A STATUS (§3.10.6): the state, or "connection does not exist" in
@@ -678,9 +765,11 @@ def emit (t : Tcb) (seg : Seg) : List Tcb :=
   | .synSent => t.emitSyn seg
   | _ => if seg.syn then t.emitSynAck seg else t.emitAck seg
 
-/-- Send `p`: a segment owed, or one the TCB allows. -/
+/-- Send `p`: a segment owed (`Packet.pays`), or one the TCB allows. -/
 def transmit (t : Tcb) (p : Packet) : List Tcb :=
-  (if t.owed.contains p then [{ t with owed := t.owed.erase p }] else []) ++
+  (match t.owed.find? p.pays with
+    | some q => [{ t with owed := t.owed.erase q }]
+    | none => []) ++
     (if t.sends p then t.emit p.seg else [])
 
 /-- The send MSS a SYN from `src` gives, with the relaxations `rs`:
@@ -802,11 +891,14 @@ def checkSeq (now : Instant) (t : Tcb) (seg : Seg) : List Phase :=
 /-- Reset the connection: an RST at RCV.NXT, or a SYN in SYN-RECEIVED.
 SYN-RECEIVED returns to LISTEN if it came from there, and is otherwise
 deleted, as every other state is. With a CLOSE queued it is deleted: the
-CLOSE ended the LISTEN it came from (§3.10.4). -/
-def resetConnection (t : Tcb) : Tcb :=
+CLOSE ended the LISTEN it came from (§3.10.4). A deleted connection's
+unread octets are flushed, or kept: "All segment queues should be flushed"
+(the module's note). -/
+def resetConnection (t : Tcb) : List Tcb :=
+  let deleted := t.deleted :: if t.received.isEmpty then [] else [t.deletedKeepingUnread]
   match t.state, t.origin with
-  | .synReceived, .passive l => if t.closeQueued then t.deleted else listening l t.owed
-  | _, _ => t.deleted
+  | .synReceived, .passive l => if t.closeQueued then deleted else [listening l t.owed]
+  | _, _ => deleted
 
 /-- Second, check the RST bit. Out of the window it is dropped (the first
 step); at RCV.NXT the connection is reset ("TCP endpoints MUST reset the
@@ -820,8 +912,8 @@ lies before RCV.NXT, acceptable only because its text reaches into the
 window, is dropped. -/
 def checkRst (seg : Seg) (t : Tcb) : List Phase :=
   if !seg.rst then [.more t]
-  else if seg.seq == t.rcvNxt then [.done t.resetConnection]
-  else if t.inWindow seg.seq then [.done t, .done t.resetConnection]
+  else if seg.seq == t.rcvNxt then t.resetConnection.map .done
+  else if t.inWindow seg.seq then .done t :: t.resetConnection.map .done
   else [.done t]
 
 /-- Fourth, check the SYN bit (the third, security, never fails). In
@@ -832,7 +924,7 @@ endpoints MUST send a "challenge ACK"", and drop the segment. -/
 def checkSyn (seg : Seg) (t : Tcb) : List Phase :=
   if !seg.syn then [.more t]
   else match t.state, t.origin with
-    | .synReceived, .passive _ => [.done t.resetConnection]
+    | .synReceived, .passive _ => t.resetConnection.map .done
     | _, _ => [.done t]
 
 /-- ESTABLISHED's processing of the ACK field, which the other states
@@ -847,14 +939,15 @@ share (§3.10.7.4, fifth step).
 - FIN-WAIT-1 enters FIN-WAIT-2 once our FIN is acknowledged, and CLOSING
   enters TIME-WAIT ("otherwise, ignore the segment").
 - LAST-ACK: "If our FIN is now acknowledged, delete the TCB, enter the
-  CLOSED state, and return." With octets still queued from CLOSE-WAIT, an
+  CLOSED state, and return." Relaxed (`unreadOutlastsClose`), the unread
+  octets are kept. With octets still queued from CLOSE-WAIT, an
   ACK of some of them advances SND.UNA, as in every other state.
 - TIME-WAIT: "The only thing that can arrive in this state is a
   retransmission of the remote FIN. Acknowledge it, and restart the 2 MSL
   timeout." The retransmitted FIN lies before RCV.NXT, so the first step
   drops it and restarts the timer (`checkSeq`); nothing of ESTABLISHED's
   processing applies, and a segment that reaches this step goes on. -/
-def ackEstablished (now : Instant) (seg : Seg) (t : Tcb) (ack : SeqNum) : List Phase :=
+def ackEstablished (rs : List Relaxation) (now : Instant) (seg : Seg) (t : Tcb) (ack : SeqNum) : List Phase :=
   if t.state == .timeWait then [.more t] else
   if SeqNum.slt t.sndNxt ack then [.done t] else
   let finAcked := t.state.finQueued && ack == t.dataEnd.add 1
@@ -874,7 +967,7 @@ def ackEstablished (now : Instant) (seg : Seg) (t : Tcb) (ack : SeqNum) : List P
   | .finWait1 => [.more (if finAcked then { t2 with state := .finWait2 } else t2)]
   | .closing => if finAcked then [.more { t2 with state := .timeWait, timeWaitFrom := now }]
     else [.done t2]
-  | .lastAck => if finAcked then [.done t2.deleted] else [.more t2]
+  | .lastAck => if finAcked then [.done (t2.deletedWith rs)] else [.more t2]
   | _ => [.more t2]
 
 /-- Fifth, check the ACK field. Without one, the segment is dropped.
@@ -905,9 +998,9 @@ def checkAck (rs : List Relaxation) (now : Instant) (p : Packet) (t : Tcb) : Lis
               { t with state := .finWait1, closeQueued := false }
             else { t with state := .established }
           let est := est.takeWindow (seg.wnd.toNat <<< est.sndShift) seg.seq ack
-          ackEstablished now seg est ack
+          ackEstablished rs now seg est ack
         else [.done (t.owe (p.resetFor ack))]
-      | _ => ackEstablished now seg t ack
+      | _ => ackEstablished rs now seg t ack
 
 /-- Fill the octets not yet held with `bytes`, from the start. -/
 def fill : List (Option UInt8) → List UInt8 → List (Option UInt8)
@@ -1062,14 +1155,19 @@ def arrive (rs : List Relaxation) (now : Instant) (t : Tcb) (p : Packet) (iss : 
 
 - USER TIMEOUT: "For any state if the user timeout expires, flush all
   queues, ... delete the TCB, enter the CLOSED state". The user sets the
-  timeout, so it may expire at any time.
+  timeout, so it may expire at any time. Relaxed, it may owe an RST first
+  (`resetOnAbandon`), and the unread octets may be kept
+  (`unreadOutlastsClose`).
 - RETRANSMISSION TIMEOUT: the retransmission it calls for is a send step,
   which the spec allows at any time, so it changes nothing.
 - TIME-WAIT TIMEOUT: only in TIME-WAIT, and only 2×MSL after it began or
   last restarted. "When a connection is closed actively, it MUST linger in
   the TIME-WAIT state for a time 2xMSL" (§3.6.1, MUST-13). -/
-def timeout (now : Instant) (t : Tcb) : Timeout → List Tcb
-  | .user => if t.state == .closed then [t] else [t.deleted]
+def timeout (rs : List Relaxation) (now : Instant) (t : Tcb) : Timeout → List Tcb
+  | .user =>
+    let ts := t :: if rs.contains .resetOnAbandon then [t.oweReset t.sndNxt] else []
+    ts.flatMap fun t =>
+      t.deleted :: if rs.contains .unreadOutlastsClose then [t.deletedKeepingUnread] else []
   | .retransmission => [t]
   | .timeWait =>
     if t.state == .timeWait && t.timeWaitFrom + msl * 2 ≤ now then [t.deleted] else []
@@ -1107,22 +1205,24 @@ structure Label where
 /-- The relaxations smollet keeps: the departures from RFC 9293 that an
 ADR keeps for good. `Socket.refines` (slice 6) is stated against these. -/
 def kept : List Relaxation :=
-  [.closeAfterSynAcked, .resetBadAckInSynReceived, .synAckTextDropped, .peerMssFloor]
+  [.closeAfterSynAcked, .resetBadAckInSynReceived, .synAckTextDropped, .peerMssFloor,
+    .unreadOutlastsClose, .resetOnAbandon, .activeOpenInListenRefused,
+    .callsRefusedBeforeEstablished]
 
 /-- Every TCB the spec may reach from `t` on `l`, with the relaxations `rs`
 enabled. -/
 def next (rs : List Relaxation) (t : Tcb) (l : Label) : List Tcb :=
   match l.event with
   | .openPassive ls r => t.openPassive ls r
-  | .openActive le remote iss r => t.openActive le remote iss r
-  | .send data r => t.send data r
-  | .receive r => t.receive r
+  | .openActive le remote iss r => t.openActive rs le remote iss r
+  | .send data r => t.send rs data r
+  | .receive r => t.receive rs r
   | .close r => t.close rs r
-  | .abort r => t.abort r
+  | .abort r => t.abort rs r
   | .status r => t.status r
   | .arrive p iss => t.arrive rs l.now p iss
   | .transmit p => t.transmit p
-  | .timeout k => t.timeout l.now k
+  | .timeout k => t.timeout rs l.now k
 
 /-- The spec, with the relaxations `rs`, steps from `t` to `t'` on `l`. -/
 def Step (rs : List Relaxation) (t : Tcb) (l : Label) (t' : Tcb) : Prop := t' ∈ next rs t l
