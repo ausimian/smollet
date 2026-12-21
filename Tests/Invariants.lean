@@ -433,6 +433,31 @@ def oldSegmentWindow : TestM Unit := do
   checkEq "old window: an older ACK at the same SEG.SEQ is not"
     (s3.remoteWinLen, s3.localSeqNo.val) (30, 10004)
 
+/-- ABORT in CLOSED answers an error and changes nothing (#105). RFC
+9293 §3.10.5, CLOSED STATE: "Otherwise, return "error: connection does not
+exist"". Every other state answers ok. -/
+def abortInClosed : TestM Unit := do
+  let answer (s : TCP.Socket) := match s.abortErrorCheck with
+    | .ok () => "ok"
+    | .error .invalidState => "invalid_state"
+  let s := Socket.new 64 64
+  checkEq "abort: a new socket answers invalid_state" (answer s) "invalid_state"
+  let .ok a := s.connect cx0 { addr := peer, port := 49500 } { port := 80 }
+    | check "abort: connect" false
+  checkEq "abort: every other state answers ok"
+    ([State.listen, .synSent, .synReceived, .established, .finWait1, .finWait2, .closeWait,
+      .closing, .lastAck, .timeWait].map fun st => answer { a with state := st })
+    (List.replicate 10 "ok")
+  -- Aborted, with its RST still to go: a second ABORT answers an error, and
+  -- the RST still goes, once.
+  let (a, _) := a.dispatch cx0
+  let a := a.abort
+  checkEq "abort: again, before the RST has gone" (answer a, a.abort.state, a.abort.tuple == a.tuple)
+    ("invalid_state", .closed, true)
+  let (a, rst) := a.dispatch cx0
+  let (_, again) := a.dispatch cx0
+  checkEq "abort: one RST" (rst.map (·.segment.control), again.isNone) (some .rst, true)
+
 def suite : TestM Unit := do
   check "a new socket satisfies the invariants" (Socket.new 64 64).broken.isEmpty
     s!"breaks {(Socket.new 64 64).broken}"
@@ -445,6 +470,7 @@ def suite : TestM Unit := do
   windowScaleClamped
   ackOfUnsentData
   oldSegmentWindow
+  abortInClosed
   for set in featureSets do checkSet set
 
 end Smollet.Tests.Invariants
