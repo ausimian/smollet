@@ -127,17 +127,9 @@ def rewindZeroWindowProbe (now : Instant) : Timer → Timer
     .zeroWindowProbe (now + delay) delay
   | t => t
 
-def isIdle : Timer → Bool
-  | .idle _ => true
-  | _ => false
-
-def isZeroWindowProbe : Timer → Bool
-  | .zeroWindowProbe .. => true
-  | _ => false
-
-def isRetransmit : Timer → Bool
-  | .retransmit _ | .fastRetransmit => true
-  | _ => false
+def isIdle (t : Timer) : Bool := t matches .idle _
+def isZeroWindowProbe (t : Timer) : Bool := t matches .zeroWindowProbe ..
+def isRetransmit (t : Timer) : Bool := t matches .retransmit _ | .fastRetransmit
 
 end Timer
 
