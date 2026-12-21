@@ -338,8 +338,7 @@ found two choices the spec had narrowed and the engine does not make,
 fixed in the spec: an RST in the window but not at RCV.NXT resets the
 connection, as RFC 793's check does, and TIME-WAIT's timer restarts on
 the retransmitted FIN that the first step drops, not on a segment that
-reaches the fifth. The departures it found are listed in the test and in
-#94.
+reaches the fifth. The departures it found are listed in the test.
 
 **Slices**, each its own PR, as in M3:
 
