@@ -56,10 +56,19 @@ and the one Linux and smoltcp take. ADR 0013 keeps smoltcp's choice
 where the RFCs leave one open; this ADR records that they do here, so M4
 lists it as a relaxation rather than a bug.
 
-In the synchronized states the order differs only in detail: a segment
-out of the window with an ACK past SND.NXT draws an ACK either way.
-A segment out of the window whose ACK is below SND.UNA is dropped with
-no ACK, which is #99's, not the order's.
+This ADR keeps the order in SYN-RECEIVED alone. In the synchronized
+states a segment out of the window with an ACK past SND.NXT draws an ACK
+either way, but the order shows in two other ways, which this ADR does
+not keep:
+
+- A segment out of the window whose ACK is below SND.UNA, or that has
+  none, is dropped with no ACK, where the first step sends one. The ACK
+  below SND.UNA is #99.
+- In TIME-WAIT, the peer's FIN sent again with such an ACK, or with one
+  past SND.NXT, is dropped by `checkAck` and does not restart the
+  time-wait timer, where the first step drops it and the spec restarts
+  the timer. `Tests/Refinement.lean` witnesses each case, and #94 is to
+  settle them.
 
 ## Consequences
 

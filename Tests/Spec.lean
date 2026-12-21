@@ -266,8 +266,8 @@ def rfc5961 : TestM Unit := do
     (let old : Seg := { seq := sq 1001, ack := some (sq 3001), wnd := 2000, text := bytes "a" }
      (next [] established (l0 (arriving old))).map (·.received) == [bytes "a"])
 
-/-- ADR 0014's relaxation, with its two witnesses: each label sequence is
-allowed with `kept` and not without. -/
+/-- The kept relaxations, each with its witnesses: each label sequence is
+allowed with `kept`, and not with the relaxation erased from it. -/
 def relaxations : TestM Unit := do
   let closeThenStatus (s : State) := toSynReceived ++
     [l0 (sending { seq := sq 5000, ack := some (sq 1001), syn := true, wnd := 1000 }),
@@ -275,9 +275,9 @@ def relaxations : TestM Unit := do
   check "close in SYN-RECEIVED, relaxed: STATUS reports SYN-RECEIVED"
     ((walk kept {} (closeThenStatus .synReceived)).isSome)
   check "close in SYN-RECEIVED, strict: it does not"
-    ((walk [] {} (closeThenStatus .synReceived)).isNone)
+    ((walk (kept.erase .closeAfterSynAcked) {} (closeThenStatus .synReceived)).isNone)
   check "close in SYN-RECEIVED, strict: STATUS reports FIN-WAIT-1"
-    ((walk [] {} (closeThenStatus .finWait1)).isSome)
+    ((walk (kept.erase .closeAfterSynAcked) {} (closeThenStatus .finWait1)).isSome)
   let finWithAck (s : State) := toSynReceived ++
     [l0 (sending { seq := sq 5000, ack := some (sq 1001), syn := true, wnd := 1000 }),
      l0 (.close (.ok ())),
@@ -286,9 +286,9 @@ def relaxations : TestM Unit := do
   check "FIN with the ACK of our SYN, relaxed: LAST-ACK"
     ((walk kept {} (finWithAck .lastAck)).isSome)
   check "FIN with the ACK of our SYN, strict: not LAST-ACK"
-    ((walk [] {} (finWithAck .lastAck)).isNone)
+    ((walk (kept.erase .closeAfterSynAcked) {} (finWithAck .lastAck)).isNone)
   check "FIN with the ACK of our SYN, strict: CLOSING"
-    ((walk [] {} (finWithAck .closing)).isSome)
+    ((walk (kept.erase .closeAfterSynAcked) {} (finWithAck .closing)).isSome)
   check "ACK of our SYN, relaxed: FIN-WAIT-1"
     ((walk kept {} (toSynReceived ++
       [l0 (sending { seq := sq 5000, ack := some (sq 1001), syn := true, wnd := 1000 }),
@@ -303,13 +303,13 @@ def relaxations : TestM Unit := do
     synAckSent.any fun t => (next rs t (l0 (arriving seg))).any fun t' =>
       t'.state == .synReceived && t'.owed.any (·.seg.seq == sq 5)
   check "bad ACK out of the window in SYN-RECEIVED, relaxed: a reset is owed"
-    (owesReset [.resetBadAckInSynReceived] (badAck 900000))
+    (owesReset kept (badAck 900000))
   check "bad ACK out of the window in SYN-RECEIVED, strict: none is"
-    (!owesReset [] (badAck 900000))
+    (!owesReset (kept.erase .resetBadAckInSynReceived) (badAck 900000))
   check "bad ACK in the window in SYN-RECEIVED: a reset is owed, strict or relaxed"
-    (owesReset [] (badAck 1001) && owesReset [.resetBadAckInSynReceived] (badAck 1001))
+    (owesReset (kept.erase .resetBadAckInSynReceived) (badAck 1001) && owesReset kept (badAck 1001))
   check "SYN with a bad ACK in SYN-RECEIVED, relaxed: a reset is owed, the state kept"
-    (owesReset [.resetBadAckInSynReceived] (badAck 1000 (syn := true)))
+    (owesReset kept (badAck 1000 (syn := true)))
   -- Our SYN at ISS 5000, and the peer's SYN,ACK with text.
   let synSent := walk [] {} [l0 (.openActive lep (some rep) (sq 5000) (.ok ())),
     l0 (sending { seq := sq 5000, syn := true, wnd := 1000 })]
@@ -317,8 +317,9 @@ def relaxations : TestM Unit := do
                         text := bytes "abc" }
   let received (rs : List Relaxation) :=
     synSent.map fun t => (next rs t (l0 (arriving synAck))).map (·.received)
-  checkEq "text on a SYN,ACK, strict: taken" (received []) (some [bytes "abc"])
-  checkEq "text on a SYN,ACK, relaxed: dropped" (received [.synAckTextDropped]) (some [[]])
+  checkEq "text on a SYN,ACK, strict: taken" (received (kept.erase .synAckTextDropped))
+    (some [bytes "abc"])
+  checkEq "text on a SYN,ACK, relaxed: dropped" (received kept) (some [[]])
   check "Step is decidable"
     (decide (Step kept established (l0 (.status (.ok .established))) established))
 

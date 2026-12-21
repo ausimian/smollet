@@ -389,6 +389,10 @@ SYN|ACK, and the peer's ACK. -/
 def accepted (wscale : Option UInt8 := none) : List Action :=
   [listen, seg 0 .syn 1000 none (wscale := wscale), dispatch 0, seg 0 .none 1001 (some 10001)]
 
+/-- An accepted connection closed at our end, and the peer's FIN: TIME-WAIT. -/
+def timeWait : List Action :=
+  accepted ++ [call 0 "close", dispatch 0, seg 0 .fin 1001 (some 10002)]
+
 /-- The first step of `actions` from `e` that the spec rejects, and why. -/
 def firstRejection (rs : List Spec.Relaxation) (e : Engine) (actions : List Action) :
     Except String (Option (Nat × String)) := do
@@ -467,6 +471,21 @@ def witnesses : List Witness := [
     relaxes := some .resetBadAckInSynReceived },
   { name := "check order: in ESTABLISHED, an ACK past SND.NXT out of the window draws an ACK"
     actions := accepted ++ [seg 0 .none 900000 (some 20000)]
+    rejects := none },
+  { name := "check order: in TIME-WAIT, the peer's FIN again with an old ACK leaves the timer"
+    actions := timeWait ++ [seg 5000 .fin 1001 (some 10001)]
+    rejects := some (7, "SEGMENT ARRIVES FIN,ACK in TIME-WAIT: not related by TIME-WAIT") },
+  { name := "check order: in TIME-WAIT, the peer's FIN again with no ACK leaves the timer"
+    actions := timeWait ++ [seg 5000 .fin 1001 none]
+    rejects := some (7, "SEGMENT ARRIVES FIN in TIME-WAIT: not related by TIME-WAIT") },
+  { name := "check order: in TIME-WAIT, the peer's FIN again with an ACK past SND.NXT leaves the timer"
+    actions := timeWait ++ [seg 5000 .fin 1001 (some 20000)]
+    rejects := some (7, "SEGMENT ARRIVES FIN,ACK, then send ACK in TIME-WAIT: not related by TIME-WAIT") },
+  { name := "text on a SYN in LISTEN is dropped, as the spec allows (ADR 0020)"
+    actions := [listen, seg 0 .syn 1000 none "abc", dispatch 0]
+    rejects := none },
+  { name := "text on a SYN in SYN-SENT is dropped, as the spec allows (ADR 0020)"
+    actions := [connect, dispatch 0, seg 0 .syn 1000 none "abc", dispatch 0]
     rejects := none }]
 
 /-- The socket and the TCB after following `actions` from `e`. -/

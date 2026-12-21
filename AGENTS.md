@@ -214,7 +214,7 @@ of their own (ADR 0013), and `m4` takes `main` in by merge, not rebase.
    on a label with the relaxations `rs`, and `Spec.Step` membership in
    it. It imports `Smollet.Seq` and `Smollet.Time` alone;
    `Smollet.Spec.OfRepr` maps a `TcpRepr` onto its `Seg`. `Spec.kept`
-   holds the one relaxation, ADR 0014's (`closeAfterSynAcked`): urgent
+   held one relaxation, ADR 0014's (`closeAfterSynAcked`): urgent
    data is left out of the spec, so it is not one (ADR 0017 and ADR 0018
    amended). The module's documentation lists its readings of the RFC.
    `Tests/Spec.lean` runs short traces through it, the relaxation's
