@@ -166,6 +166,11 @@
   data from the send buffer as delivered, and it was never sent. An ACK
   for data sent before a retransmission timeout, or for a zero-window
   probe's byte, is still taken.
+- The peer's window is taken only from a segment no older than the one it
+  was last taken from, as RFC 9293 asks (SND.WL1 and SND.WL2). smoltcp
+  0.14.0 takes it from every acceptable segment, so a segment delivered
+  late could replace a newer window: a larger one sent data the peer had
+  no room for, and a zero one stalled sending until a zero-window probe.
 - A connection closed actively stays in TIME-WAIT for 2×MSL, 4 minutes, as
   RFC 9293 requires (MUST-13), rather than smoltcp 0.14.0's 10 s. A segment
   from the peer that restarts TIME-WAIT restarts the full 4 minutes. A

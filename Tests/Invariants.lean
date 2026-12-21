@@ -360,6 +360,79 @@ def ackOfUnsentData : TestM Unit := do
   checkEq "unsent ACK: an ACK of the probe's byte is taken"
     (s4.txBuffer.len, s4.localSeqNo.val) (2, 10002)
 
+/-- #86: an old segment does not set the peer's window. RFC 9293 §3.10.7.4
+takes SEG.WND only "If (SND.WL1 < SEG.SEQ or (SND.WL1 = SEG.SEQ and SND.WL2
+=< SEG.ACK))". -/
+def oldSegmentWindow : TestM Unit := do
+  let .ok s := (Socket.new 64 64).listen { port := 80 }
+    | check "old window: listen" false
+  let (s, _) := s.process cx0 peer here (seg .syn 1000 none .empty)
+  let (s, _) := s.dispatch cx0
+  let (s, _) := s.process cx0 peer here (seg .none 1001 (some 10001) .empty)
+  -- RFC 9293's ACK in SYN-RECEIVED sets SND.WL1 and SND.WL2 (RFC 1122
+  -- §4.2.2.20 (f)).
+  checkEq "old window: SYN-RECEIVED's ACK sets SND.WL1 and SND.WL2"
+    (s.state, s.sndWl1.val, s.sndWl2.val, s.remoteWinLen) (.established, 1001, 10001, 1000)
+  -- So does the SYN|ACK in SYN-SENT (RFC 1122 §4.2.2.20 (c)).
+  let .ok a := (Socket.new 64 64).connect cx0 { addr := peer, port := 49500 } { port := 80 }
+    | check "old window: connect" false
+  let (a, _) := a.dispatch cx0
+  let (a, _) := a.process cx0 peer here
+    { seg .syn 5000 (some 10001) .empty with windowLen := 300 }
+  checkEq "old window: SYN-SENT's SYN|ACK sets SND.WL1 and SND.WL2"
+    (a.state, a.sndWl1.val, a.sndWl2.val, a.remoteWinLen) (.established, 5000, 10001, 300)
+  -- The peer sends "ab" with window 10, then "cd" with window 50, and the
+  -- second arrives first.
+  let older := { seg .none 1001 (some 10001) "ab".toUTF8 with windowLen := 10 }
+  let newer := { seg .none 1003 (some 10001) "cd".toUTF8 with windowLen := 50 }
+  let (s1, _) := s.process cx0 peer here newer
+  checkEq "old window: the newer segment's window is taken" s1.remoteWinLen 50
+  let (s1, _) := s1.process cx0 peer here older
+  checkEq "old window: the older segment's window is not"
+    (s1.remoteWinLen, s1.rxBuffer.len) (50, 4)
+  -- In order, each window is taken.
+  let (s2, _) := s.process cx0 peer here older
+  let (s2, _) := s2.process cx0 peer here newer
+  checkEq "old window: in order, the last window is taken" s2.remoteWinLen 50
+  -- A pure ACK with the same SEG.SEQ and a later SEG.ACK updates it.
+  let .ok (s3, _) := s.sendSlice "xyz".toUTF8 | check "old window: send" false
+  let (s3, _) := s3.dispatch cx0
+  let (s3, _) := s3.process cx0 peer here
+    { seg .none 1001 (some 10004) .empty with windowLen := 0 }
+  checkEq "old window: a later ACK at the same SEG.SEQ is taken"
+    (s3.remoteWinLen, s3.localSeqNo.val) (0, 10004)
+  -- A window update: same SEG.SEQ, same SEG.ACK, window opened.
+  let (s3, _) := s3.process cx0 peer here
+    { seg .none 1001 (some 10004) .empty with windowLen := 30 }
+  checkEq "old window: a window update is taken" s3.remoteWinLen 30
+  -- An old segment whose ACK advances SND.UNA: the ACK is taken, the
+  -- window is not, and SND.WL1 and SND.WL2 stay.
+  let .ok (s4, _) := s.sendSlice "xyz".toUTF8 | check "old window: send" false
+  let (s4, _) := s4.dispatch cx0
+  let (s4, _) := s4.process cx0 peer here newer
+  let (s4, _) := s4.process cx0 peer here
+    { seg .none 1001 (some 10004) "ab".toUTF8 with windowLen := 10 }
+  checkEq "old window: an old segment's ACK is taken, its window is not"
+    (s4.remoteWinLen, s4.localSeqNo.val, s4.sndWl1.val, s4.sndWl2.val, s4.rxBuffer.len)
+    (50, 10004, 1003, 10001, 4)
+  -- An old pure ACK with another window is not a duplicate ACK: RFC 5681
+  -- §2 (e) asks that "the advertised window in the incoming
+  -- acknowledgment equals the advertised window in the last incoming
+  -- acknowledgment".
+  let .ok (s5, _) := s.sendSlice "xyz".toUTF8 | check "old window: send" false
+  let (s5, _) := s5.dispatch cx0
+  let (s5, _) := s5.process cx0 peer here newer
+  let (s5, _) := s5.process cx0 peer here
+    { seg .none 1001 (some 10001) .empty with windowLen := 20 }
+  checkEq "old window: an old ACK with another window is no duplicate"
+    (s5.remoteWinLen, s5.localRxDupAcks) (50, 0)
+  -- An ACK below SND.UNA, at the same SEG.SEQ, changes nothing. `checkAck`
+  -- drops it before the window test, whose SND.WL2 clause is SND.UNA's.
+  let (s3, _) := s3.process cx0 peer here
+    { seg .none 1001 (some 10001) .empty with windowLen := 5 }
+  checkEq "old window: an older ACK at the same SEG.SEQ is not"
+    (s3.remoteWinLen, s3.localSeqNo.val) (30, 10004)
+
 def suite : TestM Unit := do
   check "a new socket satisfies the invariants" (Socket.new 64 64).broken.isEmpty
     s!"breaks {(Socket.new 64 64).broken}"
@@ -371,6 +444,7 @@ def suite : TestM Unit := do
   closeInSynReceived
   windowScaleClamped
   ackOfUnsentData
+  oldSegmentWindow
   for set in featureSets do checkSet set
 
 end Smollet.Tests.Invariants
