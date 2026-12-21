@@ -167,20 +167,21 @@ def sackBlocks : Nat → List UInt8 → List (UInt32 × UInt32)
 /-- Decode an option of kind `kind` (not 0 or 1) whose length byte is `n`,
 from its `n - 2` data bytes. -/
 def decodeOption (kind : UInt8) (n : Nat) (data : List UInt8) : Except ParseError TcpOption :=
-  if kind = 2 then
-    if n = 4 then pure (.maxSegmentSize (be16 (data.getD 0 0) (data.getD 1 0)))
-    else throw .malformed
-  else if kind = 3 then
-    if n = 3 then pure (.windowScale (data.getD 0 0)) else throw .malformed
-  else if kind = 4 then
-    if n = 2 then pure .sackPermitted else throw .malformed
-  else if kind = 5 then
+  match kind, n with
+  | 2, 4 => pure (.maxSegmentSize (be16 (data.getD 0 0) (data.getD 1 0)))
+  | 2, _ => throw .malformed
+  | 3, 3 => pure (.windowScale (data.getD 0 0))
+  | 3, _ => throw .malformed
+  | 4, 2 => pure .sackPermitted
+  | 4, _ => throw .malformed
+  | 5, n =>
     if n < 10 ∨ (n - 2) % 8 ≠ 0 then throw .malformed
     else pure (.sackRange (sackBlocks 3 data))
-  else if kind = 8 ∧ n = 10 then
+  | 8, 10 =>
     pure (.timestamp (be32 (data.getD 0 0) (data.getD 1 0) (data.getD 2 0) (data.getD 3 0))
       (be32 (data.getD 4 0) (data.getD 5 0) (data.getD 6 0) (data.getD 7 0)))
-  else pure (.unknown kind data)
+  -- A timestamp of another length is unknown, as in smoltcp, not malformed.
+  | _, _ => pure (.unknown kind data)
 
 /-- Parse one option, returning it and the bytes after it.
 Mirrors smoltcp's `TcpOption::parse`. -/
