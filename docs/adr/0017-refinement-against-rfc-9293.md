@@ -10,6 +10,11 @@ tested for necessity, rather than "machine-checked to be complete". ADR
 Amended in M4's first slice: urgent data is left out of the spec, as it
 is out of the engine, and so is not a relaxation (below, and ADR 0018).
 
+Amended in M4's second slice: a labelled step shows a list of labels,
+and a refused call is a labelled step too; `Spec.follow` takes the
+relaxations and the successors to keep; the spec allows RFC 793's RST
+check beside RFC 5961's, as the engine makes it (below).
+
 Names below marked *proposed* do not exist yet: M4's slices add them.
 
 ## Context
@@ -127,18 +132,32 @@ Its parts:
   trip late, and in the meantime STATUS reports SYN-RECEIVED where the
   RFC's state is FIN-WAIT-1.
 
-**The engine gets labelled steps.** `Socket.LStep s l s'` (*proposed*)
-is `Socket.Step` with a label: the user call and its result, the
-segment that arrived and any reply, the segment sent, or none. One
-theorem, `LStep.toStep`, projects it onto `Step`, so that every M3
-invariant holds along labelled steps. Another, that every `Step` is some
-`LStep`, keeps the two lists of steps in step. Each step carries
-`cx.now`, and so its label carries the instant.
+**The engine gets labelled steps.** `Socket.LStep s ls s'`
+(`Smollet.TCP.LStep`) is `Socket.Step` with the labels it shows: the
+user call and its result, the segment that arrived and any reply, a
+timeout and the segment sent after it, or none. One step can show none,
+one or two events, so `ls` is a list of `Spec.Label`s, each carrying
+`cx.now`, or the instant of a call that takes no `Context`. A call that
+fails leaves the socket as it was, and so is no `Step`, but what it
+returned is an event the spec must allow: it is an `LStep` with `s' =
+s`. One theorem, `LStep.toStep`, gives a `Step`, or that the socket did
+not change, so that every M3 invariant holds along labelled steps
+(`LStep.preserves`). Another, `Step.toLStep`, that every `Step` is some
+`LStep`, keeps the two lists of steps in step.
+
+A label is a function of what the step was given and returned, the same
+in every state: the spec, not the label, says which are allowed. Where
+the engine's result is coarser than the RFC's, as `invalidState` is, the
+error is chosen by the engine's reason for it; where the RFC has none,
+as for a SEND before ESTABLISHED, which it queues, the label carries the
+RFC's refusal, "connection illegal for this process", so that the check
+shows the departure.
 
 **The refinement is a forward simulation through a relation.** The
 headline theorem, `Socket.refines` (*proposed*), says: if `Refines s t`
-and `LStep s l s'`, then there is a `t'` with `Refines s' t'` that the
-spec reaches from `t` in zero or more steps showing the same label. The
+and `LStep s ls s'`, then there is a `t'` with `Refines s' t'` that the
+spec reaches from `t` in one step for each of the labels `ls`, in order
+(`Spec.Steps`), and none if `ls` is empty. The
 initial socket and the initial TCB are related.
 
 `Refines` is a relation, not a function of the socket, because the spec
@@ -185,8 +204,8 @@ the difference is "in detail" or "in substance". For example,
 
 A few choices the RFC leaves open are narrowed, where allowing the
 others would take machinery no engine step could use. The module's
-documentation lists each: RFC 5961's RST and SYN checks are taken rather
-than RFC 793's, a FIN that arrives after a hole is never held, our SYN
+documentation lists each: RFC 5961's SYN check is taken rather than RFC
+793's, a FIN that arrives after a hole is never held, our SYN
 carries no data (RFC 7413), and TIME-WAIT is never reopened by a new SYN
 (MAY-2). Narrowing only strengthens what `Socket.refines` will say, and
 if the engine makes one of the other choices, slice 2's check shows it.
@@ -280,15 +299,20 @@ in `PROOF_DEBT.md`.
 refinement is checked at run time first. Two functions make it
 executable:
 
-- `Spec.seed : Socket → Tcb` (*proposed*) gives a TCB related to a
-  socket. It takes SND.NXT from `sndMax`, and SND.WL1 and SND.WL2 from
-  `sndWl1` and `sndWl2` (#86).
-- `Spec.follow : Tcb → Label → Option Tcb` (*proposed*) chooses, from
-  `Spec.next`, the successor to follow. It is proved to choose only
-  from that list, and the simulation proofs can use its choice as their
-  witness.
+- `Spec.seed : Socket → Tcb` (`Smollet.TCP.Refinement`) gives a TCB
+  related to a socket. It takes SND.NXT from `sndMax`, and SND.WL1 and
+  SND.WL2 from `sndWl1` and `sndWl2` (#86).
+- `Spec.follow rs t l keep` chooses, from `Spec.next rs t l`, the first
+  successor `keep` accepts, and `Spec.followAll` does so through a list
+  of labels, trying every successor at every label. `next` lists more
+  than one successor only for a choice no label shows, so the choice is
+  made by the socket after the step: the check keeps the TCBs related to
+  it. Both are proved to choose only what the spec reaches
+  (`Spec.follow_mem`, `Spec.followAll_steps`), and the simulation proofs
+  can use the choice as their witness. They take the relaxations, which
+  `next` needs, so the signature is not `Tcb → Label → Option Tcb`.
 
-`Tests/Refinement.lean` (*proposed*) replays every step of both vector
+`Tests/Refinement.lean` replays every step of both vector
 sets. It seeds each vector's first socket, follows each step's label,
 and checks that the result is related to the socket after the step. A
 vector's `set` step, which writes fields directly, seeds again. As in
@@ -297,7 +321,16 @@ wrote to break an invariant. `Refines` includes the invariants, so no
 TCB is related to those sockets. Those steps are skipped and counted, as
 the invariant check counts them. A step the spec rejects is a bug in the
 engine, a bug in the spec, or a relaxation. Each is filed, and fixed or
-listed under ADR 0013.
+listed under ADR 0013. Engine traces from `Socket.new` witness the
+departures no vector shows, through the same labels and relation.
+
+The second slice's check followed 814 of the 835 steps in each set. It
+found two choices the spec had narrowed and the engine does not make,
+fixed in the spec: an RST in the window but not at RCV.NXT resets the
+connection, as RFC 793's check does, and TIME-WAIT's timer restarts on
+the retransmitted FIN that the first step drops, not on a segment that
+reaches the fifth. The departures it found are listed in the test and in
+#94.
 
 **Slices**, each its own PR, as in M3:
 

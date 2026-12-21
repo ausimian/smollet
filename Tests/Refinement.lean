@@ -1,0 +1,523 @@
+import Tests.Engine
+import Smollet.TCP.Refinement
+
+/-!
+# The engine against RFC 9293's spec
+
+ADR 0017 checks the refinement at run time before M4's later slices prove
+it. This replays every socket of both vector sets through the engine, as
+`Tests/Invariants.lean` does, smollet's own behaviour and departures from
+smoltcp included, and follows each step in the spec:
+
+- the spec starts from a TCB related to the vector's first socket
+  (`Spec.seed`), and again after a `set` step, which writes fields directly;
+- each step's labels (`Socket.LStep`) are followed in the spec with the
+  relaxations smollet keeps (`Spec.kept`), searching every successor, to a
+  TCB related to the socket after the step (`Spec.followAll`,
+  `Socket.Refines`);
+- a step that shows no label must leave the TCB related to the socket after
+  it;
+- a step from a socket a test broke on purpose, which no TCB is related to
+  since `Refines` includes the invariants, is skipped and counted, as the
+  invariant check counts it.
+
+A step the spec rejects is reported, grouped by cause, and the spec starts
+again from a TCB related to the socket after it, so that one departure is
+reported once. Each rejection is either a bug of the engine, filed and fixed
+on `main` (ADR 0013), a bug of the spec, fixed here, or a departure smollet
+keeps, which needs a `Spec.Relaxation`. `expected` lists the ones still
+open, and each must still be found.
+-/
+
+namespace Smollet.Tests.Refinement
+
+open Lean (Json)
+open Smollet.TCP
+open Smollet.Tests.Vectors Smollet.Tests.Replay Smollet.Tests.Engine
+
+/-! ## Describing labels -/
+
+def flags (s : Spec.Seg) : String :=
+  let cs := (if s.syn then ["SYN"] else []) ++ (if s.fin then ["FIN"] else []) ++
+    (if s.rst then ["RST"] else []) ++ (if s.ack.isSome then ["ACK"] else [])
+  let cs := if cs.isEmpty then "none" else ",".intercalate cs
+  if s.text.isEmpty then cs else s!"{cs}+text"
+
+def errName : Spec.Error → String
+  | .connectionIllegal => "connection illegal"
+  | .remoteSocketUnspecified => "remote socket unspecified"
+  | .insufficientResources => "insufficient resources"
+  | .connectionAlreadyExists => "connection already exists"
+  | .connectionDoesNotExist => "connection does not exist"
+  | .connectionClosing => "connection closing"
+
+def result {α : Type} (r : Except Spec.Error α) (ok : α → String := fun _ => "ok") : String :=
+  match r with
+  | .ok a => ok a
+  | .error e => s!"error {errName e}"
+
+def stateName : Spec.State → String
+  | .closed => "CLOSED"
+  | .listen => "LISTEN"
+  | .synSent => "SYN-SENT"
+  | .synReceived => "SYN-RECEIVED"
+  | .established => "ESTABLISHED"
+  | .finWait1 => "FIN-WAIT-1"
+  | .finWait2 => "FIN-WAIT-2"
+  | .closeWait => "CLOSE-WAIT"
+  | .closing => "CLOSING"
+  | .lastAck => "LAST-ACK"
+  | .timeWait => "TIME-WAIT"
+
+def describe : Spec.Event → String
+  | .openPassive _ r => s!"OPEN passive, {result r}"
+  | .openActive _ _ _ r => s!"OPEN active, {result r}"
+  | .send d r => s!"SEND {d.length} octets, {result r}"
+  | .receive r => s!"RECEIVE, {result r fun d => if d.isEmpty then "ok, nothing" else "ok, octets"}"
+  | .close r => s!"CLOSE, {result r}"
+  | .abort r => s!"ABORT, {result r}"
+  | .status r => s!"STATUS, {result r fun s => stateName s}"
+  | .arrive p _ => s!"SEGMENT ARRIVES {flags p.seg}"
+  | .transmit p => s!"send {flags p.seg}"
+  | .timeout .user => "USER TIMEOUT"
+  | .timeout .retransmission => "RETRANSMISSION TIMEOUT"
+  | .timeout .timeWait => "TIME-WAIT TIMEOUT"
+
+/-! ## Labelling the vectors' steps -/
+
+/-- An engine step from `e`: the engine after it, and the labels it shows,
+as `Socket.LStep` gives them; none if it is no labelled step, a query or a
+segment the socket does not accept. -/
+def stepOf (e : Engine) (action : Action) : Except String (Engine × Option (List Spec.Label)) := do
+  let s := e.socket
+  match action with
+  | .set => throw "a set step is no engine step"
+  | .input time src dst seg _ =>
+    let e := { e with now := ⟨time⟩ }
+    if !s.accepts src dst seg then return (e, none)
+    unless seg.received do throw "a segment no IP packet carries"
+    let (s', reply) := s.process e.context src dst seg
+    return ({ e with socket := s' }, some (Socket.processLabels e.context src dst seg reply))
+  | .dispatch time _ _ =>
+    let e := { e with now := ⟨time⟩ }
+    return ({ e with socket := (s.dispatch e.context).1 }, some (s.dispatchLabels e.context))
+  | .call time name args _ =>
+    let e := { e with now := ⟨time⟩ }
+    let now := e.now
+    let (e', _) ← Engine.call e name args
+    let one (ev : Spec.Event) := some [Socket.label now ev]
+    let ls : Option (List Spec.Label) ← match name with
+      | "accepts" | "poll_at" | "peek_slice" => pure none
+      | "send_slice" =>
+        let data ← decodeHex (← strF args "data")
+        pure <| match s.sendSlice data with
+          | .ok (_, n) => one (.send (data.extract 0 n).toList (.ok ()))
+          | .error er => one (.send data.toList (.error (s.sendError er)))
+      | "recv" =>
+        let len := (natF args "len").toOption.getD 0
+        let f := fun (offered : ByteArray) => (len, offered.size)
+        pure <| match s.recv f with
+          | .ok _ => one (.receive (.ok (s.recvTaken f).toList))
+          | .error er => one (.receive (.error (s.recvError er)))
+      | "recv_slice" =>
+        pure <| match s.recvSlice (← natF args "len") with
+          | .ok (_, d) => one (.receive (.ok d.toList))
+          | .error er => one (.receive (.error (s.recvError er)))
+      | "listen" =>
+        let ep ← withField args "local" decodeListenEndpoint
+        pure <| match s.listen ep with
+          | .ok _ => some [Socket.listenLabel now ep (.ok ())]
+          | .error er => some [Socket.listenLabel now ep (.error (Socket.listenError er))]
+      | "connect" =>
+        let remote ← parseEndpoint (← strF args "remote")
+        let localEp ← withField args "local" decodeListenEndpoint
+        pure (some [Socket.connectLabel e.context remote localEp (s.connect e.context remote localEp)])
+      | "close" => pure (one (.close (.ok ())))
+      | "abort" => pure (one (.abort (.ok ())))
+      | "reset" => pure (one (.timeout .user))
+      | "set_timeout" | "set_ack_delay" | "set_nagle_enabled" | "set_keep_alive"
+      | "set_hop_limit" | "set_congestion_control" | "set_tsval_generator" => pure (some [])
+      | _ => throw s!"unknown call {name}"
+    return (e', ls)
+
+/-! ## Following them in the spec -/
+
+/-- Why the spec refuses `ls` from `t` toward `s'`: the first label no TCB
+reachable so far takes, or, if all are taken, the parts of the relation the
+TCB nearest to `s'` fails. -/
+def whyRejected (s' : TCP.Socket) (t : Spec.Tcb) (ls : List Spec.Label) : String := Id.run do
+  let mut ts : List Spec.Tcb := [t]
+  for l in ls do
+    let next := ts.flatMap fun t => Spec.next Spec.kept t l
+    if next.isEmpty then
+      let states := ", ".intercalate ((ts.map (stateName ·.state)).eraseDups)
+      -- An RST goes only as owed: say whether one was, and how it differs.
+      let owed := match l.event with
+        | .transmit p =>
+          if !p.seg.rst then "" else
+          match (ts.flatMap (fun (t : Spec.Tcb) => t.owed)).find? fun (q : Spec.Packet) => q.src == p.src && q.dst == p.dst with
+          | none => ", none owed"
+          | some q =>
+            let diffs := (if q.seg.seq != p.seg.seq then ["SEQ"] else []) ++
+              (if q.seg.ack != p.seg.ack then ["ACK"] else []) ++
+              (if q.seg.wnd != p.seg.wnd then ["window"] else [])
+            s!", one owed with another {"/".intercalate diffs}"
+        | _ => ""
+      return s!"refuses {describe l.event} in {states}{owed}"
+    ts := next
+  let nearest := ts.foldl (init := none) fun best t =>
+    let u := s'.unrelated t
+    match best with
+    | some b => if u.length < b.length then some u else best
+    | none => some u
+  let events := ", then ".intercalate (ls.map (describe ·.event))
+  let what := if events.isEmpty then "no event" else events
+  s!"{what} in {stateName t.state}: not related by {", ".intercalate (nearest.getD [])}"
+
+structure Tally where
+  /-- Steps from a socket satisfying the invariants. -/
+  checked : Nat := 0
+  /-- Steps from a socket a test broke, by the first invariant broken. -/
+  skipped : List (String × Nat) := []
+  /-- Steps the spec rejects, by cause, with where. -/
+  rejected : List (String × Array String) := []
+  /-- Steps from a socket no TCB is related to, after a step the spec
+  rejected left it so. -/
+  unrelated : Nat := 0
+  /-- Sockets `Spec.seed` gives no related TCB for, though the vector
+  started from them or a test wrote them: a bug here. -/
+  badSeeds : Array String := #[]
+  failed : Array String := #[]
+
+def bump {α : Type} (xs : List (String × α)) (k : String) (f : Option α → α) :
+    List (String × α) :=
+  match xs with
+  | [] => [(k, f none)]
+  | (k', v) :: rest => if k' == k then (k', f (some v)) :: rest else (k', v) :: bump rest k f
+
+/-- Seed the spec from `s`, checking that the seed is related to it, unless
+a test broke `s` on purpose. -/
+def seedFrom (where_ : String) (s : TCP.Socket) (t : Tally) : Option Spec.Tcb × Tally :=
+  let tcb := Spec.seed s
+  if s.broken.isEmpty && !decide (s.Refines tcb) then
+    (none, { t with badSeeds := t.badSeeds.push s!"{where_}: {s.unrelated tcb}" })
+  else (some tcb, t)
+
+/-- Seed the spec again from `s` after a step it rejected: none if no TCB is
+related to `s`, as after a departure that leaves the engine where the spec
+never is. -/
+def reseed (s : TCP.Socket) : Option Spec.Tcb :=
+  let tcb := Spec.seed s
+  if decide (s.Refines tcb) then some tcb else none
+
+/-- Follow one socket's steps. -/
+def checkSocket (cx : Vectors.Context) (name : String) (vs : Vectors.Socket) (t : Tally) :
+    Tally := Id.run do
+  let subj := subject cx (fieldNames vs.initial)
+  let mut t := t
+  let mut e ← match subj.init cx vs.initial with
+    | .ok e => e
+    | .error err => return { t with failed := t.failed.push s!"{name}: init: {err}" }
+  let (tcb0, t0) := seedFrom s!"{name} initial" e.socket t
+  let mut tcb := tcb0
+  t := t0
+  for h : i in [0:vs.steps.size] do
+    let step := vs.steps[i]
+    let here := s!"{name} step {i} ({step.action.op})"
+    if let .set := step.action then
+      match subj.set e step.state with
+      | .ok e' =>
+        e := e'
+        let (tcb', t') := seedFrom here e.socket t
+        tcb := tcb'
+        t := t'
+      | .error err => return { t with failed := t.failed.push s!"{here}: {err}" }
+      continue
+    let before := e.socket
+    let (e', ls) ← match stepOf e step.action with
+      | .ok r => pure r
+      | .error err => return { t with failed := t.failed.push s!"{here}: {err}" }
+    e := e'
+    let after := e.socket
+    if let why :: _ := before.broken then
+      t := { t with skipped := bump t.skipped why fun n => n.getD 0 + 1 }
+      let (tcb', t') := seedFrom here after t
+      tcb := tcb'
+      t := t'
+      continue
+    t := { t with checked := t.checked + 1 }
+    let ls := ls.getD []
+    let some from_ := tcb
+      | t := { t with unrelated := t.unrelated + 1 }
+        tcb := reseed after
+        continue
+    match Spec.followAll Spec.kept (fun c => decide (after.Refines c)) from_ ls with
+    | some tcb' => tcb := some tcb'
+    | none =>
+      let why := whyRejected after from_ ls
+      t := { t with rejected := bump t.rejected why fun a => (a.getD #[]).push here }
+      tcb := reseed after
+  return t
+
+/-! ## What the check still finds
+
+The vector steps the spec rejects, by cause, the same in both sets. Each is
+a departure of the engine's: an engine bug filed for `main` (ADR 0013), or
+one to keep, which needs a `Spec.Relaxation`. An entry must still be found,
+as `Tests/Departures.lean` asks of its entries, so the list goes when the
+departure does. -/
+
+structure Expected where
+  cause : String
+  steps : List String
+  /-- What it is. -/
+  triage : String
+
+def expected : List Expected := [
+  { cause := "refuses CLOSE, ok in CLOSED"
+    steps := ["test_closed_close#0 step 0 (call close)",
+      "test_syn_sent_close#0 step 0 (call close)"]
+    triage := "departure: CLOSE in CLOSED answers ok, where §3.10.4 answers \"connection does \
+      not exist\"" },
+  { cause := "SEGMENT ARRIVES SYN in LISTEN: not related by send MSS"
+    steps := ["test_listen_syn_tiny_mss_is_clamped#0 step 1 (input)",
+      "test_listen_syn_zero_mss_is_ignored#0 step 1 (input)"]
+    triage := "departure: an MSS option under 48 is taken as 48, and 0 as absent (MUST-16)" },
+  { cause := "refuses OPEN passive, ok in LISTEN"
+    steps := ["test_listen_twice#0 step 1 (call listen)"]
+    triage := "departure: listen again on the same endpoint answers ok, where §3.10.1 answers \
+      \"connection already exists\"" },
+  { cause := "SEGMENT ARRIVES SYN,ACK in SYN-SENT: not related by send MSS"
+    steps := ["test_connect_synack_tiny_mss_is_clamped#0 step 4 (input)",
+      "test_connect_synack_zero_mss_is_ignored#0 step 4 (input)",
+      "test_established_tiny_mss_with_options_makes_progress#0 step 5 (input)"]
+    triage := "departure: an MSS option under 48 is taken as 48, and 0 as absent (MUST-16)" },
+  { cause := "refuses send RST,ACK in CLOSED, one owed with another ACK/window"
+    steps := ["test_established_abort#0 step 2 (dispatch)",
+      "test_closed_timeout#0 step 5 (dispatch)"]
+    triage := "departure: the RST of an abort carries an ACK and a window" },
+  { cause := "refuses RECEIVE, ok, octets in TIME-WAIT"
+    steps := ["test_time_wait_no_window_update#0 step 3 (call recv_slice)",
+      "test_rx_close_fin_in_fin_wait_2#0 step 2 (call recv)"]
+    triage := "departure: RECEIVE returns the octets on hand after the peer's FIN, where \
+      §3.10.3 answers \"connection closing\"" },
+  { cause := "SEGMENT ARRIVES FIN,ACK in ESTABLISHED: not related by state, RCV.NXT, RCV.WND"
+    steps := ["test_zero_window_fin#0 step 4 (input)"]
+    triage := "departure: a FIN just past a zero window is taken" },
+  { cause := "refuses send RST,ACK in CLOSED, none owed"
+    steps := ["test_connect_timeout#0 step 5 (dispatch)",
+      "test_established_timeout#0 step 10 (dispatch)",
+      "test_established_keep_alive_timeout#0 step 12 (dispatch)",
+      "test_fin_wait_1_timeout#0 step 3 (dispatch)"]
+    triage := "departure: the user timeout sends an RST, where §3.10.8 sends none" },
+  { cause := "refuses RECEIVE, ok, octets in CLOSING"
+    steps := ["test_rx_close_fin_in_fin_wait_1#0 step 2 (call recv)"]
+    triage := "departure: RECEIVE returns the octets on hand after the peer's FIN, where \
+      §3.10.3 answers \"connection closing\"" },
+  { cause := "refuses RECEIVE, ok, octets in CLOSED"
+    steps := ["test_rx_close_rst#0 step 3 (call recv)",
+      "test_rx_close_rst_with_hole#0 step 4 (call recv)"]
+    triage := "departure: RECEIVE returns the octets on hand after an RST, where §3.10.7.4 \
+      flushes them" }]
+
+/-- Check one feature set's vectors, reporting what the spec rejects. -/
+def checkSet (set : FeatureSet) : TestM Unit := do
+  let mut t : Tally := {}
+  for entry in (← loadIndex set).tests.filter (·.vector) do
+    let v ← loadVector set entry.test
+    for s in v.sockets do
+      t := checkSocket v.context s!"{entry.test}#{s.index}" s t
+  let label := s!"{set.name}: refinement"
+  for f in t.failed.toList.take 20 do check label false f
+  for b in t.badSeeds.toList.take 20 do check s!"{label}: seed" false b
+  let skipped := (t.skipped.map (·.2)).sum
+  let why := ", ".intercalate (t.skipped.map fun (k, n) => s!"{n} breaking {k}")
+  for (cause, at_) in t.rejected do
+    let listed := expected.find? (·.cause == cause)
+    check s!"{label}: rejected: {cause}" (listed.any (·.steps == at_.toList))
+      s!"at {", ".intercalate at_.toList}{(listed.map (s!"; listed at {·.steps}")).getD ""}"
+  for x in expected do
+    check s!"{label}: still rejected: {x.cause}" (t.rejected.any (·.1 == x.cause))
+  let rejected := (t.rejected.map (·.2.size)).sum
+  -- After the FIN just past a zero window, RCV.NXT is past the edge.
+  checkEq s!"{label}: steps from a socket no TCB is related to, after a rejection"
+    t.unrelated 1
+  check s!"{label}: {t.checked + skipped} steps: {t.checked - rejected - t.unrelated} \
+    followed, {rejected} rejected, {t.unrelated} from a socket no TCB is related to after \
+    a rejection, {skipped} skipped ({why})" (t.failed.isEmpty && t.badSeeds.isEmpty)
+
+/-! ## Witnesses the vectors do not reach
+
+Engine traces from `Socket.new`, through the same labels, search and
+relation as the vectors, for the departures the vectors do not show. Each
+names the first step the spec rejects, and why. -/
+
+def here : Std.Net.IPAddr := .v4 ⟨#v[192, 168, 1, 1]⟩
+def peer : Std.Net.IPAddr := .v4 ⟨#v[192, 168, 1, 2]⟩
+
+/-- An engine with buffers of `rx` and `tx` bytes, at 192.168.1.1, whose
+ISS is 10000. -/
+def engine (rx tx : Nat := 64) : Engine :=
+  { socket := TCP.Socket.new rx tx, now := ⟨0⟩, ipMtu := 1500,
+    addresses := [{ address := here, prefixLen := 24 }], isn := ⟨10000⟩, tsval := 0 }
+
+def ms (t : Nat) : UInt64 := (t * 1000).toUInt64
+
+/-- A segment from the peer, port 49500 to 80, at `t` ms. -/
+def seg (t : Nat) (control : Wire.Control) (seq : Nat) (ack : Option Nat) (text : String := "")
+    (wnd : UInt16 := 1000) (wscale : Option UInt8 := none) : Action :=
+  .input (ms t) peer here
+    { srcPort := 49500, dstPort := 80, control, seqNumber := ⟨seq.toUInt32⟩,
+      ackNumber := ack.map (⟨·.toUInt32⟩), windowLen := wnd, windowScale := wscale,
+      maxSegSize := none, sackPermitted := false, sackRanges := [], timestamp := none,
+      payload := text.toUTF8 } none
+
+def dispatch (t : Nat) : Action := .dispatch (ms t) .nothing false
+
+def call (t : Nat) (name : String) (args : List (String × Json) := []) : Action :=
+  .call (ms t) name (Json.mkObj args) Json.null
+
+def listen : Action := call 0 "listen" [("local", Json.mkObj [("addr", Json.null), ("port", (80 : Nat))])]
+def connect : Action :=
+  call 0 "connect" [("remote", "192.168.1.2:49500"),
+                    ("local", Json.mkObj [("addr", Json.null), ("port", (80 : Nat))])]
+def sendText (t : Nat) (text : String) : Action := call t "send_slice" [("data", encodeHex text.toUTF8)]
+def recvSlice (t : Nat) (n : Nat) : Action := call t "recv_slice" [("len", n)]
+
+/-- A passive open to ESTABLISHED: the peer's SYN with ISS 1000 and our
+SYN|ACK, and the peer's ACK. -/
+def accepted (wscale : Option UInt8 := none) : List Action :=
+  [listen, seg 0 .syn 1000 none (wscale := wscale), dispatch 0, seg 0 .none 1001 (some 10001)]
+
+/-- The first step of `actions` from `e` that the spec rejects, and why. -/
+def firstRejection (e : Engine) (actions : List Action) : Except String (Option (Nat × String)) := do
+  let mut e := e
+  let mut tcb := Spec.seed e.socket
+  for (a, i) in actions.zipIdx do
+    let (e', ls) ← stepOf e a
+    unless e.socket.broken.isEmpty do throw s!"step {i} starts from a broken socket"
+    e := e'
+    match Spec.followAll Spec.kept (fun c => decide (e.socket.Refines c)) tcb (ls.getD []) with
+    | some t => tcb := t
+    | none => return some (i, whyRejected e.socket tcb (ls.getD []))
+  return none
+
+/-- A trace, and the step the spec rejects in it, if any, with words its
+cause must contain. -/
+structure Witness where
+  name : String
+  engine : Engine := engine
+  actions : List Action
+  rejects : Option (Nat × String)
+
+def witnesses : List Witness := [
+  { name := "a handshake, data each way and a close are followed"
+    actions := accepted ++
+      [seg 0 .psh 1001 (some 10001) "abc", recvSlice 0 3, sendText 0 "xyz", dispatch 0,
+       seg 0 .none 1004 (some 10004), call 0 "close", dispatch 0, seg 0 .fin 1004 (some 10005),
+       dispatch 0, dispatch 240000]
+    rejects := none },
+  { name := "ABORT in SYN-SENT owes no RST, and the engine sends one"
+    actions := [connect, dispatch 0, call 0 "abort"]
+    rejects := some (2, "ABORT, ok in SYN-SENT: not related by RST owed") },
+  { name := "SEND in SYN-SENT is refused"
+    actions := [connect, dispatch 0, sendText 0 "abc"]
+    rejects := some (2, "refuses SEND 3 octets, error connection illegal in SYN-SENT") },
+  { name := "RECEIVE in LAST-ACK returns the octets on hand"
+    actions := accepted ++ [seg 0 .fin 1001 (some 10001) "abc", call 0 "close", recvSlice 0 3]
+    rejects := some (6, "refuses RECEIVE, ok, octets in LAST-ACK") },
+  { name := "an ACK after a retransmission timeout goes at SND.UNA, not SND.NXT"
+    actions := accepted ++
+      [sendText 0 "abcdef", dispatch 0, seg 0 .none 1001 (some 10001) (wnd := 2),
+       dispatch 2000, seg 2000 .none 5000 (some 10001)]
+    rejects := some (8, "refuses send ACK in ESTABLISHED") },
+  { name := "MAY-12: an ACK just below SND.UNA drops the segment's text"
+    actions := accepted ++
+      [sendText 0 "abc", dispatch 0, seg 0 .none 1001 (some 10004),
+       seg 0 .psh 1001 (some 10001) "xy"]
+    rejects := some (7, "SEGMENT ARRIVES ACK+text in ESTABLISHED: not related by") },
+  { name := "the receive window is the last edge advertised, not the furthest"
+    engine := engine 131072 64
+    actions := accepted (some 0) ++ [dispatch 0, seg 0 .psh 1001 (some 10001) "a", dispatch 20]
+    rejects := some (6, "send ACK in ESTABLISHED: not related by RCV.WND") },
+  { name := "text on a SYN|ACK is dropped"
+    actions := [connect, dispatch 0, seg 0 .syn 1000 (some 10001) "abc"]
+    rejects := some (2, "SEGMENT ARRIVES SYN,ACK+text in SYN-SENT: not related by") },
+  { name := "TIME-WAIT: a segment in the window leaves the timer as it was"
+    actions := accepted ++
+      [call 0 "close", dispatch 0, seg 0 .fin 1001 (some 10002), seg 5000 .none 1002 (some 10002),
+       dispatch 240000]
+    rejects := none },
+  { name := "TIME-WAIT: a retransmission of the peer's FIN restarts the timer"
+    actions := accepted ++
+      [call 0 "close", dispatch 0, seg 0 .fin 1001 (some 10002), seg 5000 .fin 1001 (some 10002),
+       dispatch 241000, dispatch 245000]
+    rejects := none },
+  { name := "RECEIVE in SYN-SENT is refused"
+    actions := [connect, dispatch 0, recvSlice 0 3]
+    rejects := some (2, "refuses RECEIVE, error connection illegal in SYN-SENT") },
+  { name := "check order: in SYN-RECEIVED, a bad ACK out of the window draws an RST"
+    actions := [listen, seg 0 .syn 1000 none, dispatch 0, seg 0 .none 900000 (some 5)]
+    rejects := some (3, "refuses send RST in SYN-RECEIVED, none owed") },
+  { name := "check order: in ESTABLISHED, an ACK past SND.NXT out of the window draws an ACK"
+    actions := accepted ++ [seg 0 .none 900000 (some 20000)]
+    rejects := none }]
+
+/-- The socket and the TCB after following `actions` from `e`. -/
+def followTrace (e : Engine) (actions : List Action) : Except String (TCP.Socket × Spec.Tcb) := do
+  let mut e := e
+  let mut tcb := Spec.seed e.socket
+  for a in actions do
+    let (e', ls) ← stepOf e a
+    e := e'
+    match Spec.followAll Spec.kept (fun c => decide (e.socket.Refines c)) tcb (ls.getD []) with
+    | some t => tcb := t
+    | none => throw "rejected"
+  return (e.socket, tcb)
+
+/-- Each part of the relation flags a TCB built to break it, and only it,
+on a connection with octets each way. -/
+def relationBites : TestM Unit := do
+  let actions := accepted ++
+    [seg 0 .psh 1001 (some 10001) "abc", seg 0 .psh 1006 (some 10001) "fg", sendText 0 "xyz",
+     dispatch 0]
+  let .ok (s, t) := followTrace engine actions | check "relation: the trace is followed" false
+  checkEq "relation: the socket and the TCB followed are related" (s.unrelated t) []
+  check "relation: they hold octets each way, and some out of order"
+    (!t.received.isEmpty && !t.held.isEmpty && !t.sendQueue.isEmpty)
+  let cases : List (String × Spec.Tcb) := [
+    ("state", { t with state := .closeWait }),
+    ("close queued", { t with closeQueued := true }),
+    ("endpoints", { t with remote := none }),
+    ("SYN acknowledged", { t with synAcked := false }),
+    ("SND.UNA", { t with sndUna := t.sndUna.add 1 }),
+    ("SND.NXT", { t with sndNxt := t.sndNxt.add 1 }),
+    ("SND.WND, SND.WL1, SND.WL2", { t with sndWnd := some 7 }),
+    ("MAX.SND.WND", { t with maxSndWnd := 0 }),
+    ("RCV.NXT", { t with rcvNxt := t.rcvNxt.add 1 }),
+    ("RCV.WND", { t with rcvWnd := t.rcvWnd + 1 }),
+    ("received", { t with received := t.received ++ [0] }),
+    ("held", { t with held := t.held ++ [some 0] }),
+    ("send queue", { t with sendQueue := t.sendQueue ++ [0] }),
+    ("send MSS", { t with sndMss := s.remoteMss - 1 }),
+    ("window scales", { t with peerScale := some 3, ourScale := some 3 })]
+  for (name, broken) in cases do
+    checkEq s!"relation: {name} flags a TCB breaking it" (s.unrelated broken) [name]
+
+def checkWitnesses : TestM Unit := do
+  for w in witnesses do
+    match firstRejection w.engine w.actions with
+    | .error err => check s!"witness: {w.name}" false err
+    | .ok got =>
+      let ok := match got, w.rejects with
+        | none, none => true
+        | some (i, why), some (j, words) => i == j && (why.splitOn words).length > 1
+        | _, _ => false
+      check s!"witness: {w.name}" ok s!"rejects {got}"
+
+def suite : TestM Unit := do
+  relationBites
+  checkWitnesses
+  for set in featureSets do checkSet set
+
+end Smollet.Tests.Refinement
