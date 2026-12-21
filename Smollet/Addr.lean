@@ -259,14 +259,8 @@ A unicast address is link-local, global if unique local (RFC 6724 §3.1) or
 global unicast, and unknown otherwise, `::1` included. -/
 def multicastScope (a : IPv6Addr) : UInt8 :=
   if isMulticast (.v6 a) then
-    match (a.segments[0] &&& 0xf).toUInt8 with
-    | 0x1 => 0x1
-    | 0x2 => 0x2
-    | 0x4 => 0x4
-    | 0x5 => 0x5
-    | 0x8 => 0x8
-    | 0xe => 0xe
-    | _ => 0xff
+    let scope := (a.segments[0] &&& 0xf).toUInt8
+    if [0x1, 0x2, 0x4, 0x5, 0x8, 0xe].contains scope then scope else 0xff
   else if isLinkLocal a then 0x2
   else if isUniqueLocal a || isGlobalUnicast a then 0xe
   else 0xff
