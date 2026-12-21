@@ -76,11 +76,11 @@ Its parts:
 
 - **The TCB.** The state, and §3.3.1's variables: SND.UNA, SND.NXT,
   SND.WND, SND.WL1, SND.WL2, ISS, RCV.NXT, RCV.WND and IRS. SND.UP and
-  RCV.UP wait on the urgent question below. Also kept: the endpoints, the
-  send MSS and window scales (RFC 6691, RFC 7323), the bytes queued to
-  send from SND.UNA, the bytes received and not yet read, the segments
-  held out of order (SHLD-31), whether a FIN is queued, and the instants
-  the timers count from.
+  RCV.UP are left out, since smollet keeps no urgent data (ADR 0018).
+  Also kept: the endpoints, the send MSS and window scales (RFC 6691,
+  RFC 7323), the bytes queued to send from SND.UNA, the bytes received
+  and not yet read, the segments held out of order (SHLD-31), whether a
+  FIN is queued, and the instants the timers count from.
 - **Sequence numbers wrap**, as in §3.4. The spec uses `SeqNum` with
   `slt` and `sle`, and its lemmas carry the "within 2³¹" hypotheses that
   M3's already do. The RFC's tests, and M3's lemmas, are stated over
@@ -204,6 +204,9 @@ The list starts with what the ADRs already keep:
   against §3.10.4's "form a FIN segment and send it, and enter
   FIN-WAIT-1 state". Its witness is `close` in SYN-RECEIVED followed by
   STATUS, which reports SYN-RECEIVED.
+- **No urgent data** (ADR 0018), against MUST-30 to MUST-33 and
+  §3.10.7.4's sixth step. Its witness is a segment with URG set followed
+  by a RECEIVE, which reports no urgent condition.
 
 **`CLOSE_DELAY` (settled: fixed, #89).** MUST-13 made this a bug under
 ADR 0013, unless an ADR kept it. The maintainer chose to fix it, so it
@@ -213,18 +216,17 @@ is not a relaxation.
   2 minutes (`Smollet.TCP.msl`, `closeDelay`). A TIME-WAIT socket then
   holds its slot and port for 4 minutes rather than 10 s. A stack that
   opens many connections in a row to one peer would exhaust its
-  ephemeral ports sooner. The RFC's own ways to shorten TIME-WAIT, reopening from it on
-  a new SYN (MAY-2) and the timestamp-based method SHLD-4 recommends,
-  could follow later.
+  ephemeral ports sooner. The RFC's own ways to shorten TIME-WAIT,
+  reopening from it on a new SYN (MAY-2) and the timestamp-based method
+  SHLD-4 recommends, could follow later.
 - **Not chosen: keep 10 s** as a relaxation, by an ADR that states why,
   for example that smollet's links are short-lived.
 
-**Urgent data (open, #87).** The wire format ignores URG and the
-urgent pointer on receipt and sends them as zero (`Smollet.Wire.TCP`).
-MUST-30 asks for "support for urgent pointer", and SHLD-13 tells new
-applications not to use it. Before slice 2, M4 settles whether this is a
-bug to fix or a departure an ADR keeps. Until then the spec leaves out
-SND.UP and RCV.UP.
+**Urgent data (settled: kept, #87).** The wire format ignores URG and
+the urgent pointer on receipt and sends them as zero
+(`Smollet.Wire.TCP`). MUST-30 asks for "support for urgent pointer", and
+SHLD-13 tells new applications not to use it. ADR 0018 keeps the
+departure, and lists it as a relaxation above.
 
 **Scope.** One engine socket, over every step `Socket.Step` lists. Left
 out:

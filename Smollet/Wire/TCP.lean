@@ -11,6 +11,7 @@ Mirrors smoltcp 0.14.0's `wire::tcp`: `TcpOption::parse`, `Repr::parse`,
 - A segment may carry at most one of SYN, FIN and RST. PSH is reported only
   when no other control flag is set, and is otherwise dropped.
 - URG and the urgent pointer are ignored on receipt; emitted as zero.
+  smollet keeps this departure from RFC 9293 for good (ADR 0018).
 - A window scale above 14 is clamped to 14 (RFC 7323).
 - A timestamp option whose length is not 10 is treated as unknown, not as an
   error.

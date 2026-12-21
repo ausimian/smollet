@@ -240,6 +240,9 @@ the old one.
   relation, the engine's steps labelled, a forward simulation through a
   relation with no ghost state, and named relaxations proved sufficient
   and tested for necessity
+- 0018 (#87): no urgent data. URG and the urgent pointer are ignored and
+  sent as zero, the bytes delivered in line, and the departure from
+  MUST-30 kept for good, as `Std.Async.TCP` has no urgent calls
 
 ## Porting from smoltcp
 
