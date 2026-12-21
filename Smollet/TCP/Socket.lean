@@ -212,6 +212,15 @@ inductive RecvError where
   | finished
   deriving DecidableEq, Repr
 
+/-- What a CLOSE that changes nothing answers (RFC 9293 §3.10.4). smoltcp's
+`close` answers nothing. -/
+inductive CloseError where
+  /-- CLOSED: "error: connection does not exist". -/
+  | invalidState
+  /-- CLOSING, LAST-ACK and TIME-WAIT: "error: connection closing". -/
+  | closing
+  deriving DecidableEq, Repr
+
 def ackDelayDefault : Duration := .ofMillis 10
 
 /-- The MSS assumed until the peer sends one. -/
@@ -529,6 +538,25 @@ def close (s : Socket) : Socket :=
   | .established => { s with state := .finWait1 }
   | .closeWait => { s with state := .lastAck }
   | _ => s
+
+/-- What CLOSE answers, as RFC 9293 §3.10.4 gives it, where smoltcp's `close`
+answers nothing. In CLOSED, "error: connection does not exist"; in CLOSING,
+LAST-ACK and TIME-WAIT, "Respond with "error: connection closing"". In
+FIN-WAIT-1 and FIN-WAIT-2, "Strictly speaking, this is an error ... An "ok"
+response would be acceptable, too, as long as a second FIN is not emitted":
+`close` answers ok there, as it does with a close already queued in
+SYN-RECEIVED. Where this answers an error, `close` changes nothing. -/
+def closeErrorCheck (s : Socket) : Except CloseError Unit :=
+  match s.state with
+  | .closed => .error .invalidState
+  | .closing | .lastAck | .timeWait => .error .closing
+  | _ => .ok ()
+
+theorem close_of_closeErrorCheck {s : Socket} {e : CloseError} (h : s.closeErrorCheck = .error e) :
+    s.close = s := by
+  simp only [closeErrorCheck] at h
+  simp only [close]
+  split at h <;> simp_all
 
 /-- Abort: the next dispatch sends an RST. -/
 def abort (s : Socket) : Socket := { s with state := .closed }

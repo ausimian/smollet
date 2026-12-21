@@ -317,6 +317,10 @@ def recvErrorName : RecvError → String
   | .invalidState => "invalid_state"
   | .finished => "finished"
 
+def closeErrorName : CloseError → String
+  | .invalidState => "invalid_state"
+  | .closing => "closing"
+
 /-- Answer a call by smoltcp's name, as the recorder encodes its result. -/
 def call (e : Engine) (name : String) (args : Json) : Except String (Engine × Json) := do
   let s := e.socket
@@ -356,7 +360,12 @@ def call (e : Engine) (name : String) (args : Json) : Except String (Engine × J
     match s.connect e.context remote (← withField args "local" decodeListenEndpoint) with
     | .ok s => pure (with_ s, ok Json.null)
     | .error er => pure (e, err (connectErrorName er))
-  | "close" => unit s.close
+  -- smoltcp's `close` answers nothing; smollet's answers RFC 9293's error,
+  -- and changes nothing then (#102).
+  | "close" =>
+    match s.closeErrorCheck with
+    | .ok () => unit s.close
+    | .error er => pure (e, err (closeErrorName er))
   | "abort" => unit s.abort
   | "reset" => unit s.reset
   | "set_timeout" => unit (s.setTimeout (← optField args "timeout" duration))
