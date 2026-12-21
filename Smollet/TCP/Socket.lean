@@ -497,17 +497,20 @@ def reset (s : Socket) : Socket :=
 
 /-- Listen for a connection on `ep`. Only a closed socket listens: one
 already listening is refused like any other open socket, where smoltcp's
-`listen` succeeds again on the same endpoint (#103). -/
+`listen` succeeds again on the same endpoint (#103), and so is one in
+TIME-WAIT, whose connection still exists (RFC 9293 §3.10.1), where smoltcp's
+starts afresh and forgets it (#106). -/
 def listen (s : Socket) (ep : ListenEndpoint) : Except ListenError Socket :=
   if ep.port == 0 then .error .unaddressable
-  else if s.isOpen then .error .invalidState
+  else if s.state != .closed then .error .invalidState
   else .ok { s.reset with listenEndpoint := ep, state := .listen }
 
 /-- Connect to `remote` from `localEp`, choosing the local address when it
-is not given. -/
+is not given. Only a closed socket connects: one in TIME-WAIT is refused, as
+`listen` refuses it, where smoltcp's `connect` starts afresh (#106). -/
 def connect (s : Socket) (cx : Context) (remote : Endpoint) (localEp : ListenEndpoint) :
     Except ConnectError Socket := do
-  if s.isOpen then throw .invalidState
+  if s.state != .closed then throw .invalidState
   if remote.port == 0 || isUnspecified remote.addr then throw .unaddressable
   if localEp.port == 0 then throw .unaddressable
   let addr ← match localEp.addr with

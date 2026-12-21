@@ -458,6 +458,29 @@ def abortInClosed : TestM Unit := do
   let (_, again) := a.dispatch cx0
   checkEq "abort: one RST" (rst.map (·.segment.control), again.isNone) (some .rst, true)
 
+/-- OPEN in TIME-WAIT is refused, and the connection kept (#106). RFC
+9293 §3.10.1 answers OPEN in TIME-WAIT, as in every state from SYN-SENT on,
+with "error: connection already exists". -/
+def openInTimeWait : TestM Unit := do
+  let .ok s := (Socket.new 64 64).listen { port := 80 } | check "TIME-WAIT open: listen" false
+  let (s, _) := s.process cx0 peer here (seg .syn 1000 none .empty)
+  let (s, _) := s.dispatch cx0
+  let (s, _) := s.process cx0 peer here (seg .none 1001 (some 10001) .empty)
+  let (s, _) := s.close.dispatch cx0
+  let (s, _) := s.process cx0 peer here (seg .fin 1001 (some 10002) .empty)
+  checkEq "TIME-WAIT open: in TIME-WAIT" s.state .timeWait
+  check "TIME-WAIT open: listen is refused"
+    (match s.listen { port := 80 } with | .error .invalidState => true | _ => false)
+  let connect (s : TCP.Socket) := s.connect cx0 { addr := peer, port := 49500 } { port := 81 }
+  check "TIME-WAIT open: connect is refused"
+    (match connect s with | .error .invalidState => true | _ => false)
+  -- Once TIME-WAIT is over, both are allowed.
+  let (s, _) := s.dispatch cx0
+  let (s, _) := s.dispatch { cx0 with now := ⟨240000000⟩ }
+  checkEq "TIME-WAIT open: over" s.state .closed
+  check "TIME-WAIT open: then listen and connect are allowed"
+    ((s.listen { port := 80 }).toOption.isSome && (connect s).toOption.isSome)
+
 def suite : TestM Unit := do
   check "a new socket satisfies the invariants" (Socket.new 64 64).broken.isEmpty
     s!"breaks {(Socket.new 64 64).broken}"
@@ -471,6 +494,7 @@ def suite : TestM Unit := do
   ackOfUnsentData
   oldSegmentWindow
   abortInClosed
+  openInTimeWait
   for set in featureSets do checkSet set
 
 end Smollet.Tests.Invariants
