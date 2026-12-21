@@ -220,6 +220,10 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
     §3.10.5 answers an ABORT in CLOSED, `invalidState`, where smoltcp's
     `abort` answers nothing, as #102 did for CLOSE. `abort` itself is
     unchanged. No vector step changes.
+16. Merged: #106. `Socket.listen` and `Socket.connect` refuse a socket
+    in TIME-WAIT (`invalidState`), as they refuse every state but CLOSED:
+    RFC 9293 §3.10.1 answers "connection already exists" there, where
+    smoltcp starts afresh. No vector step changes.
 
 M4 (refinement against RFC 9293, ADR 0017, #94) is under way on the
 `m4` branch, in six slices, each its own PR into `m4`; `m4` merges to
