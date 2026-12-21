@@ -343,6 +343,25 @@ inductive Relaxation where
   once, and a FIN that arrives with the ACK of our SYN alone then leads to
   CLOSING (§3.10.7.4, eighth step). -/
   | closeAfterSynAcked
+  /-- **SYN-RECEIVED checks the ACK before the sequence number** (ADR
+  0019). §3.10.7.4 checks the sequence number first, and answers a segment
+  out of the window with an ACK; only an acceptable one reaches the fifth
+  step, where an unacceptable ACK draws `<SEQ=SEG.ACK><CTL=RST>`. §3.5.2,
+  "Reset Generation", gives the reset with no window condition: "If the
+  connection is in any non-synchronized state (LISTEN, SYN-SENT,
+  SYN-RECEIVED), and the incoming segment acknowledges something not yet
+  sent (the segment carries an unacceptable ACK) ... a reset is sent."
+  Relaxed, in SYN-RECEIVED a segment that is not an RST and carries an
+  ACK outside SND.UNA < SEG.ACK =< SND.NXT owes `<SEQ=SEG.ACK><CTL=RST>`
+  and is dropped, before any other check: out of the window, and with a
+  SYN, which strictly returns the connection to LISTEN. -/
+  | resetBadAckInSynReceived
+  /-- **Text on a SYN,ACK is dropped** (ADR 0020). §3.10.7.3, SYN-SENT, on
+  a SYN that acknowledges ours: "If there are other controls or text in
+  the segment, then continue processing at the sixth step under Section
+  3.10.7.4". Relaxed, the text is dropped and not acknowledged, so the
+  peer sends it again. -/
+  | synAckTextDropped
   deriving DecidableEq, Repr, Inhabited
 
 /-- The timeouts of §3.10.8. -/
@@ -841,7 +860,8 @@ def ackEstablished (now : Instant) (seg : Seg) (t : Tcb) (ack : SeqNum) : List P
   <- SEG.WND, SND.WL1 <- SEG.SEQ, SND.WL2 <- SEG.ACK". A CLOSE queued in
   SYN-RECEIVED is carried out on entering ESTABLISHED, which enters
   FIN-WAIT-1; relaxed (`closeAfterSynAcked`), once the segment has been
-  processed. An unacceptable ACK is answered with `<SEQ=SEG.ACK><CTL=RST>`.
+  processed. An unacceptable ACK is answered with `<SEQ=SEG.ACK><CTL=RST>`;
+  relaxed (`resetBadAckInSynReceived`), before the first step.
 - Every other state: `ackEstablished`. -/
 def checkAck (rs : List Relaxation) (now : Instant) (p : Packet) (t : Tcb) : List Phase :=
   let seg := p.seg
@@ -934,6 +954,12 @@ def carryOutClose (rs : List Relaxation) (t : Tcb) : Tcb :=
 /-- A segment for a TCB in SYN-RECEIVED or a synchronized state. -/
 def arriveOther (rs : List Relaxation) (now : Instant) (t : Tcb) (p : Packet) : List Tcb :=
   let seg := p.seg
+  -- Relaxed (`resetBadAckInSynReceived`): §3.5.2's reset, before the first step.
+  let badAck := match seg.ack with
+    | some ack => !(SeqNum.slt t.sndUna ack && SeqNum.sle ack t.sndNxt)
+    | none => false
+  if rs.contains .resetBadAckInSynReceived && t.state == .synReceived && !seg.rst && badAck then
+    [t.owe (p.resetFor (seg.ack.getD ⟨0⟩))] else
   let tr := t.trim seg
   let ps := t.checkSeq now seg
   let ps := andThen ps (checkRst seg)
@@ -957,11 +983,12 @@ def arriveOther (rs : List Relaxation) (now : Instant) (t : Tcb) (p : Packet) : 
    peer's MSS and window-scale options. With an ACK, SND.UNA advances to
    SEG.ACK, the connection enters ESTABLISHED, setting SND.WND, SND.WL1
    and SND.WL2 as RFC 1122 §4.2.2.20 (c) asks, and processing continues
-   at the sixth step of §3.10.7.4. Without one, it enters SYN-RECEIVED,
+   at the sixth step of §3.10.7.4; relaxed (`synAckTextDropped`), its
+   text is dropped. Without one, it enters SYN-RECEIVED,
    setting the same, and its text is queued for after ESTABLISHED: held,
    or dropped, as text out of order is.
 4. Anything else is dropped. -/
-def arriveSynSent (now : Instant) (t : Tcb) (p : Packet) : List Tcb :=
+def arriveSynSent (rs : List Relaxation) (now : Instant) (t : Tcb) (p : Packet) : List Tcb :=
   let seg := p.seg
   let badAck := match seg.ack with
     | some ack => SeqNum.sle ack t.iss || SeqNum.slt t.sndNxt ack
@@ -980,6 +1007,7 @@ def arriveSynSent (now : Instant) (t : Tcb) (p : Packet) : List Tcb :=
         sendQueue := t1.sendQueue.drop (SeqNum.dist (t1.iss.add 1) ack) }
       let t2 := t2.takeWindow seg.wnd.toNat seg.seq ack
       let tr := t2.trim seg
+      let tr := if rs.contains .synAckTextDropped then { tr with text := [] } else tr
       let ps := andThen [Phase.more t2] (processText tr)
       let ps := andThen ps (processFin now tr)
       ps.map (·.tcb)
@@ -997,7 +1025,7 @@ def arrive (rs : List Relaxation) (now : Instant) (t : Tcb) (p : Packet) (iss : 
   match t.state with
   | .closed => []
   | .listen => t.arriveListen p iss
-  | .synSent => if t.receives p then t.arriveSynSent now p else []
+  | .synSent => if t.receives p then t.arriveSynSent rs now p else []
   | _ => if t.receives p then t.arriveOther rs now p else []
 
 /-! ## Timeouts (§3.10.8) -/
@@ -1050,7 +1078,8 @@ structure Label where
 
 /-- The relaxations smollet keeps: the departures from RFC 9293 that an
 ADR keeps for good. `Socket.refines` (slice 6) is stated against these. -/
-def kept : List Relaxation := [.closeAfterSynAcked]
+def kept : List Relaxation :=
+  [.closeAfterSynAcked, .resetBadAckInSynReceived, .synAckTextDropped]
 
 /-- Every TCB the spec may reach from `t` on `l`, with the relaxations `rs`
 enabled. -/

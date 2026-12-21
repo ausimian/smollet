@@ -70,9 +70,15 @@
   the timeouts, with RFC 5961's challenge ACKs, RFC 7323's window scaling
   and RFC 1122's corrections. Where the RFC leaves a choice open, it
   allows every choice but a few it narrows, which its documentation
-  lists. The one departure smollet keeps (a close in
-  SYN-RECEIVED waits for the ACK of our SYN, ADR 0014) is a relaxation
-  that can be enabled or not. Urgent data is left out (ADR 0018).
+  lists. Each departure smollet keeps is a relaxation that can be
+  enabled or not: a close in SYN-RECEIVED waits for the ACK of our SYN
+  (ADR 0014), SYN-RECEIVED resets an unacceptable ACK before checking the
+  sequence number (ADR 0019), and text on a SYN,ACK is dropped (ADR
+  0020). Urgent data is left out (ADR 0018).
+- The engine's steps labelled with the RFC 9293 events they show
+  (`Socket.LStep`), a relation between sockets and the spec's TCBs
+  (`Socket.Refines`), and a check that follows every step of both vector
+  sets through the spec.
 - A proof that every data segment the engine sends is the queued data at
   its sequence number, inside the peer's window but for zero-window probes
   and fast retransmissions (for transmit buffers of at most 2³⁰ bytes,

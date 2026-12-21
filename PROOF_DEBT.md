@@ -123,8 +123,10 @@ lists, and one follows a departure that leaves the socket related to no
 TCB. The other 162 start from a socket a test broke, which `Refines`, as
 it includes the invariants, relates to no TCB; they are skipped, as the
 invariant check counts them. Engine traces from `Socket.new` witness the
-departures no vector shows. Until #94 triages them, the departures the
-test lists are neither relaxations nor fixed.
+departures no vector shows. Two are kept as relaxations (ADR 0019, ADR
+0020), and three are engine bugs filed for `main` (#98, #99, #100). The
+rest of the departures the test lists are neither relaxations nor fixed
+until #94 settles them.
 
 The proof will inherit `Step.lean`'s claim, made by inspection, that its
 steps are the only ways the interface and the socket API change a socket.

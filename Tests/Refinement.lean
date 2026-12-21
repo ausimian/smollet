@@ -145,10 +145,10 @@ def stepOf (e : Engine) (action : Action) : Except String (Engine × Option (Lis
 /-- Why the spec refuses `ls` from `t` toward `s'`: the first label no TCB
 reachable so far takes, or, if all are taken, the parts of the relation the
 TCB nearest to `s'` fails. -/
-def whyRejected (s' : TCP.Socket) (t : Spec.Tcb) (ls : List Spec.Label) : String := Id.run do
+def whyRejected (rs : List Spec.Relaxation) (s' : TCP.Socket) (t : Spec.Tcb) (ls : List Spec.Label) : String := Id.run do
   let mut ts : List Spec.Tcb := [t]
   for l in ls do
-    let next := ts.flatMap fun t => Spec.next Spec.kept t l
+    let next := ts.flatMap fun t => Spec.next rs t l
     if next.isEmpty then
       let states := ", ".intercalate ((ts.map (stateName ·.state)).eraseDups)
       -- An RST goes only as owed: say whether one was, and how it differs.
@@ -254,7 +254,7 @@ def checkSocket (cx : Vectors.Context) (name : String) (vs : Vectors.Socket) (t 
     match Spec.followAll Spec.kept (fun c => decide (after.Refines c)) from_ ls with
     | some tcb' => tcb := some tcb'
     | none =>
-      let why := whyRejected after from_ ls
+      let why := whyRejected Spec.kept after from_ ls
       t := { t with rejected := bump t.rejected why fun a => (a.getD #[]).push here }
       tcb := reseed after
   return t
@@ -390,25 +390,29 @@ def accepted (wscale : Option UInt8 := none) : List Action :=
   [listen, seg 0 .syn 1000 none (wscale := wscale), dispatch 0, seg 0 .none 1001 (some 10001)]
 
 /-- The first step of `actions` from `e` that the spec rejects, and why. -/
-def firstRejection (e : Engine) (actions : List Action) : Except String (Option (Nat × String)) := do
+def firstRejection (rs : List Spec.Relaxation) (e : Engine) (actions : List Action) :
+    Except String (Option (Nat × String)) := do
   let mut e := e
   let mut tcb := Spec.seed e.socket
   for (a, i) in actions.zipIdx do
     let (e', ls) ← stepOf e a
     unless e.socket.broken.isEmpty do throw s!"step {i} starts from a broken socket"
     e := e'
-    match Spec.followAll Spec.kept (fun c => decide (e.socket.Refines c)) tcb (ls.getD []) with
+    match Spec.followAll rs (fun c => decide (e.socket.Refines c)) tcb (ls.getD []) with
     | some t => tcb := t
-    | none => return some (i, whyRejected e.socket tcb (ls.getD []))
+    | none => return some (i, whyRejected rs e.socket tcb (ls.getD []))
   return none
 
 /-- A trace, and the step the spec rejects in it, if any, with words its
-cause must contain. -/
+cause must contain. A trace that witnesses a kept relaxation is followed
+with `Spec.kept`, and `rejects` is what the spec rejects without it: the
+relaxation is needed (ADR 0017). -/
 structure Witness where
   name : String
   engine : Engine := engine
   actions : List Action
   rejects : Option (Nat × String)
+  relaxes : Option Spec.Relaxation := none
 
 def witnesses : List Witness := [
   { name := "a handshake, data each way and a close are followed"
@@ -440,9 +444,10 @@ def witnesses : List Witness := [
     engine := engine 131072 64
     actions := accepted (some 0) ++ [dispatch 0, seg 0 .psh 1001 (some 10001) "a", dispatch 20]
     rejects := some (6, "send ACK in ESTABLISHED: not related by RCV.WND") },
-  { name := "text on a SYN|ACK is dropped"
+  { name := "text on a SYN|ACK is dropped (ADR 0020)"
     actions := [connect, dispatch 0, seg 0 .syn 1000 (some 10001) "abc"]
-    rejects := some (2, "SEGMENT ARRIVES SYN,ACK+text in SYN-SENT: not related by") },
+    rejects := some (2, "SEGMENT ARRIVES SYN,ACK+text in SYN-SENT: not related by")
+    relaxes := some .synAckTextDropped },
   { name := "TIME-WAIT: a segment in the window leaves the timer as it was"
     actions := accepted ++
       [call 0 "close", dispatch 0, seg 0 .fin 1001 (some 10002), seg 5000 .none 1002 (some 10002),
@@ -456,9 +461,10 @@ def witnesses : List Witness := [
   { name := "RECEIVE in SYN-SENT is refused"
     actions := [connect, dispatch 0, recvSlice 0 3]
     rejects := some (2, "refuses RECEIVE, error connection illegal in SYN-SENT") },
-  { name := "check order: in SYN-RECEIVED, a bad ACK out of the window draws an RST"
+  { name := "check order: in SYN-RECEIVED, a bad ACK out of the window draws an RST (ADR 0019)"
     actions := [listen, seg 0 .syn 1000 none, dispatch 0, seg 0 .none 900000 (some 5)]
-    rejects := some (3, "refuses send RST in SYN-RECEIVED, none owed") },
+    rejects := some (3, "refuses send RST in SYN-RECEIVED, none owed")
+    relaxes := some .resetBadAckInSynReceived },
   { name := "check order: in ESTABLISHED, an ACK past SND.NXT out of the window draws an ACK"
     actions := accepted ++ [seg 0 .none 900000 (some 20000)]
     rejects := none }]
@@ -506,7 +512,10 @@ def relationBites : TestM Unit := do
 
 def checkWitnesses : TestM Unit := do
   for w in witnesses do
-    match firstRejection w.engine w.actions with
+    let rs := match w.relaxes with
+      | some r => Spec.kept.erase r
+      | none => Spec.kept
+    match firstRejection rs w.engine w.actions with
     | .error err => check s!"witness: {w.name}" false err
     | .ok got =>
       let ok := match got, w.rejects with
@@ -514,6 +523,10 @@ def checkWitnesses : TestM Unit := do
         | some (i, why), some (j, words) => i == j && (why.splitOn words).length > 1
         | _, _ => false
       check s!"witness: {w.name}" ok s!"rejects {got}"
+    if w.relaxes.isSome then
+      let got := firstRejection Spec.kept w.engine w.actions
+      check s!"witness: {w.name}: followed with the relaxation"
+        (match got with | .ok none => true | _ => false) s!"{repr got}"
 
 def suite : TestM Unit := do
   relationBites

@@ -1,0 +1,72 @@
+# ADR 0019: SYN-RECEIVED checks the ACK before the sequence number
+
+## Status
+
+Accepted. Keeps a departure from RFC 9293 §3.10.7.4 for good, under ADR
+0013, and lists it as M4's relaxation `resetBadAckInSynReceived` (ADR
+0017). Answers #94's question on the order of the checks.
+
+## Context
+
+`Socket.processPhases` runs `checkAck` before `trimToWindow`, as smoltcp
+0.14.0 does. In SYN-RECEIVED, `checkAck` answers any ACK other than
+ISS + 1 with `<SEQ=SEG.ACK><CTL=RST>` and drops the segment, whatever
+its sequence number.
+
+RFC 9293's text says two things here. §3.10.7.4 checks the sequence
+number first, and answers a segment out of the window with an ACK:
+
+> If an incoming segment is not acceptable, an acknowledgment should be
+> sent in reply (unless the RST bit is set, if so drop the segment and
+> return)
+
+Only an acceptable segment reaches the fifth step, where SYN-RECEIVED
+answers an unacceptable ACK with the reset. §3.5.2, "Reset Generation",
+puts no window condition on the reset:
+
+> If the connection is in any non-synchronized state (LISTEN, SYN-SENT,
+> SYN-RECEIVED), and the incoming segment acknowledges something not yet
+> sent (the segment carries an unacceptable ACK), or if an incoming
+> segment has a security level or compartment (Appendix A.1) that does
+> not exactly match the level and compartment requested for the
+> connection, a reset is sent.
+
+Neither text carries a requirement keyword. Linux follows §3.5.2:
+`tcp_check_req` resets a bad ACK before it checks the window ("RFC793
+page 36: ... a reset is sent", then "RFC793: first check sequence
+number"). M4's refinement check showed the difference with a trace
+(`Tests/Refinement.lean`): after our SYN,ACK, a segment far out of the
+window with ACK 5 draws `<SEQ=5><CTL=RST>`, where §3.10.7.4 drops it with
+an ACK. A SYN with a bad ACK differs too: §3.10.7.4's fourth step
+returns the connection to LISTEN, and the engine resets the segment and
+keeps SYN-RECEIVED.
+
+The reset does the peer no harm. It goes at SEQ = SEG.ACK, which the
+peer accepts only if SEG.ACK is the sequence number it expects next.
+The one value that would reset the peer is ISS + 1, which is the
+acceptable ACK and draws no reset.
+
+## Decision
+
+**Keep the engine's order.** In SYN-RECEIVED, a segment that is not an
+RST and carries an ACK outside SND.UNA < SEG.ACK =< SND.NXT is answered
+with `<SEQ=SEG.ACK><CTL=RST>` and dropped, before the sequence number is
+checked. This is §3.5.2's reading of text that RFC 9293 gives two ways,
+and the one Linux and smoltcp take. ADR 0013 keeps smoltcp's choice
+where the RFCs leave one open; this ADR records that they do here, so M4
+lists it as a relaxation rather than a bug.
+
+In the synchronized states the order differs only in detail: a segment
+out of the window with an ACK past SND.NXT draws an ACK either way.
+A segment out of the window whose ACK is below SND.UNA is dropped with
+no ACK, which is #99's, not the order's.
+
+## Consequences
+
+- Nothing changes in the engine or on the wire.
+- M4's spec has the relaxation `resetBadAckInSynReceived`: relaxed, in
+  SYN-RECEIVED such a segment owes the reset and is dropped before the
+  first step. `Spec.kept` holds it. Its witness is the trace above,
+  followed with `kept` and rejected without the relaxation.
+- Strictly, a SYN with a bad ACK in SYN-RECEIVED returns the connection
+  to LISTEN. Relaxed, it keeps SYN-RECEIVED, as the engine does.

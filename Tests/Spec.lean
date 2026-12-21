@@ -295,6 +295,30 @@ def relaxations : TestM Unit := do
        l0 (.close (.ok ())),
        l0 (arriving { seq := sq 1001, ack := some (sq 5001), wnd := 2000 }),
        l0 (.status (.ok .finWait1))])).isSome)
+  -- SYN-RECEIVED after our SYN,ACK: SND.UNA 5000, SND.NXT 5001, RCV.NXT 1001.
+  let synAckSent := walk [] {} (toSynReceived ++
+    [l0 (sending { seq := sq 5000, ack := some (sq 1001), syn := true, wnd := 1000 })])
+  let badAck (seq : Nat) (syn := false) : Seg := { seq := sq seq, ack := some (sq 5), syn }
+  let owesReset (rs : List Relaxation) (seg : Seg) :=
+    synAckSent.any fun t => (next rs t (l0 (arriving seg))).any fun t' =>
+      t'.state == .synReceived && t'.owed.any (·.seg.seq == sq 5)
+  check "bad ACK out of the window in SYN-RECEIVED, relaxed: a reset is owed"
+    (owesReset [.resetBadAckInSynReceived] (badAck 900000))
+  check "bad ACK out of the window in SYN-RECEIVED, strict: none is"
+    (!owesReset [] (badAck 900000))
+  check "bad ACK in the window in SYN-RECEIVED: a reset is owed, strict or relaxed"
+    (owesReset [] (badAck 1001) && owesReset [.resetBadAckInSynReceived] (badAck 1001))
+  check "SYN with a bad ACK in SYN-RECEIVED, relaxed: a reset is owed, the state kept"
+    (owesReset [.resetBadAckInSynReceived] (badAck 1000 (syn := true)))
+  -- Our SYN at ISS 5000, and the peer's SYN,ACK with text.
+  let synSent := walk [] {} [l0 (.openActive lep (some rep) (sq 5000) (.ok ())),
+    l0 (sending { seq := sq 5000, syn := true, wnd := 1000 })]
+  let synAck : Seg := { seq := sq 1000, ack := some (sq 5001), syn := true, wnd := 1000,
+                        text := bytes "abc" }
+  let received (rs : List Relaxation) :=
+    synSent.map fun t => (next rs t (l0 (arriving synAck))).map (·.received)
+  checkEq "text on a SYN,ACK, strict: taken" (received []) (some [bytes "abc"])
+  checkEq "text on a SYN,ACK, relaxed: dropped" (received [.synAckTextDropped]) (some [[]])
   check "Step is decidable"
     (decide (Step kept established (l0 (.status (.ok .established))) established))
 
