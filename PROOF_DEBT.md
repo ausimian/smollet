@@ -109,6 +109,26 @@ retransmission, or queuing a byte that never arrived, breaks none of them;
 the replays against smoltcp catch both. That the bytes delivered are the
 bytes sent is milestone 5's end-to-end property.
 
+## Refinement against RFC 9293 (milestone 4)
+
+ADR 0017 states that the engine refines RFC 9293's event processing
+(`Smollet.Spec.Rfc9293`) with the relaxations `Spec.kept`. It is not yet
+proved ([#94](https://github.com/ausimian/smollet/issues/94)); `lake test`
+checks it over both vector sets (`Tests/Refinement.lean`). Every engine
+step, labelled as `Socket.LStep` labels it, is followed in the spec from a
+TCB related to the socket before it (`Socket.Refines`, `Spec.seed`) to one
+related to the socket after it. In each set 835 steps start from a socket
+that keeps the invariants: 814 are followed, 20 are departures the test
+lists, and one follows a departure that leaves the socket related to no
+TCB. The other 162 start from a socket a test broke, which `Refines`, as
+it includes the invariants, relates to no TCB; they are skipped, as the
+invariant check counts them. Engine traces from `Socket.new` witness the
+departures no vector shows. Until #94 triages them, the departures the
+test lists are neither relaxations nor fixed.
+
+The proof will inherit `Step.lean`'s claim, made by inspection, that its
+steps are the only ways the interface and the socket API change a socket.
+
 ## The interface's shortcuts
 
 Where the interface skips work smoltcp does, because it can show that the
