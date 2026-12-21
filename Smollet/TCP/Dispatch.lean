@@ -145,13 +145,11 @@ def prepare (s : Socket) (cx : Context) : Socket × Option Sent := Id.run do
     if s.timer.shouldClose now then return (s.reset, none)
     return (s, none)
   let mut repr : TcpRepr := {
-    srcPort := tuple.localEp.port, dstPort := tuple.remoteEp.port, control := .none,
+    srcPort := tuple.localEp.port, dstPort := tuple.remoteEp.port,
     seqNumber := s.remoteLastSeq, ackNumber := some (s.remoteSeqNo.add s.rxBuffer.len),
-    windowLen := s.scaledWindow, windowScale := none, maxSegSize := none,
-    sackPermitted := false, sackRanges := [],
+    windowLen := s.scaledWindow,
     timestamp := if s.timestampsEnabled then some { tsval := cx.tsval, tsecr := s.lastRemoteTsval }
-      else none,
-    payload := .empty }
+      else none }
   let mut isZeroWindowProbe := false
   let mut isFastRetransmit := false
   match s.state with

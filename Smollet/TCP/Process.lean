@@ -41,10 +41,8 @@ smoltcp sends immediate replies with hop limit 64, whatever the socket's
 `hopLimit` says; only `dispatch` uses that. -/
 def reply (src dst : IPAddr) (repr : TcpRepr) : Packet :=
   { src := dst, dst := src, hopLimit := 64,
-    segment := { srcPort := repr.dstPort, dstPort := repr.srcPort, control := .none,
-                 seqNumber := ⟨0⟩, ackNumber := none, windowLen := 0, windowScale := none,
-                 maxSegSize := none, sackPermitted := false, sackRanges := [],
-                 timestamp := none, payload := .empty } }
+    segment := { srcPort := repr.dstPort, dstPort := repr.srcPort, seqNumber := ⟨0⟩,
+                 windowLen := 0 } }
 
 /-- An RST answering `repr`: RST|ACK to a bare SYN, a plain RST otherwise. -/
 def rstReply (src dst : IPAddr) (repr : TcpRepr) : Packet :=
@@ -52,9 +50,8 @@ def rstReply (src dst : IPAddr) (repr : TcpRepr) : Packet :=
   let ack := if repr.control == .syn && repr.ackNumber.isNone then
       some (repr.seqNumber.add repr.segmentLen)
     else none
-  { p with segment := { p.segment with control := .rst,
-                                       seqNumber := repr.ackNumber.getD ⟨0⟩,
-                                       ackNumber := ack } }
+  { p with segment.control := .rst, segment.seqNumber := repr.ackNumber.getD ⟨0⟩,
+           segment.ackNumber := ack }
 
 /-- The SACK block to report: the received range holding the last segment's
 start, or else the lowest range. smoltcp reports one block. -/
@@ -75,9 +72,8 @@ def ackReply (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr) : O
   let sack := if s.remoteHasSack then s.sackBlock ack else []
   ({ s with remoteLastAck := some ack, remoteLastWin := win,
              advertisedEdge := ack.add (win.toNat <<< s.remoteWinShift.toNat) },
-   some { p with segment := { p.segment with seqNumber := s.remoteLastSeq, ackNumber := some ack,
-                                             windowLen := win, sackRanges := sack,
-                                             timestamp := ts } })
+   some { p with segment.seqNumber := s.remoteLastSeq, segment.ackNumber := some ack,
+                 segment.windowLen := win, segment.sackRanges := sack, segment.timestamp := ts })
 
 /-- An ACK sent to challenge a suspicious segment, at most one a second. -/
 def challengeAckReply (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr) :

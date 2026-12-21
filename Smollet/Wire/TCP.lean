@@ -127,20 +127,21 @@ structure Timestamp where
   tsecr : UInt32
   deriving DecidableEq, Repr, Inhabited
 
-/-- A high-level TCP segment. Mirrors smoltcp's `tcp::Repr`. -/
+/-- A high-level TCP segment. Mirrors smoltcp's `tcp::Repr`. The fields a
+segment may leave out default to absent: no flag, ACK, options or payload. -/
 structure TcpRepr where
   srcPort : UInt16
   dstPort : UInt16
-  control : Control
+  control : Control := .none
   seqNumber : SeqNum
-  ackNumber : Option SeqNum
+  ackNumber : Option SeqNum := none
   windowLen : UInt16
-  windowScale : Option UInt8
-  maxSegSize : Option UInt16
-  sackPermitted : Bool
-  sackRanges : List (UInt32 × UInt32)
-  timestamp : Option Timestamp
-  payload : ByteArray
+  windowScale : Option UInt8 := none
+  maxSegSize : Option UInt16 := none
+  sackPermitted : Bool := false
+  sackRanges : List (UInt32 × UInt32) := []
+  timestamp : Option Timestamp := none
+  payload : ByteArray := .empty
   deriving DecidableEq, Inhabited
 
 /-! ## Options -/
