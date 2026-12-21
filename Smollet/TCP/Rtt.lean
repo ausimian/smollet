@@ -62,8 +62,7 @@ def sample (r : RttEstimator) (rtt : UInt32) : RttEstimator :=
     else { r with haveMeasurement := true, srtt := rtt, rttvar := rtt / 2 }
   let margin := max rtteMinMargin (r.rttvar * rtteK)
   let rto := r.srtt + margin
-  { r with rto := if rto < rtteMinRto then rtteMinRto else if rto > rtteMaxRto then rtteMaxRto else rto
-           rtoCount := 0 }
+  { r with rto := min (max rto rtteMinRto) rtteMaxRto, rtoCount := 0 }
 
 /-- A segment starting at `seq` was sent at `now`. Times it if it is new data
 and no other segment is being timed. -/
