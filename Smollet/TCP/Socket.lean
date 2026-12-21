@@ -527,6 +527,18 @@ def connect (s : Socket) (cx : Context) (remote : Endpoint) (localEp : ListenEnd
     remoteLastSeq := cx.isn
     sndMax := cx.isn }
 
+/-- SND.NXT, as the RST of an abandoned connection carries it: "Send a reset
+segment: <SEQ=SND.NXT><CTL=RST>" (RFC 9293 §3.10.5). That is `sndMax`, but
+for our SYN: the RFC sets SND.NXT to ISS + 1 at OPEN, and here the SYN may
+not have gone yet. A socket that closes with its RST still to go keeps this
+in `sndMax`, since the state no longer tells whether our SYN was
+acknowledged. smoltcp sends the RST at `remote_last_seq`, which a
+retransmission timeout rewinds (#107). -/
+def resetSeq (s : Socket) : SeqNum :=
+  match s.state with
+  | .synSent | .synReceived => s.localSeqNo.add 1
+  | _ => s.sndMax
+
 /-- Close the transmit half: send a FIN once the queued data is sent.
 
 In SYN-RECEIVED the close is queued until our SYN is acknowledged
@@ -543,7 +555,7 @@ taken for the ACK of a FIN never sent, so the FIN never goes (#35, ADR
 0014). -/
 def close (s : Socket) : Socket :=
   match s.state with
-  | .listen | .synSent => { s with state := .closed }
+  | .listen | .synSent => { s with state := .closed, sndMax := s.resetSeq }
   | .synReceived => { s with closeQueued := true }
   | .established => { s with state := .finWait1 }
   | .closeWait => { s with state := .lastAck }
@@ -568,8 +580,8 @@ theorem close_of_closeErrorCheck {s : Socket} {e : CloseError} (h : s.closeError
   simp only [close]
   split at h <;> simp_all
 
-/-- Abort: the next dispatch sends an RST. -/
-def abort (s : Socket) : Socket := { s with state := .closed }
+/-- Abort: the next dispatch sends an RST, at SND.NXT (`resetSeq`). -/
+def abort (s : Socket) : Socket := { s with state := .closed, sndMax := s.resetSeq }
 
 /-- What ABORT answers, as RFC 9293 §3.10.5 gives it, where smoltcp's `abort`
 answers nothing: "error: connection does not exist" in CLOSED, whether or

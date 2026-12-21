@@ -204,6 +204,11 @@
   (`invalid_state`), whose connection still exists, as RFC 9293 asks.
   smoltcp 0.14.0 forgets the connection and starts afresh, which cuts
   TIME-WAIT short. The socket API is unchanged: it already refused.
+- The RST that ends an aborted or timed-out connection goes at SND.NXT, as
+  RFC 9293 asks, whatever has been retransmitted. smoltcp 0.14.0 sends it
+  where sending would resume, which a retransmission timeout rewinds to
+  the first unacknowledged byte, so a peer that had received more dropped
+  the RST and kept its end of the connection open.
 - A connection closed actively stays in TIME-WAIT for 2×MSL, 4 minutes, as
   RFC 9293 requires (MUST-13), rather than smoltcp 0.14.0's 10 s. A segment
   from the peer that restarts TIME-WAIT restarts the full 4 minutes. A

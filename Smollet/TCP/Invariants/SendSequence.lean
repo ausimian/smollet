@@ -552,9 +552,11 @@ theorem end_one (hs : t.state = st) (hA : 1 ≤ controlAllowance st) :
 end SegEnd
 
 /-- A segment `prepare` builds ends no further from SND.UNA than SND.NXT
-does, or than the queued data and the SYN and FIN the state allows. -/
+does, or than the queued data and the SYN and FIN the state allows. The RST
+of a closed connection is left out: it goes at `sndMax`, and once it has
+gone the peer is forgotten. -/
 theorem prepare_segEnd (s : Socket) (cx : Context) (hL : s.txBuffer.len ≤ 2 ^ 30) :
-    ∀ sent, (s.prepare cx).2 = some sent →
+    ∀ sent, (s.prepare cx).2 = some sent → (s.prepare cx).1.state = .closed ∨
       dist (s.prepare cx).1.localSeqNo
           (sent.packet.segment.seqNumber.add sent.packet.segment.segmentLen) ≤
         max (dist (s.prepare cx).1.localSeqNo (s.prepare cx).1.remoteLastSeq)
@@ -564,6 +566,8 @@ theorem prepare_segEnd (s : Socket) (cx : Context) (hL : s.txBuffer.len ≤ 2 ^ 
   apply Id.of_run_eq_wp hr
   vcgen [prepare]
   all_goals ((try intro _ _); rename_i hsent; cases hsent)
+  all_goals try (with_reducible exact Or.inl ‹_›)
+  all_goals right
   all_goals simp +zetaDelta only [TcpRepr.segmentLen, Control.len, ite_true, ite_false,
     Bool.false_eq_true, ByteArray.size_empty, Nat.zero_add, Nat.add_zero, keepAliveByte_size,
     sub_one_add_succ, SeqNum.add_zero]
@@ -609,7 +613,7 @@ theorem prepare_sendBound {s : Socket} {cx : Context} (h : SendBound s) :
     | exact hb.congr rfl rfl rfl rfl rfl
 
 theorem afterSend_sendBound {s : Socket} {cx : Context} {sent : Sent} (h : SendBound s)
-    (hend : dist s.localSeqNo
+    (hend : s.state = .closed ∨ dist s.localSeqNo
         (sent.packet.segment.seqNumber.add sent.packet.segment.segmentLen) ≤
       max (dist s.localSeqNo s.remoteLastSeq) (s.txBuffer.len + controlAllowance s.state)) :
     SendBound (s.afterSend cx sent) := by
@@ -619,6 +623,12 @@ theorem afterSend_sendBound {s : Socket} {cx : Context} {sent : Sent} (h : SendB
   · exact h.congr rfl rfl rfl rfl rfl
   split
   · exact h.congr rfl rfl rfl rfl rfl
+  -- A closed connection's RST has gone, and the peer is forgotten.
+  rcases hend with hc | hend
+  · repeat' split
+    all_goals first
+      | exact Or.inl rfl
+      | simp_all
   generalize hm : s.remoteLastSeq.max
     (sent.packet.segment.seqNumber.add sent.packet.segment.segmentLen) = m
   have hb : s.tuple = none ∨
