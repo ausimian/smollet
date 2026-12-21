@@ -41,3 +41,5 @@ import Smollet.Link
 import Smollet.Stack
 import Smollet.Errno
 import Smollet.Async.TCP
+import Smollet.Spec.Rfc9293
+import Smollet.Spec.OfRepr

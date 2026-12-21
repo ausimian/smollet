@@ -1,0 +1,1062 @@
+import Smollet.Seq
+import Smollet.Time
+import Std.Net.Addr
+
+/-!
+# RFC 9293's event processing
+
+RFC 9293 §3.10 as an executable relation: the abstract machine M4's
+refinement is stated against (ADR 0017). `next rs t l` lists every TCB the
+spec may reach from `t` on the label `l`, with the relaxations `rs`
+enabled, and `Step rs t l t'` is membership in that list. Nothing at run
+time calls this module. It is written to be read beside the RFC, and
+imports `Smollet.Seq` and `Smollet.Time`, not the engine.
+
+## What a label carries
+
+A label is one event of §3.10 at an instant: a user call with its result,
+a segment that arrives, a segment sent, or a timeout. Every choice the RFC
+leaves open that a label can show is in the label: the ISS, the segment
+sent, the octets a SEND queued and a RECEIVE returned, and the result of
+each call. `next` checks the label against the TCB, and lists more than
+one successor only for a choice no label shows: whether an out-of-order
+segment is held (SHLD-31), and the alternatives below that the RFC allows
+on arrival.
+
+## Sending
+
+Where §3.10 says "send" in answer to an event, the spec does not send:
+the segment is owed (ADR 0017). A separate step, `Event.transmit`, emits a
+segment the TCB allows:
+
+- in SYN-SENT, our SYN; while our SYN is unacknowledged in another state,
+  our SYN,ACK;
+- in SYN-RECEIVED and the synchronized states, a segment acknowledging
+  RCV.NXT, carrying any queued octets from SND.UNA up to SND.NXT again
+  (a retransmission, MAY-7), new octets from SND.NXT within SND.UNA +
+  SND.WND, or a single new octet when SND.WND is zero (a zero-window
+  probe, MUST-36), and our FIN after the last queued octet once CLOSE has
+  queued it; or a keep-alive, at SND.NXT − 1 (§3.8.4);
+- an RST that an event owes, recorded in `Tcb.owed`, because the TCB that
+  owed it may be gone by the time it goes.
+
+ACKs, SYNs and FINs are never recorded as owed: the TCB's state allows
+them at any time, so owing one would allow nothing more. The spec is about
+safety alone (ADR 0003), so a segment owed and never sent looks like one
+the network lost.
+
+## What the spec leaves open
+
+It allows every choice of when to send and how much (Nagle, SHLD-7, and
+silly window syndrome avoidance), when to acknowledge (SHLD-18), the
+congestion window (RFC 5681) and the timers' values (RFC 6298), and checks
+no timestamp or SACK option (RFC 7323 §3–5, RFC 2018): `Seg` has no field
+for them. The window it advertises is checked only against SHLD-14 (below).
+
+## Readings
+
+Where the RFC's text needs a reading, the spec takes one, and says so at
+the clause. The main ones:
+
+- **RFC 5961.** The RST and SYN checks of §3.10.7.4 are RFC 5961's, which
+  the RFC gives as the alternative for stacks that implement it: an RST
+  or SYN in the window but not at RCV.NXT draws a challenge ACK. RFC
+  5961's ACK check (MAY-12) is allowed and not required: an ACK more than
+  MAX.SND.WND below SND.UNA may discard the segment, or be ignored.
+- **Segments out of order.** The RST, SYN and ACK of every acceptable
+  segment are processed at once, as RFC 5961's checks presume, and only
+  its text is held for later (SHLD-31), or dropped: RFC 1122 §4.2.2.20
+  says holding "is not strictly required". A FIN after a hole is never
+  held. Dropping it is allowed as dropping the segment is.
+- **A zero window.** "If the RCV.WND is zero, no segments will be
+  acceptable, but special allowance should be made to accept valid ACKs,
+  URGs, and RSTs": a segment at RCV.NXT may be dropped, or processed with
+  its text and FIN trimmed off. The "should" carries no requirement ID.
+- **TIME-WAIT's timer** restarts where §3.10.7.4 says so, in the fifth
+  and eighth steps, and not on a segment the first step drops.
+- **Overlapping text.** "When a segment overlaps other already received
+  segments, we reconstruct the segment to contain just the new data"
+  (§3.10): an octet already held is kept, and a later copy of it ignored.
+- **The receive window.** RCV.NXT + RCV.WND is the furthest right edge
+  advertised. §3.10.7.4 asks that "the total of RCV.NXT and RCV.WND
+  should not be reduced", and RFC 7323 §2.4 that "the receiver MUST honor,
+  as in window, any segment that would have been in window for any <ACK>
+  sent by the receiver". A segment advertising a smaller window does not
+  move the edge left; SHLD-14 allows it only when window scaling's
+  granularity forces it (RFC 7323 §2.4), less than 2 ^ Rcv.Wind.Shift
+  octets short of the edge.
+- **SND.WND from a SYN.** In SYN-SENT a SYN,ACK sets SND.WND, SND.WL1 and
+  SND.WL2, as RFC 1122 §4.2.2.20 (c) corrects RFC 793 and RFC 9293 left
+  out. In LISTEN no RFC sets them: SND.WND is unset (`none`) until the
+  ACK that completes the handshake sets all three (RFC 1122 §4.2.2.20 (f)).
+
+## Left out
+
+- Urgent data. smollet ignores URG and the urgent pointer and never sends
+  them (ADR 0018): `Seg` has no URG, and the TCB no SND.UP or RCV.UP. The
+  spec, like the engine, delivers urgent octets in line.
+- The PUSH flag (MAY-15 to MAY-17), Diffserv and security/compartment
+  checks, which the spec never fails.
+- §3.10.7.1, a segment for a CLOSED connection, which is the interface's,
+  and the choice of the ISS (RFC 6528), which the label gives.
+- Reopening a connection from TIME-WAIT on a new SYN (MAY-2), and data on
+  a SYN we send (RFC 7413).
+-/
+
+namespace Smollet.Spec
+
+open Std.Net (IPAddr)
+
+/-! ## States and endpoints -/
+
+/-- The connection states of RFC 9293 §3.3.2. CLOSED is "no TCB". -/
+inductive State where
+  | closed
+  | listen
+  | synSent
+  | synReceived
+  | established
+  | finWait1
+  | finWait2
+  | closeWait
+  | closing
+  | lastAck
+  | timeWait
+  deriving DecidableEq, Repr, Inhabited
+
+namespace State
+
+/-- The synchronized states of §3.5: those after ESTABLISHED is reached. -/
+def synchronized : State → Bool
+  | .established | .finWait1 | .finWait2 | .closeWait | .closing | .lastAck | .timeWait => true
+  | _ => false
+
+/-- The states in which CLOSE has queued our FIN, and the FIN is not yet
+acknowledged. -/
+def finQueued : State → Bool
+  | .finWait1 | .closing | .lastAck => true
+  | _ => false
+
+/-- The states reached after the peer's FIN. -/
+def finReceived : State → Bool
+  | .closeWait | .closing | .lastAck | .timeWait => true
+  | _ => false
+
+/-- The states in which segment text is delivered (§3.10.7.4, seventh step). -/
+def takesText : State → Bool
+  | .established | .finWait1 | .finWait2 => true
+  | _ => false
+
+end State
+
+/-- A socket: an address and a port. -/
+structure Endpoint where
+  addr : IPAddr
+  port : UInt16
+  deriving DecidableEq, Inhabited
+
+/-- The local socket of a passive OPEN: a port, and an address unless any
+of the host's will do. The SYN that arrives fills the address in
+(§3.10.7.2). -/
+structure LocalSocket where
+  addr : Option IPAddr := none
+  port : UInt16 := 0
+  deriving DecidableEq, Inhabited
+
+/-- Whether `e` is the local socket, or one of the endpoints it stands for. -/
+def LocalSocket.matches (l : LocalSocket) (e : Endpoint) : Bool :=
+  l.port == e.port && l.addr.all (· == e.addr)
+
+/-! ## Segments -/
+
+/-- A segment, as §3.10 reads one: SEG.SEQ, SEG.ACK (with the ACK bit),
+the SYN, FIN and RST bits, SEG.WND as it went on the wire, the MSS and
+window-scale options, and the text. Unlike the wire format, a segment may
+carry several control bits at once, and the spec processes them as the RFC
+does. -/
+structure Seg where
+  seq : SeqNum
+  /-- SEG.ACK, if the ACK bit is set. -/
+  ack : Option SeqNum := none
+  syn : Bool := false
+  fin : Bool := false
+  rst : Bool := false
+  /-- SEG.WND, unscaled. -/
+  wnd : UInt16 := 0
+  /-- The MSS option (§3.2, MUST-14). -/
+  mss : Option UInt16 := none
+  /-- The window-scale option's shift.cnt (RFC 7323 §2.2). -/
+  wscale : Option UInt8 := none
+  text : List UInt8 := []
+  deriving DecidableEq, Repr, Inhabited
+
+/-- SEG.LEN: the octets of text, and one each for SYN and FIN (§3.4). -/
+def Seg.len (s : Seg) : Nat :=
+  s.text.length + (if s.syn then 1 else 0) + (if s.fin then 1 else 0)
+
+/-- A segment between two sockets. -/
+structure Packet where
+  src : Endpoint
+  dst : Endpoint
+  seg : Seg
+  deriving DecidableEq, Inhabited
+
+/-- `<SEQ=seq><CTL=RST>`, answering `p`. -/
+def Packet.resetFor (p : Packet) (seq : SeqNum) : Packet :=
+  { src := p.dst, dst := p.src, seg := { seq, rst := true } }
+
+/-- The send MSS assumed without an MSS option: 536 for IPv4 and 1220 for
+IPv6 (§3.7.1, MUST-15). -/
+def defaultSendMss : IPAddr → Nat
+  | .v4 _ => 536
+  | .v6 _ => 1220
+
+/-- The send MSS a SYN from `src` gives (§3.7.1). -/
+def Seg.sendMss (s : Seg) (src : IPAddr) : Nat :=
+  match s.mss with
+  | some m => m.toNat
+  | none => defaultSendMss src
+
+/-- The peer's window scale, from its SYN. "If a Window Scale option is
+received with a shift.cnt value larger than 14, the TCP ... MUST use 14
+instead of the specified value" (RFC 7323 §2.3). -/
+def Seg.scale (s : Seg) : Option Nat := s.wscale.map fun c => min c.toNat 14
+
+/-- The maximum segment lifetime: "For this specification the MSL is taken
+to be 2 minutes" (§3.4.2). -/
+def msl : Duration := .ofMillis 120000
+
+/-! ## The TCB -/
+
+/-- How a connection was opened. "A TCP implementation MUST keep track of
+whether a connection has reached SYN-RECEIVED state as the result of a
+passive OPEN or an active OPEN" (§3.5, MUST-11). A passive one keeps the
+local socket it listened on, to return to LISTEN. -/
+inductive Origin where
+  | passive (listen : LocalSocket)
+  | active
+  deriving DecidableEq, Inhabited
+
+/-- The transmission control block: §3.3.1's variables, with what §3.10
+needs beside them. SND.UP and RCV.UP are left out (ADR 0018). Every field
+has a default, and a CLOSED TCB is the default but for the segments owed.
+
+Sequence space on the send side: SND.UNA is our ISS until our SYN is
+acknowledged (`synAcked`), and the queued octets start just after the SYN.
+Our FIN, once queued, follows the last queued octet (`dataEnd`). -/
+structure Tcb where
+  state : State := .closed
+  origin : Origin := .active
+  /-- The local socket. Its address is set once a connection is specified. -/
+  localSocket : LocalSocket := {}
+  /-- The remote socket, unspecified in LISTEN. -/
+  remote : Option Endpoint := none
+  iss : SeqNum := ⟨0⟩
+  irs : SeqNum := ⟨0⟩
+  sndUna : SeqNum := ⟨0⟩
+  /-- SND.NXT: the highest sequence number sent, plus one. A retransmission
+  never moves it back. -/
+  sndNxt : SeqNum := ⟨0⟩
+  /-- SND.WND, scaled, in octets from SND.UNA; unset until the peer's
+  window is first taken. -/
+  sndWnd : Option Nat := none
+  sndWl1 : SeqNum := ⟨0⟩
+  sndWl2 : SeqNum := ⟨0⟩
+  /-- MAX.SND.WND: "the largest window that the local sender has ever
+  received from its peer (subject to window scaling)", which bounds RFC
+  5961's ACK check (§3.10.7.4, MAY-12). -/
+  maxSndWnd : Nat := 0
+  rcvNxt : SeqNum := ⟨0⟩
+  /-- RCV.WND: from RCV.NXT to the furthest right edge advertised. Before
+  RCV.NXT is known (SYN-SENT), the window our SYN advertised. -/
+  rcvWnd : Nat := 0
+  /-- Whether our SYN has been acknowledged: SND.UNA > ISS, kept as a flag
+  because the comparison wraps after 2³² octets. -/
+  synAcked : Bool := false
+  /-- The send MSS (§3.7.1): from the peer's SYN, or the default. -/
+  sndMss : Nat := 536
+  /-- The shift.cnt of the peer's SYN, if it carried a window-scale option. -/
+  peerScale : Option Nat := none
+  /-- The shift.cnt of our SYN, if it carried one. -/
+  ourScale : Option Nat := none
+  /-- The octets queued to send that are not yet acknowledged, from the
+  first after our SYN. -/
+  sendQueue : List UInt8 := []
+  /-- A CLOSE in SYN-RECEIVED waits for ESTABLISHED (§3.10.4). -/
+  closeQueued : Bool := false
+  /-- Octets received in order and not yet returned by a RECEIVE: the last
+  is just before RCV.NXT, or the peer's FIN. -/
+  received : List UInt8 := []
+  /-- Octets held out of order, by their distance from RCV.NXT: `none` for
+  an octet not yet received. It never ends in `none`. Once text is taken,
+  it starts with `none` or is empty: the octets at RCV.NXT are delivered.
+  Before then, a simultaneous open may hold the text of the peer's SYN at
+  RCV.NXT itself (§3.10.7.3). -/
+  held : List (Option UInt8) := []
+  /-- RSTs owed, each to go in a send step. -/
+  owed : List Packet := []
+  /-- When TIME-WAIT began, or last restarted. -/
+  timeWaitFrom : Instant := ⟨0⟩
+  deriving DecidableEq, Inhabited
+
+/-! ## Errors, relaxations and timeouts -/
+
+/-- A user call's errors, as §3.10 words them. -/
+inductive Error where
+  /-- "error: connection illegal for this process" -/
+  | connectionIllegal
+  /-- "error: remote socket unspecified" -/
+  | remoteSocketUnspecified
+  /-- "error: insufficient resources" -/
+  | insufficientResources
+  /-- "error: connection already exists" -/
+  | connectionAlreadyExists
+  /-- "error: connection does not exist" -/
+  | connectionDoesNotExist
+  /-- "error: connection closing" -/
+  | connectionClosing
+  deriving DecidableEq, Repr, Inhabited
+
+/-- The errors every call may return in CLOSED (§3.10.2–§3.10.6). -/
+def Error.noConnection : Error → Bool
+  | .connectionDoesNotExist | .connectionIllegal => true
+  | _ => false
+
+/-- The relaxations: departures from RFC 9293 that smollet keeps for good,
+each with the ADR that keeps it (ADR 0013, ADR 0017). A relaxed clause
+applies only when its relaxation is enabled. -/
+inductive Relaxation where
+  /-- **A close in SYN-RECEIVED waits for the ACK of our SYN** (ADR 0014,
+  #35). §3.10.4: "If no SENDs have been issued and there is no pending
+  data to send, then form a FIN segment and send it, and enter FIN-WAIT-1
+  state; otherwise, queue for processing after entering ESTABLISHED
+  state." Relaxed, CLOSE in SYN-RECEIVED always queues, and the queued
+  close is carried out once the segment that acknowledges our SYN has been
+  processed: to FIN-WAIT-1, or to LAST-ACK if that segment carried the
+  peer's FIN. Strictly, with no data pending, CLOSE enters FIN-WAIT-1 at
+  once, and a FIN that arrives with the ACK of our SYN alone then leads to
+  CLOSING (§3.10.7.4, eighth step). -/
+  | closeAfterSynAcked
+  deriving DecidableEq, Repr, Inhabited
+
+/-- The timeouts of §3.10.8. -/
+inductive Timeout where
+  | user
+  | retransmission
+  | timeWait
+  deriving DecidableEq, Repr, Inhabited
+
+namespace Tcb
+
+/-- The sequence number of the first queued octet: just after our SYN. -/
+def dataStart (t : Tcb) : SeqNum := if t.synAcked then t.sndUna else t.iss.add 1
+
+/-- Just past the last queued octet: our FIN's sequence number, once CLOSE
+queues one. -/
+def dataEnd (t : Tcb) : SeqNum := t.dataStart.add t.sendQueue.length
+
+/-- Snd.Wind.Shift: the peer's shift, if both SYNs carried the option, and
+otherwise zero (RFC 7323 §2.3). -/
+def sndShift (t : Tcb) : Nat :=
+  match t.peerScale, t.ourScale with
+  | some s, some _ => s
+  | _, _ => 0
+
+/-- Rcv.Wind.Shift: ours, if both SYNs carried the option, and otherwise
+zero (RFC 7323 §2.3). -/
+def rcvShift (t : Tcb) : Nat :=
+  match t.peerScale, t.ourScale with
+  | some _, some r => r
+  | _, _ => 0
+
+/-- The local socket as an endpoint, once its address is set. -/
+def localEndpoint (t : Tcb) : Option Endpoint :=
+  t.localSocket.addr.map fun a => { addr := a, port := t.localSocket.port }
+
+/-- Whether `p` comes from the remote socket to the local one. -/
+def receives (t : Tcb) (p : Packet) : Bool :=
+  t.remote == some p.src && t.localEndpoint == some p.dst
+
+/-- Whether `p` goes from the local socket to the remote one. -/
+def sends (t : Tcb) (p : Packet) : Bool :=
+  t.localEndpoint == some p.src && t.remote == some p.dst
+
+/-- "Delete the TCB, enter the CLOSED state": everything but the segments
+owed, which are on their way out. -/
+def deleted (t : Tcb) : Tcb := { owed := t.owed }
+
+/-- A TCB in LISTEN on `l`. -/
+def listening (l : LocalSocket) (owed : List Packet) : Tcb :=
+  { state := .listen, localSocket := l, origin := .passive l, owed }
+
+/-- Owe `p`. -/
+def owe (t : Tcb) (p : Packet) : Tcb := { t with owed := t.owed ++ [p] }
+
+/-- Owe `<SEQ=seq><CTL=RST>` to the remote socket, if the connection has
+one. -/
+def oweReset (t : Tcb) (seq : SeqNum) : Tcb :=
+  match t.localEndpoint, t.remote with
+  | some l, some r => t.owe { src := l, dst := r, seg := { seq, rst := true } }
+  | _, _ => t
+
+/-- Record a window advertised `wnd` octets past RCV.NXT, `granule` being
+the octets one unit of the window field stands for. "A TCP receiver SHOULD
+NOT shrink the window, i.e., move the right window edge to the left"
+(§3.8.6, SHLD-14), but with window scaling it may have to, by less than
+the granule (RFC 7323 §2.4); none if it shrinks more. The edge itself
+never moves left: RCV.WND keeps the furthest edge advertised (RFC 7323
+§2.4, "The receiver MUST honor, as in window, any segment that would have
+been in window for any <ACK> sent"). -/
+def advertise (t : Tcb) (wnd granule : Nat) : Option Tcb :=
+  if wnd + granule ≤ t.rcvWnd then none else some { t with rcvWnd := max t.rcvWnd wnd }
+
+/-- Take the peer's window: SND.WND <- `wnd`, SND.WL1 <- `wl1`, SND.WL2 <-
+`wl2`, and MAX.SND.WND rises to it. -/
+def takeWindow (t : Tcb) (wnd : Nat) (wl1 wl2 : SeqNum) : Tcb :=
+  { t with sndWnd := some wnd, maxSndWnd := max t.maxSndWnd wnd, sndWl1 := wl1, sndWl2 := wl2 }
+
+/-! ## User calls (§3.10.1–§3.10.6)
+
+Each call's label carries its result, and the call is allowed only with a
+result the RFC gives it in the TCB's state. -/
+
+/-- A passive OPEN on `l` (§3.10.1). Only CLOSED creates a TCB. LISTEN's
+clause covers an active OPEN only; a passive OPEN there, as in every state
+but CLOSED, has "error: connection already exists". -/
+def openPassive (t : Tcb) (l : LocalSocket) : Except Error Unit → List Tcb
+  | .ok () => if t.state == .closed then [listening l t.owed] else []
+  | .error e =>
+    match t.state, e with
+    | .closed, .connectionIllegal | .closed, .insufficientResources => [t]
+    | .closed, _ => []
+    | _, .connectionAlreadyExists => [t]
+    | _, _ => []
+
+/-- An active OPEN from `localEp` to `remote`, with initial send sequence
+number `iss` (§3.10.1). From CLOSED, and from LISTEN, which "change[s] the
+connection from passive to active", it sends a SYN, sets SND.UNA to ISS
+and SND.NXT to ISS + 1, and enters SYN-SENT. -/
+def openActive (t : Tcb) (localEp : Endpoint) (remote : Option Endpoint) (iss : SeqNum) :
+    Except Error Unit → List Tcb
+  | .ok () =>
+    match remote with
+    | none => []
+    | some r =>
+      let synSent : Tcb :=
+        { state := .synSent, origin := .active,
+          localSocket := { addr := some localEp.addr, port := localEp.port }, remote := some r,
+          iss, sndUna := iss, sndNxt := iss.add 1, sndMss := defaultSendMss r.addr,
+          owed := t.owed }
+      match t.state with
+      | .closed => [synSent]
+      | .listen => if t.localSocket.matches localEp then [synSent] else []
+      | _ => []
+  | .error e =>
+    match t.state, e with
+    | .closed, .remoteSocketUnspecified | .listen, .remoteSocketUnspecified =>
+      if remote.isNone then [t] else []
+    | .closed, .connectionIllegal | .closed, .insufficientResources
+    | .listen, .insufficientResources => [t]
+    | .closed, _ | .listen, _ => []
+    | _, .connectionAlreadyExists => [t]
+    | _, _ => []
+
+/-- A SEND that queued `data` (§3.10.2). The label carries the octets the
+call took: a call that takes part of its buffer is a SEND of that part.
+
+- CLOSED: "connection does not exist".
+- LISTEN: the passive OPEN left the remote socket unspecified, so "remote
+  socket unspecified".
+- SYN-SENT and SYN-RECEIVED queue the data for after ESTABLISHED, and
+  ESTABLISHED and CLOSE-WAIT segmentize it; here all four queue it, and
+  the send step sends it. Each may answer "insufficient resources".
+- Once CLOSE is called, in the closing states and in SYN-RECEIVED with the
+  close queued, "connection closing". -/
+def send (t : Tcb) (data : List UInt8) : Except Error Unit → List Tcb
+  | .ok () =>
+    match t.state with
+    | .synSent | .synReceived | .established | .closeWait =>
+      if t.closeQueued then [] else [{ t with sendQueue := t.sendQueue ++ data }]
+    | _ => []
+  | .error e =>
+    match t.state, e with
+    | .closed, e => if e.noConnection then [t] else []
+    | .listen, .remoteSocketUnspecified | .listen, .insufficientResources => [t]
+    | .synSent, .insufficientResources | .established, .insufficientResources
+    | .closeWait, .insufficientResources => [t]
+    | .synReceived, .insufficientResources => if t.closeQueued then [] else [t]
+    | .synReceived, .connectionClosing => if t.closeQueued then [t] else []
+    | .finWait1, .connectionClosing | .finWait2, .connectionClosing
+    | .closing, .connectionClosing | .lastAck, .connectionClosing
+    | .timeWait, .connectionClosing => [t]
+    | _, _ => []
+
+/-- A RECEIVE that returned `data` (§3.10.3).
+
+- Before ESTABLISHED the call is queued: it returns nothing yet.
+- In ESTABLISHED, FIN-WAIT-1 and FIN-WAIT-2 it returns any prefix of the
+  octets received, nothing if "insufficient incoming segments are queued
+  to satisfy the request".
+- In CLOSE-WAIT it returns them while any remain, and then "connection
+  closing".
+- In CLOSING, LAST-ACK and TIME-WAIT, "connection closing", even with
+  octets unread. -/
+def receive (t : Tcb) : Except Error (List UInt8) → List Tcb
+  | .ok data =>
+    let deliver :=
+      if data == t.received.take data.length then
+        [{ t with received := t.received.drop data.length }]
+      else []
+    match t.state with
+    | .listen | .synSent | .synReceived => if data.isEmpty then [t] else []
+    | .established | .finWait1 | .finWait2 => deliver
+    | .closeWait => if t.received.isEmpty then [] else deliver
+    | _ => []
+  | .error e =>
+    match t.state, e with
+    | .closed, e => if e.noConnection then [t] else []
+    | .listen, .insufficientResources | .synSent, .insufficientResources
+    | .synReceived, .insufficientResources | .established, .insufficientResources
+    | .finWait1, .insufficientResources | .finWait2, .insufficientResources => [t]
+    | .closeWait, .connectionClosing => if t.received.isEmpty then [t] else []
+    | .closing, .connectionClosing | .lastAck, .connectionClosing
+    | .timeWait, .connectionClosing => [t]
+    | _, _ => []
+
+/-- A CLOSE (§3.10.4).
+
+- LISTEN and SYN-SENT delete the TCB.
+- SYN-RECEIVED sends a FIN and enters FIN-WAIT-1 if nothing is queued to
+  send, and otherwise queues the close for after ESTABLISHED; relaxed
+  (`closeAfterSynAcked`), it always queues it. A second CLOSE with the
+  close queued is answered as in FIN-WAIT-1.
+- ESTABLISHED enters FIN-WAIT-1 and CLOSE-WAIT enters LAST-ACK, our FIN to
+  follow the queued octets.
+- FIN-WAIT-1 and FIN-WAIT-2: "Strictly speaking, this is an error and
+  should receive an "error: connection closing" response. An "ok"
+  response would be acceptable, too, as long as a second FIN is not
+  emitted"; both leave the TCB as it is. -/
+def close (rs : List Relaxation) (t : Tcb) : Except Error Unit → List Tcb
+  | .ok () =>
+    match t.state with
+    | .listen | .synSent => [t.deleted]
+    | .synReceived =>
+      if t.closeQueued then [t]
+      else if rs.contains .closeAfterSynAcked || !t.sendQueue.isEmpty then
+        [{ t with closeQueued := true }]
+      else [{ t with state := .finWait1 }]
+    | .established => [{ t with state := .finWait1 }]
+    | .finWait1 | .finWait2 => [t]
+    | .closeWait => [{ t with state := .lastAck }]
+    | _ => []
+  | .error e =>
+    match t.state, e with
+    | .closed, e => if e.noConnection then [t] else []
+    | .synReceived, .connectionClosing => if t.closeQueued then [t] else []
+    | .finWait1, .connectionClosing | .finWait2, .connectionClosing
+    | .closing, .connectionClosing | .lastAck, .connectionClosing
+    | .timeWait, .connectionClosing => [t]
+    | _, _ => []
+
+/-- An ABORT (§3.10.5). From SYN-RECEIVED to CLOSE-WAIT it owes the peer
+`<SEQ=SND.NXT><CTL=RST>`; from every state but CLOSED it deletes the TCB. -/
+def abort (t : Tcb) : Except Error Unit → List Tcb
+  | .ok () =>
+    match t.state with
+    | .closed => []
+    | .synReceived | .established | .finWait1 | .finWait2 | .closeWait =>
+      [(t.oweReset t.sndNxt).deleted]
+    | _ => [t.deleted]
+  | .error e => if t.state == .closed && e.noConnection then [t] else []
+
+/-- A STATUS (§3.10.6): the state, or "connection does not exist" in
+CLOSED. It changes nothing. -/
+def status (t : Tcb) : Except Error State → List Tcb
+  | .ok s => if t.state != .closed && s == t.state then [t] else []
+  | .error e => if t.state == .closed && e.noConnection then [t] else []
+
+/-! ## Sending -/
+
+/-- Our SYN, `<SEQ=ISS><CTL=SYN>`, in SYN-SENT (§3.10.1). It carries no
+text, and any window-scale option within RFC 7323's 14. Its window goes
+unscaled, before RCV.NXT is known, and is kept as RCV.WND. -/
+def emitSyn (t : Tcb) (seg : Seg) : List Tcb :=
+  if seg.syn && !seg.fin && seg.ack.isNone && seg.seq == t.iss && seg.text.isEmpty &&
+      seg.wscale.all (· ≤ 14) then
+    [{ t with ourScale := seg.wscale.map (·.toNat), rcvWnd := max t.rcvWnd seg.wnd.toNat }]
+  else []
+
+/-- Our SYN,ACK, `<SEQ=ISS><ACK=RCV.NXT><CTL=SYN,ACK>`, while our SYN is
+unacknowledged (§3.10.7.2, §3.10.7.3). It may carry a window-scale option
+only if the peer's SYN did (RFC 7323 §1.3), and its window goes unscaled. -/
+def emitSynAck (t : Tcb) (seg : Seg) : List Tcb :=
+  if !t.synAcked && !seg.fin && seg.ack == some t.rcvNxt && seg.seq == t.iss &&
+      seg.text.isEmpty && seg.wscale.all (· ≤ 14) && (t.peerScale.isSome || seg.wscale.isNone) then
+    let t := if t.peerScale.isSome then { t with ourScale := seg.wscale.map (·.toNat) } else t
+    (t.advertise seg.wnd.toNat 1).toList
+  else []
+
+/-- Any other segment: it acknowledges RCV.NXT, carries no SYN and no MSS
+or window-scale option (both are for SYNs, §3.2 and RFC 7323 §2.2), and is
+one of:
+
+- **queued octets**, at most the send MSS of them (§3.7.1, MUST-16),
+  starting from the first queued octet up to SND.NXT. Octets up to SND.NXT
+  are a retransmission, allowed whatever the window (MAY-7). Octets past
+  it must lie within SND.UNA + SND.WND, or be a single octet while SND.WND
+  is zero, a zero-window probe (§3.8.6.1). Octets go only once
+  synchronized: before then §3.10.2 queues them for after ESTABLISHED;
+- **our FIN**, after the last queued octet, once CLOSE has queued it;
+- **an ACK**, with no text, `<SEQ=SND.NXT><ACK=RCV.NXT><CTL=ACK>`;
+- **a keep-alive** (§3.8.4), once synchronized, at SND.NXT − 1, with one
+  garbage octet if nothing is outstanding (MAY-6) or none.
+
+Sending octets or a FIN past SND.NXT advances it. The window field is
+scaled by Rcv.Wind.Shift (RFC 7323 §2.3), and recorded as `advertise`
+does. -/
+def emitAck (t : Tcb) (seg : Seg) : List Tcb :=
+  if seg.ack != some t.rcvNxt || seg.mss.isSome || seg.wscale.isSome then [] else
+  let ds := t.dataStart
+  let q := t.sendQueue
+  let n := seg.text.length
+  -- Octets from the first queued one to SND.NXT, our FIN included.
+  let sent := SeqNum.dist ds t.sndNxt
+  let off := SeqNum.dist ds seg.seq
+  let keepAlive := t.state.synchronized && seg.seq == t.sndNxt.sub 1 && !seg.fin && n ≤ 1 &&
+    (n == 0 || t.sndUna == t.sndNxt)
+  let fromQueue := off ≤ sent && (n == 0 || off + n ≤ q.length) &&
+    seg.text == (q.drop off).take n && (n != 0 || seg.fin || seg.seq == t.sndNxt)
+  let finOk := !seg.fin || (t.state.finQueued && off + n == q.length)
+  let textOk := n == 0 || (t.state.synchronized && n ≤ t.sndMss)
+  let wnd := t.sndWnd.getD 0
+  let windowOk := off + n ≤ sent || SeqNum.dist t.sndUna ds + off + n ≤ wnd ||
+    (t.sndWnd == some 0 && n == 1 && off == sent)
+  if keepAlive || (fromQueue && finOk && textOk && windowOk) then
+    let endOff := off + n + (if seg.fin then 1 else 0)
+    let t := if !keepAlive && sent < endOff then { t with sndNxt := ds.add endOff } else t
+    (t.advertise (seg.wnd.toNat <<< t.rcvShift) (2 ^ t.rcvShift)).toList
+  else []
+
+/-- A segment the TCB allows, as the module's note on sending lists. An
+RST is never sent but as owed, and never in CLOSED or LISTEN. -/
+def emit (t : Tcb) (seg : Seg) : List Tcb :=
+  if seg.rst then [] else
+  match t.state with
+  | .closed | .listen => []
+  | .synSent => t.emitSyn seg
+  | _ => if seg.syn then t.emitSynAck seg else t.emitAck seg
+
+/-- Send `p`: a segment owed, or one the TCB allows. -/
+def transmit (t : Tcb) (p : Packet) : List Tcb :=
+  (if t.owed.contains p then [{ t with owed := t.owed.erase p }] else []) ++
+    (if t.sends p then t.emit p.seg else [])
+
+/-! ## SEGMENT ARRIVES in LISTEN (§3.10.7.2) -/
+
+/-- A segment for a TCB in LISTEN.
+
+- An RST is ignored.
+- An ACK is answered with `<SEQ=SEG.ACK><CTL=RST>`.
+- A SYN sets RCV.NXT to SEG.SEQ + 1 and IRS to SEG.SEQ, selects the ISS
+  the label gives, sets SND.NXT to ISS + 1 and SND.UNA to ISS, fills in
+  the remote socket and the local address, and enters SYN-RECEIVED, where
+  the SYN,ACK may be sent. The SYN's other control and text "will be
+  processed in the SYN-RECEIVED state", where a segment without an ACK is
+  dropped at the fifth step: they are dropped here. SND.WND, SND.WL1 and
+  SND.WL2 stay unset: no RFC sets them from the SYN.
+- Anything else is dropped. -/
+def arriveListen (t : Tcb) (p : Packet) (iss : SeqNum) : List Tcb :=
+  let seg := p.seg
+  if !t.localSocket.matches p.dst then []
+  else if seg.rst then [t]
+  else if let some ack := seg.ack then [t.owe (p.resetFor ack)]
+  else if seg.syn then
+    [{ t with
+        state := .synReceived, localSocket := { t.localSocket with addr := some p.dst.addr },
+        remote := some p.src, irs := seg.seq, rcvNxt := seg.seq.add 1,
+        iss, sndUna := iss, sndNxt := iss.add 1, synAcked := false, sndWnd := none,
+        maxSndWnd := seg.wnd.toNat,
+        sndMss := seg.sendMss p.src.addr, peerScale := seg.scale }]
+  else [t]
+
+/-! ## SEGMENT ARRIVES in the other states (§3.10.7.4)
+
+Processing runs in the RFC's steps. Each step either ends processing with
+the TCB as it stands (`Phase.done`), or passes it on (`Phase.more`); a step
+with a choice passes on several. -/
+
+/-- Where a step leaves processing. -/
+inductive Phase where
+  | done (t : Tcb)
+  | more (t : Tcb)
+
+def Phase.tcb : Phase → Tcb
+  | .done t | .more t => t
+
+/-- Run `f` on every TCB still being processed. -/
+def andThen (ps : List Phase) (f : Tcb → List Phase) : List Phase :=
+  ps.flatMap fun
+    | .done t => [.done t]
+    | .more t => f t
+
+/-- Whether `x` lies in the receive window. -/
+def inWindow (t : Tcb) (x : SeqNum) : Bool :=
+  SeqNum.sle t.rcvNxt x && SeqNum.slt x (t.rcvNxt.add t.rcvWnd)
+
+/-- The acceptability test of Table 6 (§3.10.7.4, first step). -/
+def acceptable (t : Tcb) (seg : Seg) : Bool :=
+  if seg.len == 0 then
+    if t.rcvWnd == 0 then seg.seq == t.rcvNxt else t.inWindow seg.seq
+  else if t.rcvWnd == 0 then false
+  else t.inWindow seg.seq || t.inWindow (seg.seq.add (seg.len - 1))
+
+/-- What of an acceptable segment lies in the window: "trimming off any
+portions that lie outside the window (including SYN and FIN)" (§3.10.7.4,
+first step). -/
+structure Trimmed where
+  /-- How far past RCV.NXT the text kept starts. -/
+  off : Nat
+  /-- The text in the window. -/
+  text : List UInt8
+  /-- Whether the segment's FIN lies in the window. -/
+  fin : Bool
+  /-- The FIN's sequence number: just past all of the segment's text. -/
+  finSeq : SeqNum
+
+/-- Trim `seg` to the window. -/
+def trim (t : Tcb) (seg : Seg) : Trimmed :=
+  let textStart := if seg.syn then seg.seq.add 1 else seg.seq
+  let finSeq := textStart.add seg.text.length
+  -- Octets before RCV.NXT are old; the rest start `off` past it.
+  let (skip, off) :=
+    if SeqNum.sle t.rcvNxt textStart then (0, SeqNum.dist t.rcvNxt textStart)
+    else (SeqNum.dist textStart t.rcvNxt, 0)
+  { off, text := (seg.text.drop skip).take (t.rcvWnd - off),
+    fin := seg.fin && t.inWindow finSeq, finSeq }
+
+/-- First, check the sequence number. An unacceptable segment is dropped,
+answered with an ACK unless it is an RST. "If the RCV.WND is zero, no
+segments will be acceptable, but special allowance should be made to
+accept valid ACKs, URGs, and RSTs": a segment at RCV.NXT with a zero
+window may be dropped, or processed with its text and FIN trimmed off. -/
+def checkSeq (t : Tcb) (seg : Seg) : List Phase :=
+  if t.acceptable seg then [.more t]
+  else if seg.rst then [.done t]
+  else if t.rcvWnd == 0 && seg.seq == t.rcvNxt then [.done t, .more t]
+  else [.done t]
+
+/-- Reset the connection: an RST at RCV.NXT, or a SYN in SYN-RECEIVED.
+SYN-RECEIVED returns to LISTEN if it came from there, and is otherwise
+deleted, as every other state is. With a CLOSE queued it is deleted: the
+CLOSE ended the LISTEN it came from (§3.10.4). -/
+def resetConnection (t : Tcb) : Tcb :=
+  match t.state, t.origin with
+  | .synReceived, .passive l => if t.closeQueued then t.deleted else listening l t.owed
+  | _, _ => t.deleted
+
+/-- Second, check the RST bit, by RFC 5961's checks: out of the window,
+dropped (the first step); at RCV.NXT, the connection is reset ("TCP
+endpoints MUST reset the connection"); elsewhere in the window, a
+challenge ACK, and the segment is dropped. -/
+def checkRst (seg : Seg) (t : Tcb) : List Phase :=
+  if !seg.rst then [.more t]
+  else if seg.seq == t.rcvNxt then [.done t.resetConnection]
+  else [.done t]
+
+/-- Fourth, check the SYN bit (the third, security, never fails). In
+SYN-RECEIVED from a passive OPEN, "return this connection to the LISTEN
+state and return" (RFC 1122 §4.2.2.20 (e)). Otherwise, as RFC 5961 asks,
+"if the SYN bit is set, irrespective of the sequence number, TCP
+endpoints MUST send a "challenge ACK"", and drop the segment. -/
+def checkSyn (seg : Seg) (t : Tcb) : List Phase :=
+  if !seg.syn then [.more t]
+  else match t.state, t.origin with
+    | .synReceived, .passive _ => [.done t.resetConnection]
+    | _, _ => [.done t]
+
+/-- ESTABLISHED's processing of the ACK field, which the other states
+share (§3.10.7.4, fifth step).
+
+- An ACK of something not yet sent (SEG.ACK > SND.NXT) is answered with an
+  ACK, and the segment dropped.
+- SND.UNA < SEG.ACK =< SND.NXT sets SND.UNA to SEG.ACK and removes the
+  octets, and our SYN or FIN, that it acknowledges.
+- SND.UNA =< SEG.ACK =< SND.NXT updates the window, "If (SND.WL1 < SEG.SEQ
+  or (SND.WL1 = SEG.SEQ and SND.WL2 =< SEG.ACK))", or if SND.WND is unset.
+- FIN-WAIT-1 enters FIN-WAIT-2 once our FIN is acknowledged, and CLOSING
+  enters TIME-WAIT ("otherwise, ignore the segment").
+- LAST-ACK: "If our FIN is now acknowledged, delete the TCB, enter the
+  CLOSED state, and return." With octets still queued from CLOSE-WAIT, an
+  ACK of some of them advances SND.UNA, as in every other state.
+- TIME-WAIT: "The only thing that can arrive in this state is a
+  retransmission of the remote FIN. Acknowledge it, and restart the 2 MSL
+  timeout." Every segment that reaches this step restarts it. A
+  retransmitted FIN itself lies before RCV.NXT, so the first step drops
+  it, and, as that step says nothing of the timer, does not restart it. -/
+def ackEstablished (now : Instant) (seg : Seg) (t : Tcb) (ack : SeqNum) : List Phase :=
+  if SeqNum.slt t.sndNxt ack then [.done t] else
+  let finAcked := t.state.finQueued && ack == t.dataEnd.add 1
+  let t1 :=
+    if SeqNum.slt t.sndUna ack then
+      let n := if finAcked then t.sendQueue.length
+        else min t.sendQueue.length (SeqNum.dist t.dataStart ack)
+      { t with sndUna := ack, sendQueue := t.sendQueue.drop n, synAcked := true }
+    else t
+  let fresh := t.sndWnd.isNone || SeqNum.slt t.sndWl1 seg.seq ||
+    (t.sndWl1 == seg.seq && SeqNum.sle t.sndWl2 ack)
+  let t2 :=
+    if SeqNum.sle t.sndUna ack && fresh then
+      t1.takeWindow (seg.wnd.toNat <<< t.sndShift) seg.seq ack
+    else t1
+  match t2.state with
+  | .finWait1 => [.more (if finAcked then { t2 with state := .finWait2 } else t2)]
+  | .closing => if finAcked then [.more { t2 with state := .timeWait, timeWaitFrom := now }]
+    else [.done t2]
+  | .lastAck => if finAcked then [.done t2.deleted] else [.more t2]
+  | .timeWait => [.more { t2 with timeWaitFrom := now }]
+  | _ => [.more t2]
+
+/-- Fifth, check the ACK field. Without one, the segment is dropped.
+
+- RFC 5961's check (MAY-12), allowed and not required: an ACK outside
+  "((SND.UNA - MAX.SND.WND) =< SEG.ACK =< SND.NXT)" may discard the
+  segment. Below SND.UNA but within MAX.SND.WND of it, the ACK is a
+  duplicate, ignored, and the segment processed on.
+- SYN-RECEIVED: "If SND.UNA < SEG.ACK =< SND.NXT, then enter ESTABLISHED
+  state and continue processing with the variables below set to: SND.WND
+  <- SEG.WND, SND.WL1 <- SEG.SEQ, SND.WL2 <- SEG.ACK". A CLOSE queued in
+  SYN-RECEIVED is carried out on entering ESTABLISHED, which enters
+  FIN-WAIT-1; relaxed (`closeAfterSynAcked`), once the segment has been
+  processed. An unacceptable ACK is answered with `<SEQ=SEG.ACK><CTL=RST>`.
+- Every other state: `ackEstablished`. -/
+def checkAck (rs : List Relaxation) (now : Instant) (p : Packet) (t : Tcb) : List Phase :=
+  let seg := p.seg
+  match seg.ack with
+  | none => [.done t]
+  | some ack =>
+    let old := if SeqNum.slt ack (t.sndUna.sub t.maxSndWnd) then [Phase.done t] else []
+    old ++ match t.state with
+      | .synReceived =>
+        if SeqNum.slt t.sndUna ack && SeqNum.sle ack t.sndNxt then
+          let est :=
+            if t.closeQueued && !rs.contains .closeAfterSynAcked then
+              { t with state := .finWait1, closeQueued := false }
+            else { t with state := .established }
+          let est := est.takeWindow (seg.wnd.toNat <<< est.sndShift) seg.seq ack
+          ackEstablished now seg est ack
+        else [.done (t.owe (p.resetFor ack))]
+      | _ => ackEstablished now seg t ack
+
+/-- Fill the octets not yet held with `bytes`, from the start. -/
+def fill : List (Option UInt8) → List UInt8 → List (Option UInt8)
+  | held, [] => held
+  | [], b :: bs => some b :: fill [] bs
+  | h :: held, b :: bs => (match h with | some x => some x | none => some b) :: fill held bs
+
+/-- Hold `bytes`, `off` octets past RCV.NXT, keeping any octet already held
+(§3.10: "we reconstruct the segment to contain just the new data"). -/
+def overlay (held : List (Option UInt8)) (off : Nat) (bytes : List UInt8) :
+    List (Option UInt8) :=
+  if bytes.isEmpty then held
+  else
+    let padded := held ++ List.replicate (off - held.length) none
+    padded.take off ++ fill (padded.drop off) bytes
+
+/-- The octets held from RCV.NXT on without a gap, and the rest. -/
+def contiguous : List (Option UInt8) → List UInt8 × List (Option UInt8)
+  | some b :: rest =>
+    let (bs, r) := contiguous rest
+    (b :: bs, r)
+  | rest => ([], rest)
+
+/-- Take the octets held from RCV.NXT on: "it advances RCV.NXT over the
+data accepted, and adjusts RCV.WND", so that RCV.NXT + RCV.WND stays. -/
+def deliver (t : Tcb) : Tcb :=
+  let (ready, rest) := contiguous t.held
+  { t with received := t.received ++ ready, held := rest,
+           rcvNxt := t.rcvNxt.add ready.length, rcvWnd := t.rcvWnd - ready.length }
+
+/-- Seventh, process the segment text (the sixth, URG, is left out with
+urgent data). In ESTABLISHED, FIN-WAIT-1 and FIN-WAIT-2, text at RCV.NXT
+is taken, with any held text it joins. Text past RCV.NXT "SHOULD be held
+for later processing" (SHLD-31), and may be dropped (RFC 1122 §4.2.2.20).
+The ACK this owes may go in any later send step. In the other states,
+"Ignore the segment text". -/
+def processText (tr : Trimmed) (t : Tcb) : List Phase :=
+  if !t.state.takesText then [.more t]
+  else if tr.off == 0 || tr.text.isEmpty then
+    [.more (deliver { t with held := overlay t.held 0 tr.text })]
+  else [.more (deliver { t with held := overlay t.held tr.off tr.text }), .more t]
+
+/-- Eighth, check the FIN bit, if the FIN lies in the window and all text
+before it has been taken: advance RCV.NXT over it, and
+
+- ESTABLISHED enters CLOSE-WAIT;
+- FIN-WAIT-1, our FIN not yet acknowledged (or the fifth step would have
+  entered FIN-WAIT-2), enters CLOSING;
+- FIN-WAIT-2 enters TIME-WAIT, starting the time-wait timer;
+- TIME-WAIT restarts it;
+- the others stay. -/
+def processFin (now : Instant) (tr : Trimmed) (t : Tcb) : List Phase :=
+  if !tr.fin || tr.finSeq != t.rcvNxt then [.more t] else
+  let t := { t with rcvNxt := t.rcvNxt.add 1, rcvWnd := t.rcvWnd - 1 }
+  match t.state with
+  | .established => [.done { t with state := .closeWait }]
+  | .finWait1 => [.done { t with state := .closing }]
+  | .finWait2 | .timeWait => [.done { t with state := .timeWait, timeWaitFrom := now }]
+  | _ => [.done t]
+
+/-- Relaxed (`closeAfterSynAcked`), a CLOSE queued in SYN-RECEIVED is
+carried out once the segment that left it has been processed: ESTABLISHED
+enters FIN-WAIT-1, and CLOSE-WAIT, after the peer's FIN, LAST-ACK. -/
+def carryOutClose (rs : List Relaxation) (t : Tcb) : Tcb :=
+  if t.closeQueued && rs.contains .closeAfterSynAcked then
+    match t.state with
+    | .established => { t with state := .finWait1, closeQueued := false }
+    | .closeWait => { t with state := .lastAck, closeQueued := false }
+    | _ => t
+  else t
+
+/-- A segment for a TCB in SYN-RECEIVED or a synchronized state. -/
+def arriveOther (rs : List Relaxation) (now : Instant) (t : Tcb) (p : Packet) : List Tcb :=
+  let seg := p.seg
+  let tr := t.trim seg
+  let ps := t.checkSeq seg
+  let ps := andThen ps (checkRst seg)
+  let ps := andThen ps (checkSyn seg)
+  let ps := andThen ps (checkAck rs now p)
+  let ps := andThen ps (processText tr)
+  let ps := andThen ps (processFin now tr)
+  ps.map fun ph => carryOutClose rs ph.tcb
+
+/-! ## SEGMENT ARRIVES in SYN-SENT (§3.10.7.3) -/
+
+/-- A segment for a TCB in SYN-SENT.
+
+1. An ACK with SEG.ACK =< ISS or SEG.ACK > SND.NXT is answered with
+   `<SEQ=SEG.ACK><CTL=RST>`, unless the segment is an RST, and the
+   segment dropped.
+2. An RST with an acceptable ACK deletes the TCB; without an ACK it is
+   dropped. RFC 5961's check of the RST against RCV.NXT is left out: in
+   SYN-SENT there is no RCV.NXT yet.
+3. A SYN sets RCV.NXT to SEG.SEQ + 1 and IRS to SEG.SEQ, and takes the
+   peer's MSS and window-scale options. With an ACK, SND.UNA advances to
+   SEG.ACK, the connection enters ESTABLISHED, setting SND.WND, SND.WL1
+   and SND.WL2 as RFC 1122 §4.2.2.20 (c) asks, and processing continues
+   at the sixth step of §3.10.7.4. Without one, it enters SYN-RECEIVED,
+   setting the same, and its text is queued for after ESTABLISHED: held,
+   or dropped, as text out of order is.
+4. Anything else is dropped. -/
+def arriveSynSent (now : Instant) (t : Tcb) (p : Packet) : List Tcb :=
+  let seg := p.seg
+  let badAck := match seg.ack with
+    | some ack => SeqNum.sle ack t.iss || SeqNum.slt t.sndNxt ack
+    | none => false
+  if badAck then
+    if seg.rst then [t] else [t.owe (p.resetFor (seg.ack.getD ⟨0⟩))]
+  else if seg.rst then
+    if seg.ack.isSome then [t.deleted] else [t]
+  else if seg.syn then
+    let t1 := { t with irs := seg.seq, rcvNxt := seg.seq.add 1,
+                       sndMss := seg.sendMss p.src.addr, peerScale := seg.scale }
+    match seg.ack with
+    | some ack =>
+      let t2 := { t1 with
+        state := .established, sndUna := ack, synAcked := true,
+        sendQueue := t1.sendQueue.drop (SeqNum.dist (t1.iss.add 1) ack) }
+      let t2 := t2.takeWindow seg.wnd.toNat seg.seq ack
+      let tr := t2.trim seg
+      let ps := andThen [Phase.more t2] (processText tr)
+      let ps := andThen ps (processFin now tr)
+      ps.map (·.tcb)
+    | none =>
+      let t2 := { t1 with state := .synReceived }.takeWindow seg.wnd.toNat seg.seq t1.iss
+      let tr := t2.trim seg
+      if tr.text.isEmpty then [t2] else [{ t2 with held := overlay [] tr.off tr.text }, t2]
+  else [t]
+
+/-- SEGMENT ARRIVES (§3.10.7), with the ISS the label gives for a SYN in
+LISTEN. A segment that is not for the connection is no event of it. In
+CLOSED there is no connection: §3.10.7.1 is the interface's. -/
+def arrive (rs : List Relaxation) (now : Instant) (t : Tcb) (p : Packet) (iss : SeqNum) :
+    List Tcb :=
+  match t.state with
+  | .closed => []
+  | .listen => t.arriveListen p iss
+  | .synSent => if t.receives p then t.arriveSynSent now p else []
+  | _ => if t.receives p then t.arriveOther rs now p else []
+
+/-! ## Timeouts (§3.10.8) -/
+
+/-- A timeout at `now`.
+
+- USER TIMEOUT: "For any state if the user timeout expires, flush all
+  queues, ... delete the TCB, enter the CLOSED state". The user sets the
+  timeout, so it may expire at any time.
+- RETRANSMISSION TIMEOUT: the retransmission it calls for is a send step,
+  which the spec allows at any time, so it changes nothing.
+- TIME-WAIT TIMEOUT: only in TIME-WAIT, and only 2×MSL after it began or
+  last restarted. "When a connection is closed actively, it MUST linger in
+  the TIME-WAIT state for a time 2xMSL" (§3.6.1, MUST-13). -/
+def timeout (now : Instant) (t : Tcb) : Timeout → List Tcb
+  | .user => if t.state == .closed then [t] else [t.deleted]
+  | .retransmission => [t]
+  | .timeWait =>
+    if t.state == .timeWait && t.timeWaitFrom + msl * 2 ≤ now then [t.deleted] else []
+
+end Tcb
+
+/-! ## Labels and steps -/
+
+/-- An event of §3.10, with what a user call returned. -/
+inductive Event where
+  /-- A passive OPEN on a local socket. -/
+  | openPassive (localSocket : LocalSocket) (result : Except Error Unit)
+  /-- An active OPEN from a local endpoint to the remote socket, if one is
+  given, with the ISS the endpoint selects. -/
+  | openActive (localEp : Endpoint) (remote : Option Endpoint) (iss : SeqNum)
+      (result : Except Error Unit)
+  /-- A SEND of the octets it queued. -/
+  | send (data : List UInt8) (result : Except Error Unit)
+  /-- A RECEIVE, and the octets it returned. -/
+  | receive (result : Except Error (List UInt8))
+  | close (result : Except Error Unit)
+  | abort (result : Except Error Unit)
+  | status (result : Except Error State)
+  /-- A segment arrives, with the ISS a SYN in LISTEN selects. -/
+  | arrive (p : Packet) (iss : SeqNum)
+  /-- A segment is sent. -/
+  | transmit (p : Packet)
+  | timeout (kind : Timeout)
+
+/-- An event at an instant. -/
+structure Label where
+  now : Instant
+  event : Event
+
+/-- The relaxations smollet keeps: the departures from RFC 9293 that an
+ADR keeps for good. `Socket.refines` (slice 6) is stated against these. -/
+def kept : List Relaxation := [.closeAfterSynAcked]
+
+/-- Every TCB the spec may reach from `t` on `l`, with the relaxations `rs`
+enabled. -/
+def next (rs : List Relaxation) (t : Tcb) (l : Label) : List Tcb :=
+  match l.event with
+  | .openPassive ls r => t.openPassive ls r
+  | .openActive le remote iss r => t.openActive le remote iss r
+  | .send data r => t.send data r
+  | .receive r => t.receive r
+  | .close r => t.close rs r
+  | .abort r => t.abort r
+  | .status r => t.status r
+  | .arrive p iss => t.arrive rs l.now p iss
+  | .transmit p => t.transmit p
+  | .timeout k => t.timeout l.now k
+
+/-- The spec, with the relaxations `rs`, steps from `t` to `t'` on `l`. -/
+def Step (rs : List Relaxation) (t : Tcb) (l : Label) (t' : Tcb) : Prop := t' ∈ next rs t l
+
+instance (rs : List Relaxation) (t : Tcb) (l : Label) (t' : Tcb) : Decidable (Step rs t l t') :=
+  inferInstanceAs (Decidable (t' ∈ next rs t l))
+
+end Smollet.Spec

@@ -10,6 +10,7 @@ import Tests.Interface
 import Tests.InterfaceIPv6
 import Tests.Stack
 import Tests.Socket
+import Tests.Spec
 
 open Smollet.Tests in
 def main : IO UInt32 :=
@@ -23,4 +24,4 @@ def main : IO UInt32 :=
     ("vectors", Replay.suite), ("engine", Engine.suite),
     ("invariants", Invariants.suite), ("interface", Interface.suite),
     ("interface over ipv6", InterfaceIPv6.suite),
-    ("stack", Stack.suite), ("socket api", Socket.suite)]
+    ("stack", Stack.suite), ("socket api", Socket.suite), ("rfc 9293 spec", Spec.suite)]
