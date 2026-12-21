@@ -13,7 +13,8 @@ is out of the engine, and so is not a relaxation (below, and ADR 0018).
 Amended in M4's second slice: a labelled step shows a list of labels,
 and a refused call is a labelled step too; `Spec.follow` takes the
 relaxations and the successors to keep; the spec allows RFC 793's RST
-check beside RFC 5961's, as the engine makes it (below).
+check beside RFC 5961's, as the engine makes it; two relaxations join
+the list (ADR 0019, ADR 0020) (below).
 
 Names below marked *proposed* do not exist yet: M4's slices add them.
 
@@ -252,6 +253,14 @@ The list starts with what ADR 0014 keeps:
     closed first on the wire, so the exchange stays consistent. The
     witness is `close` in SYN-RECEIVED, then a segment with FIN that
     acknowledges our SYN, then STATUS, which reports LAST-ACK.
+
+The second slice's check added two, each witnessed by an engine trace
+from `Socket.new` that `Spec.kept` follows and `kept.erase r` does not:
+
+- **SYN-RECEIVED checks the ACK before the sequence number** (ADR 0019),
+  as §3.5.2 gives the reset, against §3.10.7.4's first step.
+- **Text on a SYN,ACK is dropped** (ADR 0020), against §3.10.7.3's
+  "continue processing at the sixth step".
 
 **`CLOSE_DELAY` (settled: fixed, #89).** MUST-13 made this a bug under
 ADR 0013, unless an ADR kept it. The maintainer chose to fix it, so it
