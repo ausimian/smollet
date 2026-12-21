@@ -206,8 +206,10 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
 
 M4 (refinement against RFC 9293, ADR 0017, #94) is under way on the
 `m4` branch, in six slices, each its own PR into `m4`; `m4` merges to
-`main` when M4 is done. Fixes M4 finds in the engine go to `main` in PRs
-of their own (ADR 0013), and `m4` takes `main` in by merge, not rebase.
+`main` when M4 is done. Fixes M4 finds in the engine go into `m4` too,
+each with its issue and in a PR of its own (ADR 0013), and close their
+issues when `m4` reaches `main`. Anything that does land on `main` comes
+into `m4` by merge, not rebase.
 
 1. Merged into `m4`: the spec, `Smollet.Spec.Rfc9293`: RFC 9293 §3.10 as an
    executable relation, `Spec.next rs t l` listing every TCB reachable
@@ -240,9 +242,9 @@ of their own (ADR 0013), and `m4` takes `main` in by merge, not rebase.
    engine does not make, now allowed: RFC 793's RST check, and TIME-WAIT
    restarting on the retransmitted FIN. Three departures are kept as
    relaxations, with engine traces as their necessity witnesses (ADR
-   0019, ADR 0020, ADR 0021), and three engine bugs are filed for
-   `main` (#98, #99, #100). `bind` is a step only in CLOSED. No
-   simulation proofs yet.
+   0019, ADR 0020, ADR 0021), and three engine bugs are filed (#98,
+   #99, #100). `bind` is a step only in CLOSED. No simulation proofs
+   yet.
 
 Next: slice 3, the user calls (OPEN, SEND, RECEIVE, CLOSE, ABORT and
 STATUS).
