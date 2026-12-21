@@ -203,6 +203,19 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
     `sndWl2`), where smoltcp takes every acceptable segment's window. A
     state decoded from a vector takes its window from an older segment,
     so the next segment's window is taken. No vector step changes.
+13. Merged: #102. `Socket.closeErrorCheck` gives the error RFC 9293
+    §3.10.4 answers a CLOSE that changes nothing: `invalidState` in
+    CLOSED, `closing` in CLOSING, LAST-ACK and TIME-WAIT, where smoltcp's
+    `close` answers nothing. `close` itself is unchanged, so `Step` and
+    the proofs are. `Tests/Departures.lean` lists the five vector steps
+    in each set that close in those states.
+14. Merged: #103. `Socket.listen` refuses a socket already in LISTEN
+    (`invalidState`), as it refuses every open state, where smoltcp
+    succeeds again on the same endpoint. RFC 9293 §3.10.1 gives a
+    passive OPEN in LISTEN no answer; M4's spec reads it as "connection
+    already exists", like the other states. `Interface.startListening`
+    never calls it on a listening template. `Tests/Departures.lean`
+    lists `test_listen_twice` step 1 in each set.
 
 M4 (refinement against RFC 9293, ADR 0017, #94) is under way on the
 `m4` branch, in six slices, each its own PR into `m4`; `m4` merges to

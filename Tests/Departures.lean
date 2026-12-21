@@ -75,6 +75,16 @@ private def timeWaitSteps : List (String × Nat × Nat × Bool × Bool) := [
   ("test_time_wait_no_window_update", 3, 0, false, true),
   ("test_time_wait_retransmit", 3, 5000000, true, true)]
 
+/-- The steps that close a socket where CLOSE changes nothing, and the
+error RFC 9293 §3.10.4 answers there, where smoltcp's `close` answers
+nothing (#102). -/
+private def closeErrors : List (String × Nat × String) := [
+  ("test_closed_close", 0, "invalid_state"),
+  ("test_syn_sent_close", 0, "invalid_state"),
+  ("test_closing_close", 1, "closing"),
+  ("test_last_ack_close", 1, "closing"),
+  ("test_time_wait_close", 1, "closing")]
+
 /-- Every departure, in both vector sets where both show it. -/
 def departures : List Departure :=
   featureSets.flatMap fun set =>
@@ -82,7 +92,7 @@ def departures : List Departure :=
       instead := "close stays in SYN-RECEIVED until our SYN is acknowledged, rather than \
         moving to FIN-WAIT-1",
       state := Json.mkObj [("state", "syn_received"), ("observed", closeQueuedObserved)] } ::
-    timeWaitSteps.map fun (test, step, start, timer, pollAt) =>
+    (timeWaitSteps.map fun (test, step, start, timer, pollAt) =>
       let expiry := start + 240000000
       { set := set.name, test, socket := 0, step, issue := 89,
         instead := "TIME-WAIT lasts 2×MSL, 240 s, rather than smoltcp's 10 s",
@@ -91,7 +101,18 @@ def departures : List Departure :=
             else []) ++
           (if pollAt then
             [("observed", Json.mkObj [("poll_at", Json.mkObj [("kind", "time"), ("at", expiry)])])]
-            else [])) }
+            else [])) }) ++
+    (closeErrors.map fun (test, step, error) =>
+      { set := set.name, test, socket := 0, step, issue := 102,
+        instead := s!"close answers RFC 9293's error, {error}, rather than nothing",
+        state := Json.mkObj [],
+        action := some (.call 0 "close" (Json.mkObj []) (Json.mkObj [("error", error)])) }) ++
+    [{ set := set.name, test := "test_listen_twice", socket := 0, step := 1, issue := 103,
+       instead := "listen in LISTEN answers invalid_state, rather than ok",
+       state := Json.mkObj [],
+       action := some (.call 0 "listen"
+         (Json.mkObj [("local", Json.mkObj [("addr", Json.null), ("port", (80 : Nat))])])
+         (Json.mkObj [("error", "invalid_state")])) }]
 
 /-- The departures in one vector socket. -/
 def of (set test : String) (socket : Nat) : List Departure :=

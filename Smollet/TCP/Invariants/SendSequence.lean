@@ -682,9 +682,8 @@ theorem Step.sendSequence {s s' : Socket} (h : Step s s')
   | prepare => exact prepare_sendBound hs
   | dispatch => exact dispatch_sendBound hL hs
   | listen h =>
-    rcases listen_ok h with rfl | ⟨_, rfl⟩
-    · exact hs
-    · exact Or.inl rfl
+    obtain ⟨_, rfl⟩ := listen_ok h
+    exact Or.inl rfl
   | connect h =>
     obtain ⟨_, rfl⟩ := connect_ok h
     right

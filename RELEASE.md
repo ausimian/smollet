@@ -188,6 +188,15 @@
   0.14.0 takes it from every acceptable segment, so a segment delivered
   late could replace a newer window: a larger one sent data the peer had
   no room for, and a zero one stalled sending until a zero-window probe.
+- The TCP engine answers a CLOSE that changes nothing with RFC 9293's
+  error (`Socket.closeErrorCheck`): "connection does not exist" in
+  CLOSED, and "connection closing" in CLOSING, LAST-ACK and TIME-WAIT.
+  smoltcp 0.14.0's `close` answers nothing. The socket API is unchanged:
+  its `shutdown` and `close` already answer by the connection's state.
+- The TCP engine refuses to listen on a socket that is already listening
+  (`invalid_state`), as it refuses any other open socket. smoltcp 0.14.0's
+  `listen` succeeds again on the same endpoint. The socket API is
+  unchanged: listening on a listening server still changes its backlog.
 - A connection closed actively stays in TIME-WAIT for 2×MSL, 4 minutes, as
   RFC 9293 requires (MUST-13), rather than smoltcp 0.14.0's 10 s. A segment
   from the peer that restarts TIME-WAIT restarts the full 4 minutes. A
