@@ -321,6 +321,9 @@ def closeErrorName : CloseError → String
   | .invalidState => "invalid_state"
   | .closing => "closing"
 
+def abortErrorName : AbortError → String
+  | .invalidState => "invalid_state"
+
 /-- Answer a call by smoltcp's name, as the recorder encodes its result. -/
 def call (e : Engine) (name : String) (args : Json) : Except String (Engine × Json) := do
   let s := e.socket
@@ -366,7 +369,11 @@ def call (e : Engine) (name : String) (args : Json) : Except String (Engine × J
     match s.closeErrorCheck with
     | .ok () => unit s.close
     | .error er => pure (e, err (closeErrorName er))
-  | "abort" => unit s.abort
+  -- As for `close`: an error in CLOSED (#105).
+  | "abort" =>
+    match s.abortErrorCheck with
+    | .ok () => unit s.abort
+    | .error er => pure (e, err (abortErrorName er))
   | "reset" => unit s.reset
   | "set_timeout" => unit (s.setTimeout (← optField args "timeout" duration))
   | "set_ack_delay" => unit (s.setAckDelay (← optField args "delay" duration))

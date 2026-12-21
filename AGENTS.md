@@ -216,6 +216,10 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
     already exists", like the other states. `Interface.startListening`
     never calls it on a listening template. `Tests/Departures.lean`
     lists `test_listen_twice` step 1 in each set.
+15. Merged: #105. `Socket.abortErrorCheck` gives the error RFC 9293
+    §3.10.5 answers an ABORT in CLOSED, `invalidState`, where smoltcp's
+    `abort` answers nothing, as #102 did for CLOSE. `abort` itself is
+    unchanged. No vector step changes.
 
 M4 (refinement against RFC 9293, ADR 0017, #94) is under way on the
 `m4` branch, in six slices, each its own PR into `m4`; `m4` merges to

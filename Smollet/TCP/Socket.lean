@@ -221,6 +221,13 @@ inductive CloseError where
   | closing
   deriving DecidableEq, Repr
 
+/-- What an ABORT that changes nothing answers (RFC 9293 §3.10.5). smoltcp's
+`abort` answers nothing. -/
+inductive AbortError where
+  /-- CLOSED: "error: connection does not exist". -/
+  | invalidState
+  deriving DecidableEq, Repr
+
 def ackDelayDefault : Duration := .ofMillis 10
 
 /-- The MSS assumed until the peer sends one. -/
@@ -560,6 +567,26 @@ theorem close_of_closeErrorCheck {s : Socket} {e : CloseError} (h : s.closeError
 
 /-- Abort: the next dispatch sends an RST. -/
 def abort (s : Socket) : Socket := { s with state := .closed }
+
+/-- What ABORT answers, as RFC 9293 §3.10.5 gives it, where smoltcp's `abort`
+answers nothing: "error: connection does not exist" in CLOSED, whether or
+not an earlier abort's RST is still to go, and ok in every other state.
+Where this answers an error, `abort` changes nothing. -/
+def abortErrorCheck (s : Socket) : Except AbortError Unit :=
+  match s.state with
+  | .closed => .error .invalidState
+  | _ => .ok ()
+
+theorem abort_of_abortErrorCheck {s : Socket} {e : AbortError} (h : s.abortErrorCheck = .error e) :
+    s.abort = s := by
+  have hc : s.state = .closed := by
+    simp only [abortErrorCheck] at h
+    split at h
+    · assumption
+    · cases h
+  cases s
+  cases hc
+  rfl
 
 /-- Queue `data` to send, returning how much fit. -/
 def sendSlice (s : Socket) (data : ByteArray) : Except SendError (Socket × Nat) :=
