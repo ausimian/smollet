@@ -99,35 +99,18 @@ def window : Congestion → Nat
   | .none => usizeMax
   | .reno r => r.cwnd
 
-def onAck (c : Congestion) (len : Nat) : Congestion :=
-  match c with
+/-- Apply a Reno operation; no control is left as it is. -/
+@[inline] def map (f : Reno → Reno) : Congestion → Congestion
   | .none => .none
-  | .reno r => .reno (r.onAck len)
+  | .reno r => .reno (f r)
 
-def onDupAck (c : Congestion) (len : Nat) : Congestion :=
-  match c with
-  | .none => .none
-  | .reno r => .reno (r.onDupAck len)
-
-def onLoss (c : Congestion) (inFlight : Nat) : Congestion :=
-  match c with
-  | .none => .none
-  | .reno r => .reno (r.onLoss inFlight)
-
-def onRto (c : Congestion) (inFlight : Nat) : Congestion :=
-  match c with
-  | .none => .none
-  | .reno r => .reno (r.onRto inFlight)
-
-def setMss (c : Congestion) (mss : Nat) : Congestion :=
-  match c with
-  | .none => .none
-  | .reno r => .reno (r.setMss mss)
-
+def onAck (c : Congestion) (len : Nat) : Congestion := c.map (·.onAck len)
+def onDupAck (c : Congestion) (len : Nat) : Congestion := c.map (·.onDupAck len)
+def onLoss (c : Congestion) (inFlight : Nat) : Congestion := c.map (·.onLoss inFlight)
+def onRto (c : Congestion) (inFlight : Nat) : Congestion := c.map (·.onRto inFlight)
+def setMss (c : Congestion) (mss : Nat) : Congestion := c.map (·.setMss mss)
 def setRemoteWindow (c : Congestion) (window : Nat) : Congestion :=
-  match c with
-  | .none => .none
-  | .reno r => .reno (r.setRemoteWindow window)
+  c.map (·.setRemoteWindow window)
 
 end Congestion
 
