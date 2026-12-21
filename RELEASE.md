@@ -74,12 +74,20 @@
   enabled or not: a close in SYN-RECEIVED waits for the ACK of our SYN
   (ADR 0014), SYN-RECEIVED resets an unacceptable ACK before checking the
   sequence number (ADR 0019), text on a SYN,ACK is dropped (ADR 0020),
-  and the peer's MSS has a floor of 48 (ADR 0021). Urgent data is left
-  out (ADR 0018).
+  the peer's MSS has a floor of 48 (ADR 0021), unread octets can still be
+  read once both sides have closed or the connection is gone (ADR 0022),
+  abandoning a connection always sends an RST (ADR 0023), an active OPEN
+  in LISTEN is refused (ADR 0024), and so are SEND and RECEIVE before
+  ESTABLISHED (ADR 0025). Urgent data is left out (ADR 0018).
 - The engine's steps labelled with the RFC 9293 events they show
   (`Socket.LStep`), a relation between sockets and the spec's TCBs
   (`Socket.Refines`), and a check that follows every step of both vector
   sets through the spec.
+- A proof that the user calls refine the spec
+  (`Smollet.TCP.Refinement.Calls`): from a socket related to a TCB, what
+  OPEN, SEND, RECEIVE, CLOSE, ABORT and the setters do and answer is what
+  the spec, with the departures smollet keeps, allows (for transmit
+  buffers of at most 2³⁰ bytes).
 - A proof that every data segment the engine sends is the queued data at
   its sequence number, inside the peer's window but for zero-window probes
   and fast retransmissions (for transmit buffers of at most 2³⁰ bytes,

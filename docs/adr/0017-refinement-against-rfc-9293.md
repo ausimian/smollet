@@ -16,6 +16,11 @@ relaxations and the successors to keep; the spec allows RFC 793's RST
 check beside RFC 5961's, as the engine makes it; three relaxations join
 the list (ADR 0019, ADR 0020, ADR 0021) (below).
 
+Amended in M4's third slice: four relaxations join the list (ADR 0022 to
+ADR 0025); the spec keeps a closed connection's unread octets, and lets
+the RST of an abandoned connection carry an ACK and a window; and STATUS
+is in scope, by a theorem of its own (below).
+
 Names below marked *proposed* do not exist yet: M4's slices add them.
 
 ## Context
@@ -268,6 +273,19 @@ from `Socket.new` that `Spec.kept` follows and `kept.erase r` does not:
 - **The peer's MSS has a floor** (ADR 0021): an MSS option below 48 is
   taken as 48, and one of 0 as absent, against MUST-16.
 
+The third slice added the four that the user calls meet, each witnessed
+in the same way:
+
+- **Unread octets outlast the connection** (ADR 0022), against §3.10.3's
+  "connection closing" in CLOSING, LAST-ACK and TIME-WAIT, and against
+  the TCB's deletion.
+- **Abandoning a connection sends an RST** (ADR 0023), where §3.10.4,
+  §3.10.5 and §3.10.8 delete the TCB and send nothing.
+- **An active OPEN in LISTEN is refused** (ADR 0024), against §3.10.1's
+  change "from passive to active".
+- **SEND and RECEIVE are refused before ESTABLISHED** (ADR 0025), where
+  §3.10.2 and §3.10.3 queue them.
+
 **`CLOSE_DELAY` (settled: fixed, #89).** MUST-13 made this a bug under
 ADR 0013, unless an ADR kept it. The maintainer chose to fix it, so it
 is not a relaxation.
@@ -303,7 +321,12 @@ out:
   ICMP (§3.9.2.2);
 - how the ISS is chosen. The spec takes it from the step, as the engine
   takes it from `Context.isn`. RFC 6528 is the interface's;
-- STATUS, DiffServ and liveness.
+- DiffServ and liveness.
+
+STATUS is in scope, though no engine step shows it: `Socket.state` is a
+field, and reading it changes nothing. `refines_status` says that the
+state a socket is in is the one the spec's STATUS answers, or in CLOSED
+that the connection does not exist.
 
 A socket in LISTEN, and its move to SYN-RECEIVED, are in scope.
 `Step.lean`'s "by inspection" claim, that its steps are the only ways
@@ -357,6 +380,24 @@ which a FIN before RCV.NXT never reaches; another segment dropped there
 may restart it or not. The departures it found are listed in the test,
 and `bind`, which in SYN-RECEIVED would have changed whether the
 connection came from a passive OPEN, is a step only in CLOSED.
+
+The third slice settled the departures the user calls meet, and in each
+set 833 of the 835 steps are now followed. One is rejected, a FIN just
+past a zero window (slice 5), and one starts from the socket it leaves.
+Two more of the spec's readings changed:
+
+- After an RST the unread octets may be kept for a RECEIVE in CLOSED, or
+  flushed: §3.10.7.4's "should be flushed" carries no requirement ID. So a
+  deleted TCB may hold octets, and `Refines` relates them to the socket's
+  in every state.
+- The RST of an abandoned connection may carry an ACK of RCV.NXT, and any
+  window, neither of which a peer in a synchronized state reads. (A peer
+  in SYN-SENT checks the ACK first.) Its sequence number is exact.
+  An RST that answers a segment stays as the RFC gives it.
+
+`Refines` gained two parts that the calls need and the check had not
+asked for: nothing is received before ESTABLISHED, and a close is queued
+only in SYN-RECEIVED.
 
 **Slices**, each its own PR, as in M3:
 
