@@ -209,6 +209,13 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
     `close` answers nothing. `close` itself is unchanged, so `Step` and
     the proofs are. `Tests/Departures.lean` lists the five vector steps
     in each set that close in those states.
+14. Merged: #103. `Socket.listen` refuses a socket already in LISTEN
+    (`invalidState`), as it refuses every open state, where smoltcp
+    succeeds again on the same endpoint. RFC 9293 §3.10.1 gives a
+    passive OPEN in LISTEN no answer; M4's spec reads it as "connection
+    already exists", like the other states. `Interface.startListening`
+    never calls it on a listening template. `Tests/Departures.lean`
+    lists `test_listen_twice` step 1 in each set.
 
 Next: M4 (refinement against RFC 9293, ADR 0017, #94).
 

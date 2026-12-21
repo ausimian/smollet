@@ -604,9 +604,8 @@ theorem Step.receiveSequence {s s' : Socket} (h : Step s s') (hw : s.windowScale
   | prepare => exact prepare_receiveSequence hs
   | dispatch => exact dispatch_receiveSequence hw hs
   | listen h =>
-    rcases listen_ok h with rfl | ⟨_, rfl⟩
-    · exact hs
-    · simp [Socket.receiveSequence, Socket.reset]
+    obtain ⟨_, rfl⟩ := listen_ok h
+    simp [Socket.receiveSequence, Socket.reset]
   | connect h =>
     obtain ⟨_, rfl⟩ := connect_ok h
     simp [Socket.receiveSequence, Socket.reset, RingBuffer.clear]

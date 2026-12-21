@@ -70,9 +70,8 @@ theorem Step.assemblerWellFormed : Preserves (·.assemblerWellFormed) := by
   | prepare => exact prepare_assemblerWellFormed hs
   | dispatch => exact dispatch_assemblerWellFormed hs
   | listen h =>
-    rcases listen_ok h with rfl | ⟨_, rfl⟩
-    · exact hs
-    · simpa [Socket.assemblerWellFormed] using hreset
+    obtain ⟨_, rfl⟩ := listen_ok h
+    simpa [Socket.assemblerWellFormed] using hreset
   | connect h =>
     obtain ⟨_, rfl⟩ := connect_ok h; simpa [Socket.assemblerWellFormed] using hreset
   | sendSlice h => obtain ⟨_, _, rfl⟩ := sendSlice_ok h; exact hs
