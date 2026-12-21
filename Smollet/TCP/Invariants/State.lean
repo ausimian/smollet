@@ -168,9 +168,8 @@ theorem Step.tupleMatchesState : Preserves (·.tupleMatchesState) := by
   | prepare => exact prepare_tupleMatchesState hs
   | dispatch => exact dispatch_tupleMatchesState hs
   | listen h =>
-    rcases listen_ok h with rfl | ⟨hp, rfl⟩
-    · exact hs
-    · simp [Socket.tupleMatchesState, Socket.reset, hp]
+    obtain ⟨hp, rfl⟩ := listen_ok h
+    simp [Socket.tupleMatchesState, Socket.reset, hp]
   | connect h => obtain ⟨_, rfl⟩ := connect_ok h; simp [Socket.tupleMatchesState]
   | sendSlice h => obtain ⟨_, _, rfl⟩ := sendSlice_ok h; exact hs
   | recv h => obtain ⟨_, rfl⟩ := recv_ok h; exact hs
@@ -195,9 +194,8 @@ theorem Step.finMatchesState : Preserves (·.finMatchesState) := by
   | prepare => exact prepare_finMatchesState hs
   | dispatch => exact dispatch_finMatchesState hs
   | listen h =>
-    rcases listen_ok h with rfl | ⟨_, rfl⟩
-    · exact hs
-    · simp [Socket.finMatchesState, Socket.reset]
+    obtain ⟨_, rfl⟩ := listen_ok h
+    simp [Socket.finMatchesState, Socket.reset]
   | connect h => obtain ⟨_, rfl⟩ := connect_ok h; simp [Socket.finMatchesState, Socket.reset]
   | sendSlice h => obtain ⟨_, _, rfl⟩ := sendSlice_ok h; exact hs
   | recv h => obtain ⟨_, rfl⟩ := recv_ok h; exact hs

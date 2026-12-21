@@ -488,12 +488,12 @@ def reset (s : Socket) : Socket :=
     ackDelayTimer := .idle
     challengeAckTimer := ⟨0⟩ }
 
-/-- Listen for a connection on `ep`. Listening again on the same endpoint
-succeeds and changes nothing. -/
+/-- Listen for a connection on `ep`. Only a closed socket listens: one
+already listening is refused like any other open socket, where smoltcp's
+`listen` succeeds again on the same endpoint (#103). -/
 def listen (s : Socket) (ep : ListenEndpoint) : Except ListenError Socket :=
   if ep.port == 0 then .error .unaddressable
-  else if s.isOpen then
-    if s.state == .listen && s.listenEndpoint == ep then .ok s else .error .invalidState
+  else if s.isOpen then .error .invalidState
   else .ok { s.reset with listenEndpoint := ep, state := .listen }
 
 /-- Connect to `remote` from `localEp`, choosing the local address when it

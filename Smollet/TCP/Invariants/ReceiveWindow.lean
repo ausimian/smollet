@@ -757,10 +757,9 @@ theorem Step.fits {s s' : Socket} (h : Step s s') (hw : s.windowScalesInRange)
   | prepare => exact prepare_fits ha
   | dispatch => exact dispatch_fits ha
   | listen h =>
-    rcases listen_ok h with rfl | ⟨_, rfl⟩
-    · exact ⟨ha, id⟩
-    · refine ⟨advertisedFits_of_none (by simp) (by simp [Socket.reset]), fun _ => ?_⟩
-      simpa [assemblerFitsWindow] using hreset s
+    obtain ⟨_, rfl⟩ := listen_ok h
+    refine ⟨advertisedFits_of_none (by simp) (by simp [Socket.reset]), fun _ => ?_⟩
+    simpa [assemblerFitsWindow] using hreset s
   | connect h =>
     obtain ⟨_, rfl⟩ := connect_ok h
     refine ⟨advertisedFits_of_none' (by simp [Socket.reset]) (by simp [Socket.reset]),
