@@ -7,6 +7,9 @@ Accepted. Designs milestone 4 (ADR 0005), tracked in #94. Amends ADR
 tested for necessity, rather than "machine-checked to be complete". ADR
 0013 stands: what the relaxations may hold is what it lets smollet keep.
 
+Amended in M4's first slice: urgent data is left out of the spec, as it
+is out of the engine, and so is not a relaxation (below, and ADR 0018).
+
 Names below marked *proposed* do not exist yet: M4's slices add them.
 
 ## Context
@@ -66,7 +69,7 @@ Five things about the engine shape the design:
 ## Decision
 
 **The specification is RFC 9293 §3.10, written as a relation.** A new
-module, `Smollet.Spec.Rfc9293` (*proposed*), defines the abstract
+module, `Smollet.Spec.Rfc9293`, defines the abstract
 machine. It imports `Smollet.Seq` and `Smollet.Time`, not the engine.
 Each clause cites the RFC's section, and its requirement ID (MUST-n,
 SHLD-n, MAY-n) where Appendix B gives one. Where the RFC leaves a choice
@@ -89,7 +92,8 @@ Its parts:
   state, and M5 may add them to the spec without changing the engine.
 - **Segments** are the RFC's: SEG.SEQ, SEG.ACK, SEG.LEN, SEG.WND, the
   control bits and the text, with the MSS and window-scale options.
-  `Seg.ofRepr` (*proposed*) maps a `TcpRepr` onto one. `TcpRepr.parse`
+  `Seg.ofRepr` maps a `TcpRepr` onto one, in a bridge module of its own
+  (`Smollet.Spec.OfRepr`), so that the spec imports no wire format. `TcpRepr.parse`
   rejects a segment with more than one of SYN, FIN and RST, so the engine
   never sees one. What the interface does with such a segment is outside
   M4.
@@ -98,7 +102,7 @@ Its parts:
   timeout at an instant. STATUS changes nothing. It is kept because it
   reports the state (§3.9.1.5), which the socket API also shows. Some
   departures can be seen only through it (below).
-- **A label determines the next step.** `Spec.next t l` (*proposed*)
+- **A label determines the next step.** `Spec.next rs t l`
   gives the finite list of TCBs the spec may reach from `t` on label
   `l`. The step relation is membership in that list. The RFC's choices
   are about what may be sent, and a label names the segment sent, so a
@@ -179,12 +183,20 @@ the difference is "in detail" or "in substance". For example,
 `processPhases` checks the ACK (`checkAck`) before the sequence number
 (`trimToWindow`), and §3.10.7.4 checks them the other way round.
 
+A few choices the RFC leaves open are narrowed, where allowing the
+others would take machinery no engine step could use. The module's
+documentation lists each: RFC 5961's RST and SYN checks are taken rather
+than RFC 793's, a FIN that arrives after a hole is never held, our SYN
+carries no data (RFC 7413), and TIME-WAIT is never reopened by a new SYN
+(MAY-2). Narrowing only strengthens what `Socket.refines` will say, and
+if the engine makes one of the other choices, slice 2's check shows it.
+
 **Relaxations are named and enabled one by one.** `Spec.Relaxation`
-(*proposed*) is an inductive type. Each constructor's documentation cites
+is an inductive type. Each constructor's documentation cites
 the RFC text it relaxes and the ADR or issue that keeps the departure.
 The spec's step relation takes a list of relaxations, and a relaxed
 clause applies only when its relaxation is in the list.
-`Spec.kept : List Relaxation` (*proposed*) is the list smollet keeps,
+`Spec.kept : List Relaxation` is the list smollet keeps,
 and `Socket.refines` is stated against `Spec.Step kept`.
 
 "Complete" means two things:
@@ -200,7 +212,7 @@ and `Socket.refines` is stated against `Spec.Step kept`.
   `decide` where the kernel can evaluate it. `native_decide` stays banned
   (ADR 0003), so the rest stay tests.
 
-The list starts with what the ADRs already keep:
+The list starts with what ADR 0014 keeps:
 
 - **A close in SYN-RECEIVED waits for the ACK of our SYN** (ADR 0014),
   against §3.10.4's "form a FIN segment and send it, and enter
@@ -221,9 +233,6 @@ The list starts with what the ADRs already keep:
     closed first on the wire, so the exchange stays consistent. The
     witness is `close` in SYN-RECEIVED, then a segment with FIN that
     acknowledges our SYN, then STATUS, which reports LAST-ACK.
-- **No urgent data** (ADR 0018), against MUST-30 to MUST-33 and
-  §3.10.7.4's sixth step. Its witness is a segment with URG set followed
-  by a RECEIVE, which reports no urgent condition.
 
 **`CLOSE_DELAY` (settled: fixed, #89).** MUST-13 made this a bug under
 ADR 0013, unless an ADR kept it. The maintainer chose to fix it, so it
@@ -243,7 +252,14 @@ is not a relaxation.
 the urgent pointer on receipt and sends them as zero
 (`Smollet.Wire.TCP`). MUST-30 asks for "support for urgent pointer", and
 SHLD-13 tells new applications not to use it. ADR 0018 keeps the
-departure, and lists it as a relaxation above.
+departure. This ADR first listed it as a relaxation, with a witness: a
+segment with URG set followed by a RECEIVE, which reports no urgent
+condition. That witness needs a spec that signals urgent data, and so
+keeps RCV.UP and the URG bit, only for the relaxation to turn them off;
+and no engine label could show it, since `TcpRepr` drops URG. So the
+spec leaves urgent data out, as it leaves out PUSH, timestamps and SACK:
+`Spec.Seg` has no URG, the TCB no SND.UP or RCV.UP, and a RECEIVE
+reports no urgent condition. It is not a relaxation, and has no witness.
 
 **Scope.** One engine socket, over every step `Socket.Step` lists. Left
 out:
