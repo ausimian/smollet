@@ -279,19 +279,10 @@ def expected : List Expected := [
       "test_syn_sent_close#0 step 0 (call close)"]
     triage := "departure: CLOSE in CLOSED answers ok, where §3.10.4 answers \"connection does \
       not exist\"" },
-  { cause := "SEGMENT ARRIVES SYN in LISTEN: not related by send MSS"
-    steps := ["test_listen_syn_tiny_mss_is_clamped#0 step 1 (input)",
-      "test_listen_syn_zero_mss_is_ignored#0 step 1 (input)"]
-    triage := "departure: an MSS option under 48 is taken as 48, and 0 as absent (MUST-16)" },
   { cause := "refuses OPEN passive, ok in LISTEN"
     steps := ["test_listen_twice#0 step 1 (call listen)"]
     triage := "departure: listen again on the same endpoint answers ok, where §3.10.1 answers \
       \"connection already exists\"" },
-  { cause := "SEGMENT ARRIVES SYN,ACK in SYN-SENT: not related by send MSS"
-    steps := ["test_connect_synack_tiny_mss_is_clamped#0 step 4 (input)",
-      "test_connect_synack_zero_mss_is_ignored#0 step 4 (input)",
-      "test_established_tiny_mss_with_options_makes_progress#0 step 5 (input)"]
-    triage := "departure: an MSS option under 48 is taken as 48, and 0 as absent (MUST-16)" },
   { cause := "refuses send RST,ACK in CLOSED, one owed with another ACK/window"
     steps := ["test_established_abort#0 step 2 (dispatch)",
       "test_closed_timeout#0 step 5 (dispatch)"]
@@ -365,11 +356,12 @@ def ms (t : Nat) : UInt64 := (t * 1000).toUInt64
 
 /-- A segment from the peer, port 49500 to 80, at `t` ms. -/
 def seg (t : Nat) (control : Wire.Control) (seq : Nat) (ack : Option Nat) (text : String := "")
-    (wnd : UInt16 := 1000) (wscale : Option UInt8 := none) : Action :=
+    (wnd : UInt16 := 1000) (wscale : Option UInt8 := none) (mss : Option UInt16 := none) :
+    Action :=
   .input (ms t) peer here
     { srcPort := 49500, dstPort := 80, control, seqNumber := ⟨seq.toUInt32⟩,
       ackNumber := ack.map (⟨·.toUInt32⟩), windowLen := wnd, windowScale := wscale,
-      maxSegSize := none, sackPermitted := false, sackRanges := [], timestamp := none,
+      maxSegSize := mss, sackPermitted := false, sackRanges := [], timestamp := none,
       payload := text.toUTF8 } none
 
 def dispatch (t : Nat) : Action := .dispatch (ms t) .nothing false
@@ -481,6 +473,14 @@ def witnesses : List Witness := [
   { name := "check order: in TIME-WAIT, the peer's FIN again with an ACK past SND.NXT leaves the timer"
     actions := timeWait ++ [seg 5000 .fin 1001 (some 20000)]
     rejects := some (7, "SEGMENT ARRIVES FIN,ACK, then send ACK in TIME-WAIT: not related by TIME-WAIT") },
+  { name := "an MSS option below 48 is taken as 48 (ADR 0021)"
+    actions := [listen, seg 0 .syn 1000 none (mss := some 10), dispatch 0]
+    rejects := some (1, "SEGMENT ARRIVES SYN in LISTEN: not related by send MSS")
+    relaxes := some .peerMssFloor },
+  { name := "an MSS option of 0 is taken as absent (ADR 0021)"
+    actions := [connect, dispatch 0, seg 0 .syn 1000 (some 10001) (mss := some 0)]
+    rejects := some (2, "SEGMENT ARRIVES SYN,ACK in SYN-SENT: not related by send MSS")
+    relaxes := some .peerMssFloor },
   { name := "text on a SYN in LISTEN is dropped, as the spec allows (ADR 0020)"
     actions := [listen, seg 0 .syn 1000 none "abc", dispatch 0]
     rejects := none },

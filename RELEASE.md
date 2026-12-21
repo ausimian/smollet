@@ -73,8 +73,9 @@
   lists. Each departure smollet keeps is a relaxation that can be
   enabled or not: a close in SYN-RECEIVED waits for the ACK of our SYN
   (ADR 0014), SYN-RECEIVED resets an unacceptable ACK before checking the
-  sequence number (ADR 0019), and text on a SYN,ACK is dropped (ADR
-  0020). Urgent data is left out (ADR 0018).
+  sequence number (ADR 0019), text on a SYN,ACK is dropped (ADR 0020),
+  and the peer's MSS has a floor of 48 (ADR 0021). Urgent data is left
+  out (ADR 0018).
 - The engine's steps labelled with the RFC 9293 events they show
   (`Socket.LStep`), a relation between sockets and the spec's TCBs
   (`Socket.Refines`), and a check that follows every step of both vector
