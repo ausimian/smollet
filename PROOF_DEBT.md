@@ -128,6 +128,11 @@ departures no vector shows. Three are kept as relaxations (ADR 0019, ADR
 rest of the departures the test lists are neither relaxations nor fixed
 until #94 settles them.
 
+The check is weaker than the proof will be. Of the steps followed, 242
+in each set show no label, and most runs between seeds are a step or
+none. `Tests/Refinement.lean` labels the vector steps by hand, as
+`Socket.LStep` labels them, which nothing but inspection ties together.
+
 The proof will inherit `Step.lean`'s claim, made by inspection, that its
 steps are the only ways the interface and the socket API change a socket.
 

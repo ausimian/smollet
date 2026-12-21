@@ -24,8 +24,9 @@ headers, and the stack and the socket API take both families, dual-stack
 as Lean's own sockets are. Where smoltcp departs from the RFCs, smollet
 now follows the RFCs (ADR 0013). Refinement against RFC 9293 (milestone
 M4, ADR 0017) is under way: RFC 9293's event processing is written as an
-executable relation (`Smollet.Spec`), and every vector step is checked
-against it.
+executable relation (`Smollet.Spec`), and the vector steps are checked
+against it, but for those from sockets a test wrote to break an
+invariant.
 
 ## What is proved so far
 
