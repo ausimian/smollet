@@ -58,10 +58,12 @@ for them. The window it advertises is checked only against SHLD-14 (below).
 Where the RFC's text needs a reading, the spec takes one, and says so at
 the clause. The main ones:
 
-- **RFC 5961.** The RST and SYN checks of §3.10.7.4 are RFC 5961's, which
-  the RFC gives as the alternative for stacks that implement it: an RST
-  or SYN in the window but not at RCV.NXT draws a challenge ACK. RFC
-  5961's ACK check (MAY-12) is allowed and not required: an ACK more than
+- **RFC 5961.** §3.10.7.4 gives RFC 5961's RST check to "stacks
+  implementing the protection described in RFC 5961", and RFC 793's to
+  the rest: an RST in the window but not at RCV.NXT draws a challenge ACK,
+  or resets the connection. Both are allowed. The SYN check is RFC
+  5961's: a SYN in a synchronized state draws a challenge ACK. RFC 5961's
+  ACK check (MAY-12) is allowed and not required: an ACK more than
   MAX.SND.WND below SND.UNA may discard the segment, or be ignored.
 - **Segments out of order.** The RST, SYN and ACK of every acceptable
   segment are processed at once, as RFC 5961's checks presume, and only
@@ -72,8 +74,12 @@ the clause. The main ones:
   acceptable, but special allowance should be made to accept valid ACKs,
   URGs, and RSTs": a segment at RCV.NXT may be dropped, or processed with
   its text and FIN trimmed off. The "should" carries no requirement ID.
-- **TIME-WAIT's timer** restarts where §3.10.7.4 says so, in the fifth
-  and eighth steps, and not on a segment the first step drops.
+- **TIME-WAIT's timer** restarts on "a retransmission of the remote FIN"
+  (§3.10.7.4, fifth step). The FIN lies before RCV.NXT, so the first step
+  drops it, and that is where the timer restarts: on every segment the
+  first step drops in TIME-WAIT but an RST. A FIN in the window restarts
+  it too (the eighth step). Nothing else of ESTABLISHED's processing of
+  the ACK applies in TIME-WAIT.
 - **Overlapping text.** "When a segment overlaps other already received
   segments, we reconstruct the segment to contain just the new data"
   (§3.10): an octet already held is kept, and a later copy of it ignored.
@@ -738,12 +744,18 @@ def trim (t : Tcb) (seg : Seg) : Trimmed :=
 answered with an ACK unless it is an RST. "If the RCV.WND is zero, no
 segments will be acceptable, but special allowance should be made to
 accept valid ACKs, URGs, and RSTs": a segment at RCV.NXT with a zero
-window may be dropped, or processed with its text and FIN trimmed off. -/
-def checkSeq (t : Tcb) (seg : Seg) : List Phase :=
+window may be dropped, or processed with its text and FIN trimmed off.
+
+In TIME-WAIT, a segment dropped here but an RST restarts the time-wait
+timer: a retransmission of the peer's FIN lies before RCV.NXT, and "The
+only thing that can arrive in this state is a retransmission of the remote
+FIN. Acknowledge it, and restart the 2 MSL timeout" (fifth step). -/
+def checkSeq (now : Instant) (t : Tcb) (seg : Seg) : List Phase :=
+  let dropped := if t.state == .timeWait then { t with timeWaitFrom := now } else t
   if t.acceptable seg then [.more t]
   else if seg.rst then [.done t]
-  else if t.rcvWnd == 0 && seg.seq == t.rcvNxt then [.done t, .more t]
-  else [.done t]
+  else if t.rcvWnd == 0 && seg.seq == t.rcvNxt then [.done dropped, .more t]
+  else [.done dropped]
 
 /-- Reset the connection: an RST at RCV.NXT, or a SYN in SYN-RECEIVED.
 SYN-RECEIVED returns to LISTEN if it came from there, and is otherwise
@@ -754,14 +766,16 @@ def resetConnection (t : Tcb) : Tcb :=
   | .synReceived, .passive l => if t.closeQueued then t.deleted else listening l t.owed
   | _, _ => t.deleted
 
-/-- Second, check the RST bit, by RFC 5961's checks: out of the window,
-dropped (the first step); at RCV.NXT, the connection is reset ("TCP
-endpoints MUST reset the connection"); elsewhere in the window, a
-challenge ACK, and the segment is dropped. -/
+/-- Second, check the RST bit. Out of the window it is dropped (the first
+step); at RCV.NXT the connection is reset ("TCP endpoints MUST reset the
+connection"). Elsewhere in the window, RFC 5961's check, "for stacks
+implementing the protection described in RFC 5961", sends a challenge ACK
+and drops the segment, and RFC 793's, which §3.10.7.4 gives "otherwise",
+resets the connection: either is allowed. -/
 def checkRst (seg : Seg) (t : Tcb) : List Phase :=
   if !seg.rst then [.more t]
   else if seg.seq == t.rcvNxt then [.done t.resetConnection]
-  else [.done t]
+  else [.done t, .done t.resetConnection]
 
 /-- Fourth, check the SYN bit (the third, security, never fails). In
 SYN-RECEIVED from a passive OPEN, "return this connection to the LISTEN
@@ -790,10 +804,11 @@ share (§3.10.7.4, fifth step).
   ACK of some of them advances SND.UNA, as in every other state.
 - TIME-WAIT: "The only thing that can arrive in this state is a
   retransmission of the remote FIN. Acknowledge it, and restart the 2 MSL
-  timeout." Every segment that reaches this step restarts it. A
-  retransmitted FIN itself lies before RCV.NXT, so the first step drops
-  it, and, as that step says nothing of the timer, does not restart it. -/
+  timeout." The retransmitted FIN lies before RCV.NXT, so the first step
+  drops it and restarts the timer (`checkSeq`); nothing of ESTABLISHED's
+  processing applies, and a segment that reaches this step goes on. -/
 def ackEstablished (now : Instant) (seg : Seg) (t : Tcb) (ack : SeqNum) : List Phase :=
+  if t.state == .timeWait then [.more t] else
   if SeqNum.slt t.sndNxt ack then [.done t] else
   let finAcked := t.state.finQueued && ack == t.dataEnd.add 1
   let t1 :=
@@ -813,7 +828,6 @@ def ackEstablished (now : Instant) (seg : Seg) (t : Tcb) (ack : SeqNum) : List P
   | .closing => if finAcked then [.more { t2 with state := .timeWait, timeWaitFrom := now }]
     else [.done t2]
   | .lastAck => if finAcked then [.done t2.deleted] else [.more t2]
-  | .timeWait => [.more { t2 with timeWaitFrom := now }]
   | _ => [.more t2]
 
 /-- Fifth, check the ACK field. Without one, the segment is dropped.
@@ -921,7 +935,7 @@ def carryOutClose (rs : List Relaxation) (t : Tcb) : Tcb :=
 def arriveOther (rs : List Relaxation) (now : Instant) (t : Tcb) (p : Packet) : List Tcb :=
   let seg := p.seg
   let tr := t.trim seg
-  let ps := t.checkSeq seg
+  let ps := t.checkSeq now seg
   let ps := andThen ps (checkRst seg)
   let ps := andThen ps (checkSyn seg)
   let ps := andThen ps (checkAck rs now p)
@@ -1058,5 +1072,53 @@ def Step (rs : List Relaxation) (t : Tcb) (l : Label) (t' : Tcb) : Prop := t' �
 
 instance (rs : List Relaxation) (t : Tcb) (l : Label) (t' : Tcb) : Decidable (Step rs t l t') :=
   inferInstanceAs (Decidable (t' ∈ next rs t l))
+
+/-- The spec steps from `t` to `t'` through the labels `ls`, one step for
+each, in order. An engine step shows zero or more labels (`Socket.LStep`):
+none for a setter, a segment's arrival and the reply sent at once, a timeout
+and the segment that follows it. -/
+inductive Steps (rs : List Relaxation) : Tcb → List Label → Tcb → Prop where
+  | nil {t : Tcb} : Steps rs t [] t
+  | cons {t t₁ t₂ : Tcb} {l : Label} {ls : List Label} :
+      Step rs t l t₁ → Steps rs t₁ ls t₂ → Steps rs t (l :: ls) t₂
+
+/-! ## Following the engine
+
+The refinement check (`Tests/Refinement.lean`), and the simulation proofs
+after it, choose which successor the spec takes. `next` lists more than one
+only for choices no label shows (the module's note), so the choice is made
+by what the engine's socket holds after the step: `keep` says which TCBs
+are related to it. -/
+
+/-- The first successor of `t` on `l` that `keep` accepts. -/
+def follow (rs : List Relaxation) (t : Tcb) (l : Label) (keep : Tcb → Bool) : Option Tcb :=
+  (next rs t l).find? keep
+
+/-- `follow` chooses only a successor `next` lists. -/
+theorem follow_mem {rs : List Relaxation} {t : Tcb} {l : Label} {keep : Tcb → Bool} {t' : Tcb}
+    (h : follow rs t l keep = some t') : Step rs t l t' ∧ keep t' = true :=
+  ⟨List.mem_of_find?_eq_some h, List.find?_some h⟩
+
+/-- A TCB the spec reaches from `t` through the labels `ls` that `keep`
+accepts, searching every successor at every label: a successor a later label
+refuses is passed over for another. With one label it is `follow`. -/
+def followAll (rs : List Relaxation) (keep : Tcb → Bool) : Tcb → List Label → Option Tcb
+  | t, [] => if keep t then some t else none
+  | t, l :: ls => (next rs t l).findSome? fun t₁ => followAll rs keep t₁ ls
+
+/-- `followAll` chooses only a TCB the spec reaches through the labels. -/
+theorem followAll_steps {rs : List Relaxation} {keep : Tcb → Bool} :
+    ∀ {t : Tcb} {ls : List Label} {t' : Tcb},
+      followAll rs keep t ls = some t' → Steps rs t ls t' ∧ keep t' = true
+  | t, [], t', h => by
+    unfold followAll at h
+    split at h
+    · cases h; exact ⟨.nil, by assumption⟩
+    · cases h
+  | t, l :: ls, t', h => by
+    unfold followAll at h
+    obtain ⟨t₁, hmem, h₁⟩ := List.exists_of_findSome?_eq_some h
+    obtain ⟨hs, hk⟩ := followAll_steps h₁
+    exact ⟨.cons hmem hs, hk⟩
 
 end Smollet.Spec
