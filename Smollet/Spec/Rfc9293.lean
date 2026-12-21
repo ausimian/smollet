@@ -362,6 +362,13 @@ inductive Relaxation where
   3.10.7.4". Relaxed, the text is dropped and not acknowledged, so the
   peer sends it again. -/
   | synAckTextDropped
+  /-- **The peer's MSS has a floor** (ADR 0021). §3.7.1: "SendMSS is the
+  MSS value received from the remote host", and the effective send MSS
+  "MUST be the smaller (MUST-16) of the send MSS ... and the largest
+  transmission size permitted by the IP layer". Relaxed, an MSS option
+  below 48 is taken as 48, as Linux's `TCP_MIN_SND_MSS` is, and one of 0
+  as absent, so that the send MSS is the default of MUST-15. -/
+  | peerMssFloor
   deriving DecidableEq, Repr, Inhabited
 
 /-- The timeouts of §3.10.8. -/
@@ -676,6 +683,16 @@ def transmit (t : Tcb) (p : Packet) : List Tcb :=
   (if t.owed.contains p then [{ t with owed := t.owed.erase p }] else []) ++
     (if t.sends p then t.emit p.seg else [])
 
+/-- The send MSS a SYN from `src` gives, with the relaxations `rs`:
+relaxed (`peerMssFloor`), an MSS option of 0 counts as absent, and one
+below 48 as 48. -/
+def sendMssOf (rs : List Relaxation) (seg : Seg) (src : IPAddr) : Nat :=
+  if rs.contains .peerMssFloor then
+    match seg.mss with
+    | some m => if m == 0 then defaultSendMss src else max m.toNat 48
+    | none => defaultSendMss src
+  else seg.sendMss src
+
 /-! ## SEGMENT ARRIVES in LISTEN (§3.10.7.2) -/
 
 /-- A segment for a TCB in LISTEN.
@@ -690,7 +707,7 @@ def transmit (t : Tcb) (p : Packet) : List Tcb :=
   dropped at the fifth step: they are dropped here. SND.WND, SND.WL1 and
   SND.WL2 stay unset: no RFC sets them from the SYN.
 - Anything else is dropped. -/
-def arriveListen (t : Tcb) (p : Packet) (iss : SeqNum) : List Tcb :=
+def arriveListen (rs : List Relaxation) (t : Tcb) (p : Packet) (iss : SeqNum) : List Tcb :=
   let seg := p.seg
   if !t.localSocket.matches p.dst then []
   else if seg.rst then [t]
@@ -701,7 +718,7 @@ def arriveListen (t : Tcb) (p : Packet) (iss : SeqNum) : List Tcb :=
         remote := some p.src, irs := seg.seq, rcvNxt := seg.seq.add 1,
         iss, sndUna := iss, sndNxt := iss.add 1, synAcked := false, sndWnd := none,
         maxSndWnd := seg.wnd.toNat,
-        sndMss := seg.sendMss p.src.addr, peerScale := seg.scale }]
+        sndMss := sendMssOf rs seg p.src.addr, peerScale := seg.scale }]
   else [t]
 
 /-! ## SEGMENT ARRIVES in the other states (§3.10.7.4)
@@ -999,7 +1016,7 @@ def arriveSynSent (rs : List Relaxation) (now : Instant) (t : Tcb) (p : Packet) 
     if seg.ack.isSome then [t.deleted] else [t]
   else if seg.syn then
     let t1 := { t with irs := seg.seq, rcvNxt := seg.seq.add 1,
-                       sndMss := seg.sendMss p.src.addr, peerScale := seg.scale }
+                       sndMss := sendMssOf rs seg p.src.addr, peerScale := seg.scale }
     match seg.ack with
     | some ack =>
       let t2 := { t1 with
@@ -1024,7 +1041,7 @@ def arrive (rs : List Relaxation) (now : Instant) (t : Tcb) (p : Packet) (iss : 
     List Tcb :=
   match t.state with
   | .closed => []
-  | .listen => t.arriveListen p iss
+  | .listen => t.arriveListen rs p iss
   | .synSent => if t.receives p then t.arriveSynSent rs now p else []
   | _ => if t.receives p then t.arriveOther rs now p else []
 
@@ -1079,7 +1096,7 @@ structure Label where
 /-- The relaxations smollet keeps: the departures from RFC 9293 that an
 ADR keeps for good. `Socket.refines` (slice 6) is stated against these. -/
 def kept : List Relaxation :=
-  [.closeAfterSynAcked, .resetBadAckInSynReceived, .synAckTextDropped]
+  [.closeAfterSynAcked, .resetBadAckInSynReceived, .synAckTextDropped, .peerMssFloor]
 
 /-- Every TCB the spec may reach from `t` on `l`, with the relaxations `rs`
 enabled. -/

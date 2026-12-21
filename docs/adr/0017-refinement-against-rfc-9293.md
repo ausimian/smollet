@@ -13,8 +13,8 @@ is out of the engine, and so is not a relaxation (below, and ADR 0018).
 Amended in M4's second slice: a labelled step shows a list of labels,
 and a refused call is a labelled step too; `Spec.follow` takes the
 relaxations and the successors to keep; the spec allows RFC 793's RST
-check beside RFC 5961's, as the engine makes it; two relaxations join
-the list (ADR 0019, ADR 0020) (below).
+check beside RFC 5961's, as the engine makes it; three relaxations join
+the list (ADR 0019, ADR 0020, ADR 0021) (below).
 
 Names below marked *proposed* do not exist yet: M4's slices add them.
 
@@ -254,13 +254,15 @@ The list starts with what ADR 0014 keeps:
     witness is `close` in SYN-RECEIVED, then a segment with FIN that
     acknowledges our SYN, then STATUS, which reports LAST-ACK.
 
-The second slice's check added two, each witnessed by an engine trace
+The second slice's check added three, each witnessed by an engine trace
 from `Socket.new` that `Spec.kept` follows and `kept.erase r` does not:
 
 - **SYN-RECEIVED checks the ACK before the sequence number** (ADR 0019),
   as §3.5.2 gives the reset, against §3.10.7.4's first step.
 - **Text on a SYN,ACK is dropped** (ADR 0020), against §3.10.7.3's
   "continue processing at the sixth step".
+- **The peer's MSS has a floor** (ADR 0021): an MSS option below 48 is
+  taken as 48, and one of 0 as absent, against MUST-16.
 
 **`CLOSE_DELAY` (settled: fixed, #89).** MUST-13 made this a bug under
 ADR 0013, unless an ADR kept it. The maintainer chose to fix it, so it
@@ -333,7 +335,8 @@ engine, a bug in the spec, or a relaxation. Each is filed, and fixed or
 listed under ADR 0013. Engine traces from `Socket.new` witness the
 departures no vector shows, through the same labels and relation.
 
-The second slice's check followed 814 of the 835 steps in each set. It
+The second slice's check followed 814 of the 835 steps in each set, and
+819 once the MSS floor was kept. It
 found two choices the spec had narrowed and the engine does not make,
 fixed in the spec: an RST in the window but not at RCV.NXT resets the
 connection, as RFC 793's check does, and TIME-WAIT's timer restarts on

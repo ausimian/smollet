@@ -118,13 +118,13 @@ checks it over both vector sets (`Tests/Refinement.lean`). Every engine
 step, labelled as `Socket.LStep` labels it, is followed in the spec from a
 TCB related to the socket before it (`Socket.Refines`, `Spec.seed`) to one
 related to the socket after it. In each set 835 steps start from a socket
-that keeps the invariants: 814 are followed, 20 are departures the test
+that keeps the invariants: 819 are followed, 15 are departures the test
 lists, and one follows a departure that leaves the socket related to no
 TCB. The other 162 start from a socket a test broke, which `Refines`, as
 it includes the invariants, relates to no TCB; they are skipped, as the
 invariant check counts them. Engine traces from `Socket.new` witness the
-departures no vector shows. Two are kept as relaxations (ADR 0019, ADR
-0020), and three are engine bugs filed for `main` (#98, #99, #100). The
+departures no vector shows. Three are kept as relaxations (ADR 0019, ADR
+0020, ADR 0021), and three are engine bugs filed for `main` (#98, #99, #100). The
 rest of the departures the test lists are neither relaxations nor fixed
 until #94 settles them.
 
