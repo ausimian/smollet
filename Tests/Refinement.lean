@@ -135,7 +135,9 @@ def stepOf (e : Engine) (action : Action) : Except String (Engine × Option (Lis
       | "close" => pure <| match s.closeErrorCheck with
           | .ok () => one (.close (.ok ()))
           | .error er => one (.close (.error (Socket.closeError er)))
-      | "abort" => pure (one (.abort (.ok ())))
+      | "abort" => pure <| match s.abortErrorCheck with
+          | .ok () => one (.abort (.ok ()))
+          | .error er => one (.abort (.error (Socket.abortError er)))
       | "reset" => pure (one (.timeout .user))
       | "set_timeout" | "set_ack_delay" | "set_nagle_enabled" | "set_keep_alive"
       | "set_hop_limit" | "set_congestion_control" | "set_tsval_generator" => pure (some [])
@@ -276,33 +278,10 @@ structure Expected where
   triage : String
 
 def expected : List Expected := [
-  { cause := "refuses send RST,ACK in CLOSED, one owed with another ACK/window"
-    steps := ["test_established_abort#0 step 2 (dispatch)",
-      "test_closed_timeout#0 step 5 (dispatch)"]
-    triage := "departure: the RST of an abort carries an ACK and a window" },
-  { cause := "refuses RECEIVE, ok, octets in TIME-WAIT"
-    steps := ["test_time_wait_no_window_update#0 step 3 (call recv_slice)",
-      "test_rx_close_fin_in_fin_wait_2#0 step 2 (call recv)"]
-    triage := "departure: RECEIVE returns the octets on hand after the peer's FIN, where \
-      §3.10.3 answers \"connection closing\"" },
   { cause := "SEGMENT ARRIVES FIN,ACK in ESTABLISHED: not related by state, RCV.NXT, RCV.WND"
     steps := ["test_zero_window_fin#0 step 4 (input)"]
-    triage := "departure: a FIN just past a zero window is taken" },
-  { cause := "refuses send RST,ACK in CLOSED, none owed"
-    steps := ["test_connect_timeout#0 step 5 (dispatch)",
-      "test_established_timeout#0 step 10 (dispatch)",
-      "test_established_keep_alive_timeout#0 step 12 (dispatch)",
-      "test_fin_wait_1_timeout#0 step 3 (dispatch)"]
-    triage := "departure: the user timeout sends an RST, where §3.10.8 sends none" },
-  { cause := "refuses RECEIVE, ok, octets in CLOSING"
-    steps := ["test_rx_close_fin_in_fin_wait_1#0 step 2 (call recv)"]
-    triage := "departure: RECEIVE returns the octets on hand after the peer's FIN, where \
-      §3.10.3 answers \"connection closing\"" },
-  { cause := "refuses RECEIVE, ok, octets in CLOSED"
-    steps := ["test_rx_close_rst#0 step 3 (call recv)",
-      "test_rx_close_rst_with_hole#0 step 4 (call recv)"]
-    triage := "departure: RECEIVE returns the octets on hand after an RST, where §3.10.7.4 \
-      flushes them" }]
+    triage := "departure: a FIN just past a zero window is taken, to be kept as a relaxation \
+      (#94, slice 5)" }]
 
 /-- Check one feature set's vectors, reporting what the spec rejects. -/
 def checkSet (set : FeatureSet) : TestM Unit := do
@@ -329,7 +308,7 @@ def checkSet (set : FeatureSet) : TestM Unit := do
   -- As PROOF_DEBT.md counts them, the same in both sets.
   checkEq s!"{label}: steps from sockets that keep the invariants" t.checked 835
   checkEq s!"{label}: steps skipped, from sockets a test broke" skipped 162
-  checkEq s!"{label}: steps rejected" rejected 12
+  checkEq s!"{label}: steps rejected" rejected 1
   check s!"{label}: {t.checked + skipped} steps: {t.checked - rejected - t.unrelated} \
     followed, {rejected} rejected, {t.unrelated} from a socket no TCB is related to after \
     a rejection, {skipped} skipped ({why})" (t.failed.isEmpty && t.badSeeds.isEmpty)
@@ -372,6 +351,8 @@ def connect : Action :=
                     ("local", Json.mkObj [("addr", Json.null), ("port", (80 : Nat))])]
 def sendText (t : Nat) (text : String) : Action := call t "send_slice" [("data", encodeHex text.toUTF8)]
 def recvSlice (t : Nat) (n : Nat) : Action := call t "recv_slice" [("len", n)]
+
+def setTimeout (ms : Nat) : Action := call 0 "set_timeout" [("timeout", (ms * 1000 : Nat))]
 
 /-- A passive open to ESTABLISHED: the peer's SYN with ISS 1000 and our
 SYN|ACK, and the peer's ACK. -/
@@ -426,15 +407,73 @@ def witnesses : List Witness := [
        seg 0 .none 1004 (some 10004), call 0 "close", dispatch 0, seg 0 .fin 1004 (some 10005),
        dispatch 0, dispatch 240000]
     rejects := none },
-  { name := "ABORT in SYN-SENT owes no RST, and the engine sends one"
-    actions := [connect, dispatch 0, call 0 "abort"]
-    rejects := some (2, "ABORT, ok in SYN-SENT: not related by RST owed") },
-  { name := "SEND in SYN-SENT is refused"
+  { name := "ABORT in SYN-SENT sends an RST (ADR 0023)"
+    actions := [connect, dispatch 0, call 0 "abort", dispatch 0]
+    rejects := some (2, "ABORT, ok in SYN-SENT: not related by RST owed")
+    relaxes := some .resetOnAbandon },
+  { name := "CLOSE in SYN-SENT sends an RST (ADR 0023)"
+    actions := [connect, dispatch 0, call 0 "close", dispatch 0]
+    rejects := some (2, "CLOSE, ok in SYN-SENT: not related by RST owed")
+    relaxes := some .resetOnAbandon },
+  { name := "a user timeout sends an RST (ADR 0023)"
+    actions := accepted ++ [setTimeout 1000, dispatch 0, sendText 0 "abc", dispatch 0,
+      dispatch 2000]
+    rejects := some (8, "refuses send RST,ACK in CLOSED, none owed")
+    relaxes := some .resetOnAbandon },
+  { name := "a user timeout in SYN-SENT sends an RST (ADR 0023)"
+    actions := [connect, setTimeout 1000, dispatch 0, dispatch 2000]
+    rejects := some (3, "refuses send RST,ACK in CLOSED, none owed")
+    relaxes := some .resetOnAbandon },
+  { name := "SEND in SYN-SENT is refused (ADR 0025)"
     actions := [connect, dispatch 0, sendText 0 "abc"]
-    rejects := some (2, "refuses SEND 3 octets, error connection illegal in SYN-SENT") },
-  { name := "RECEIVE in LAST-ACK returns the octets on hand"
+    rejects := some (2, "refuses SEND 3 octets, error connection illegal in SYN-SENT")
+    relaxes := some .callsRefusedBeforeEstablished },
+  { name := "SEND in SYN-RECEIVED is refused (ADR 0025)"
+    actions := [listen, seg 0 .syn 1000 none, sendText 0 "abc"]
+    rejects := some (2, "refuses SEND 3 octets, error connection illegal in SYN-RECEIVED")
+    relaxes := some .callsRefusedBeforeEstablished },
+  { name := "RECEIVE in LISTEN is refused (ADR 0025)"
+    actions := [listen, recvSlice 0 3]
+    rejects := some (1, "refuses RECEIVE, error connection illegal in LISTEN")
+    relaxes := some .callsRefusedBeforeEstablished },
+  { name := "RECEIVE in SYN-RECEIVED is refused (ADR 0025)"
+    actions := [listen, seg 0 .syn 1000 none, recvSlice 0 3]
+    rejects := some (2, "refuses RECEIVE, error connection illegal in SYN-RECEIVED")
+    relaxes := some .callsRefusedBeforeEstablished },
+  { name := "RECEIVE in LAST-ACK returns the octets on hand (ADR 0022)"
     actions := accepted ++ [seg 0 .fin 1001 (some 10001) "abc", call 0 "close", recvSlice 0 3]
-    rejects := some (6, "refuses RECEIVE, ok, octets in LAST-ACK") },
+    rejects := some (6, "refuses RECEIVE, ok, octets in LAST-ACK")
+    relaxes := some .unreadOutlastsClose },
+  { name := "RECEIVE in CLOSING returns the octets on hand (ADR 0022)"
+    actions := accepted ++ [call 0 "close", dispatch 0, seg 0 .fin 1001 (some 10001) "abc", recvSlice 0 3]
+    rejects := some (7, "refuses RECEIVE, ok, octets in CLOSING")
+    relaxes := some .unreadOutlastsClose },
+  { name := "RECEIVE in TIME-WAIT returns the octets on hand (ADR 0022)"
+    actions := accepted ++ [call 0 "close", dispatch 0, seg 0 .fin 1001 (some 10002) "abc", recvSlice 0 3]
+    rejects := some (7, "refuses RECEIVE, ok, octets in TIME-WAIT")
+    relaxes := some .unreadOutlastsClose },
+  { name := "RECEIVE after LAST-ACK's ACK returns the octets on hand (ADR 0022)"
+    actions := accepted ++ [seg 0 .fin 1001 (some 10001) "abc", call 0 "close", dispatch 0,
+      seg 0 .none 1005 (some 10002), recvSlice 0 3]
+    rejects := some (7, "SEGMENT ARRIVES ACK in LAST-ACK: not related by received")
+    relaxes := some .unreadOutlastsClose },
+  { name := "RECEIVE after an ABORT returns the octets on hand (ADR 0022)"
+    actions := accepted ++ [seg 0 .psh 1001 (some 10001) "abc", call 0 "abort", recvSlice 0 3]
+    rejects := some (5, "ABORT, ok in ESTABLISHED: not related by received")
+    relaxes := some .unreadOutlastsClose },
+  { name := "RECEIVE after a user timeout returns the octets on hand (ADR 0022)"
+    actions := accepted ++ [setTimeout 1000, seg 0 .psh 1001 (some 10001) "abc", sendText 0 "xyz",
+      dispatch 0, dispatch 2000, recvSlice 2000 3]
+    rejects := some (8, "USER TIMEOUT, then send RST,ACK in ESTABLISHED: not related by received")
+    relaxes := some .unreadOutlastsClose },
+  { name := "RECEIVE after an RST returns the octets on hand, a reading of the RFC"
+    actions := accepted ++ [seg 0 .psh 1001 (some 10001) "abc", seg 0 .rst 1004 none,
+      recvSlice 0 2, recvSlice 0 2, recvSlice 0 2]
+    rejects := none },
+  { name := "a reset socket keeps no octets"
+    actions := accepted ++ [seg 0 .psh 1001 (some 10001) "abc", seg 0 .rst 1004 none,
+      call 0 "reset", listen]
+    rejects := none },
   { name := "an ACK after a retransmission timeout goes at SND.UNA, not SND.NXT"
     actions := accepted ++
       [sendText 0 "abcdef", dispatch 0, seg 0 .none 1001 (some 10001) (wnd := 2),
@@ -465,9 +504,10 @@ def witnesses : List Witness := [
       [call 0 "close", dispatch 0, seg 0 .fin 1001 (some 10002), seg 5000 .fin 1001 (some 10002),
        dispatch 241000, dispatch 245000]
     rejects := none },
-  { name := "RECEIVE in SYN-SENT is refused"
+  { name := "RECEIVE in SYN-SENT is refused (ADR 0025)"
     actions := [connect, dispatch 0, recvSlice 0 3]
-    rejects := some (2, "refuses RECEIVE, error connection illegal in SYN-SENT") },
+    rejects := some (2, "refuses RECEIVE, error connection illegal in SYN-SENT")
+    relaxes := some .callsRefusedBeforeEstablished },
   { name := "check order: in SYN-RECEIVED, a bad ACK out of the window draws an RST (ADR 0019)"
     actions := [listen, seg 0 .syn 1000 none, dispatch 0, seg 0 .none 900000 (some 5)]
     rejects := some (3, "refuses send RST in SYN-RECEIVED, none owed")
@@ -511,18 +551,33 @@ def witnesses : List Witness := [
   { name := "an in-window SYN with our SYN's ACK in SYN-RECEIVED is dropped, not returned to LISTEN"
     actions := [listen, seg 0 .syn 1000 none, dispatch 0, seg 0 .syn 1005 (some 10001)]
     rejects := some (3, "SEGMENT ARRIVES SYN,ACK in SYN-RECEIVED: not related by state") },
-  { name := "ABORT in CLOSED answers ok"
-    actions := [call 0 "abort"]
-    rejects := some (0, "refuses ABORT, ok in CLOSED") },
-  { name := "ABORT in CLOSING owes an RST"
-    actions := closing ++ [call 0 "abort"]
-    rejects := some (7, "ABORT, ok in CLOSING: not related by RST owed") },
-  { name := "ABORT in LAST-ACK owes an RST"
-    actions := lastAck ++ [call 0 "abort"]
-    rejects := some (6, "ABORT, ok in LAST-ACK: not related by RST owed") },
-  { name := "ABORT in TIME-WAIT owes an RST"
-    actions := timeWait ++ [call 0 "abort"]
-    rejects := some (7, "ABORT, ok in TIME-WAIT: not related by RST owed") },
+  { name := "ABORT in CLOSED answers connection does not exist"
+    actions := [call 0 "abort", connect, dispatch 0, call 0 "abort", call 0 "abort", dispatch 0,
+      call 0 "abort"]
+    rejects := none },
+  { name := "ABORT in SYN-RECEIVED, before and after the SYN|ACK, and with a close queued"
+    actions := [listen, seg 0 .syn 1000 none, call 0 "abort", dispatch 0,
+      listen, seg 0 .syn 1000 none, dispatch 0, call 0 "abort", dispatch 0,
+      listen, seg 0 .syn 1000 none, call 0 "close", call 0 "abort", dispatch 0]
+    rejects := none },
+  { name := "ABORT with data in flight, after a retransmission timeout"
+    actions := accepted ++ [sendText 0 "abcdef", dispatch 0, call 0 "abort", dispatch 2000]
+    rejects := none },
+  { name := "OPEN in TIME-WAIT is refused, passive and active"
+    actions := timeWait ++ [listen, connect]
+    rejects := none },
+  { name := "ABORT in CLOSING sends an RST (ADR 0023)"
+    actions := closing ++ [call 0 "abort", dispatch 0]
+    rejects := some (7, "ABORT, ok in CLOSING: not related by RST owed")
+    relaxes := some .resetOnAbandon },
+  { name := "ABORT in LAST-ACK sends an RST (ADR 0023)"
+    actions := lastAck ++ [call 0 "abort", dispatch 0]
+    rejects := some (6, "ABORT, ok in LAST-ACK: not related by RST owed")
+    relaxes := some .resetOnAbandon },
+  { name := "ABORT in TIME-WAIT sends an RST (ADR 0023)"
+    actions := timeWait ++ [call 0 "abort", dispatch 0]
+    rejects := some (7, "ABORT, ok in TIME-WAIT: not related by RST owed")
+    relaxes := some .resetOnAbandon },
   { name := "CLOSE in CLOSING answers connection closing"
     actions := closing ++ [call 0 "close"]
     rejects := none },
@@ -532,9 +587,10 @@ def witnesses : List Witness := [
   { name := "CLOSE in TIME-WAIT answers connection closing"
     actions := timeWait ++ [call 0 "close"]
     rejects := none },
-  { name := "an active OPEN in LISTEN is refused"
+  { name := "an active OPEN in LISTEN is refused (ADR 0024)"
     actions := [listen, connect]
-    rejects := some (1, "refuses OPEN active, error connection already exists in LISTEN") },
+    rejects := some (1, "refuses OPEN active, error connection already exists in LISTEN")
+    relaxes := some .activeOpenInListenRefused },
   { name := "a second FIN at RCV.NXT in CLOSE-WAIT is dropped"
     actions := accepted ++ [seg 0 .fin 1001 (some 10001), seg 0 .fin 1002 (some 10001)]
     rejects := some (5, "SEGMENT ARRIVES FIN,ACK in CLOSE-WAIT: not related by SND.WND, SND.WL1, \
@@ -611,6 +667,21 @@ def relationBites : TestM Unit := do
   inState "in TIME-WAIT" timeWait "TIME-WAIT" fun _ t =>
     { t with timeWaitFrom := t.timeWaitFrom + Duration.ofMillis 1 }
   inState "after an ABORT" (accepted ++ [call 0 "abort"]) "RST owed" fun _ t => { t with owed := [] }
+  inState "after an ABORT, its SEQ" (accepted ++ [call 0 "abort"]) "RST owed" fun _ t =>
+    { t with owed := t.owed.map fun p => { p with seg := { p.seg with seq := p.seg.seq.add 1 } } }
+  inState "in SYN-SENT" [connect, dispatch 0] "RCV.NXT" fun _ t => { t with rcvNxt := ⟨1⟩ }
+  inState "after an ABORT with octets unread"
+    (accepted ++ [seg 0 .psh 1001 (some 10001) "abc", call 0 "abort"]) "received" fun _ t =>
+    { t with received := [] }
+  -- Of the socket alone: a close queued, or octets received, where neither can be.
+  check "relation: a close queued outside SYN-RECEIVED is flagged"
+    (({ s with closeQueued := true }.unrelated { t with closeQueued := true }) == ["close queued"])
+  match followTrace engine synRcvd with
+  | .ok (s, t) =>
+    let s := { s with rxBuffer := (s.rxBuffer.enqueueSlice "a".toUTF8).1 }
+    check "relation: octets received before ESTABLISHED are flagged"
+      ((s.unrelated { t with received := [97] }).contains "nothing received before ESTABLISHED")
+  | .error err => check "relation: the trace to SYN-RECEIVED is followed" false err
 
 def checkWitnesses : TestM Unit := do
   for w in witnesses do
