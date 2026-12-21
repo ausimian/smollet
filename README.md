@@ -100,6 +100,10 @@ The design decisions are recorded in [`docs/adr`](docs/adr):
 11. [Text after the peer's FIN is ignored](docs/adr/0011-text-after-the-peers-fin.md)
 12. [TCP over IPv6, before refinement](docs/adr/0012-tcp-over-ipv6.md)
 13. [The RFCs before smoltcp](docs/adr/0013-the-rfcs-before-smoltcp.md)
+14. [A close in SYN-RECEIVED waits for our SYN's ACK](docs/adr/0014-close-in-syn-received.md)
+15. [The interface knows its link is a loopback link](docs/adr/0015-the-loopback-link.md)
+16. [A client bound to `[::1]` reaches only its own stack](docs/adr/0016-a-client-bound-to-loopback.md)
+17. [Refinement against RFC 9293's event processing](docs/adr/0017-refinement-against-rfc-9293.md) (proposed)
 
 ## Licence
 

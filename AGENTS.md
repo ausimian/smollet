@@ -224,6 +224,10 @@ the old one.
   is taken and sent only on one
 - 0016 (#80): a client bound to `[::1]` reaches only its own stack, and
   raises `EHOSTUNREACH` for another host, as on macOS
+- 0017 (proposed): M4's design. RFC 9293 §3.10 as an executable
+  relation, the engine's steps labelled, a forward simulation through a
+  relation with no ghost state, and named relaxations proved sufficient
+  and tested for necessity
 
 ## Porting from smoltcp
 
