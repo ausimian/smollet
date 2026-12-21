@@ -331,6 +331,23 @@ def relaxations : TestM Unit := do
   checkEq "MSS option of 0, strict: send MSS 0" (mssOf strictMss 0) [0]
   checkEq "MSS option of 0, relaxed: the IPv4 default, 536" (mssOf kept 0) [536]
   checkEq "MSS option of 1460, relaxed: 1460" (mssOf kept 1460) [1460]
+  -- TIME-WAIT, with the peer's FIN at 1001 taken: RCV.NXT 1002.
+  let tw := walk [] established
+    [l0 (.close (.ok ())), l0 (sending { seq := sq 5001, ack := some (sq 1001), fin := true, wnd := 1000 }),
+     l0 (arriving { seq := sq 1001, ack := some (sq 5002), fin := true, wnd := 2000 })]
+  let restartsOn (seg : Seg) :=
+    tw.map fun t => (next [] t (atMs 5000 (arriving seg))).map (·.timeWaitFrom == .ofMillis 5000)
+  checkEq "TIME-WAIT: the peer's FIN again must restart the timer"
+    (restartsOn { seq := sq 1001, ack := some (sq 5002), fin := true, wnd := 2000 }) (some [true])
+  checkEq "TIME-WAIT: old text dropped may restart the timer or not"
+    (restartsOn { seq := sq 1000, ack := some (sq 5002), wnd := 2000, text := bytes "a" })
+    (some [true, false])
+  checkEq "RST before RCV.NXT, its text reaching into the window: dropped"
+    ((next [] established (l0 (arriving { seq := sq 999, rst := true, text := bytes "abcd" }))).map
+      (·.state)) [.established]
+  checkEq "RST in the window, not at RCV.NXT: a challenge ACK or a reset"
+    ((next [] established (l0 (arriving { seq := sq 1005, rst := true }))).map (·.state))
+    [.established, .closed]
   check "Step is decidable"
     (decide (Step kept established (l0 (.status (.ok .established))) established))
 
