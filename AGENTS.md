@@ -185,6 +185,12 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
    `Stack.new` refuses an address in 127/8. The ported tests that use
    127/8 run on a loopback link. A connection bound to 127/8, or to
    127/8 it does not hold, is left for #83. No vector step changes.
+10. Merged: #89. TIME-WAIT lasts 2×MSL, 240 s, as RFC 9293 requires
+    (MUST-13), rather than smoltcp's `CLOSE_DELAY` of 10 s
+    (`Smollet.TCP.msl`, `closeDelay`). `Tests/Departures.lean` lists
+    the 17 vector steps in each set that record the close timer or a
+    `poll_at` waiting for it. Departures now merge their state object by
+    object, so an entry can give one field of `observed`.
 
 Next: M4 (refinement against RFC 9293, ADR 0005).
 

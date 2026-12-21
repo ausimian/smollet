@@ -9,9 +9,13 @@ A socket has one timer, in one of five modes.
 
 namespace Smollet.TCP
 
-/-- How long a socket waits in TIME-WAIT. smoltcp's `CLOSE_DELAY`, 10 s
-rather than RFC 9293's 2MSL. -/
-def closeDelay : Duration := .ofMillis 10000
+/-- The maximum segment lifetime. RFC 9293 §3.4.2: "For this specification
+the MSL is taken to be 2 minutes." -/
+def msl : Duration := .ofMillis 120000
+
+/-- How long a socket waits in TIME-WAIT: 2×MSL, as RFC 9293 §3.6.1 asks
+(MUST-13). smoltcp's `CLOSE_DELAY` is 10 s (#89). -/
+def closeDelay : Duration := msl * 2
 
 /-- When a socket next needs polling. smoltcp derives its order from the
 variant order: `now` before any `time`, any `time` before `ingress`, and

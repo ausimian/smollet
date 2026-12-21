@@ -56,11 +56,11 @@ Five things about the engine shape the design:
 - Some RFC events happen across two steps. `abort` moves to CLOSED, and
   the RST goes at the next `dispatch`. A reply to a segment goes with
   `process`, but a delayed ACK goes with a later `dispatch`.
-- The TIME-WAIT delay is smoltcp's `CLOSE_DELAY` of 10 s
-  (`Smollet.TCP.closeDelay`). RFC 9293 §3.6.1 (MUST-13): "When a
-  connection is closed actively, it MUST linger in the TIME-WAIT state
-  for a time 2xMSL", and §3.4.2: "For this specification the MSL is taken
-  to be 2 minutes." ADR 0013 names this the first case for M4 to settle.
+- The TIME-WAIT delay was smoltcp's `CLOSE_DELAY` of 10 s. RFC 9293
+  §3.6.1 (MUST-13): "When a connection is closed actively, it MUST
+  linger in the TIME-WAIT state for a time 2xMSL", and §3.4.2: "For this
+  specification the MSL is taken to be 2 minutes." ADR 0013 named this
+  the first case for M4 to settle. It is now settled (below).
 
 ## Decision
 
@@ -206,17 +206,18 @@ The list starts with what the ADRs already keep:
   FIN-WAIT-1 state". Its witness is `close` in SYN-RECEIVED followed by
   STATUS, which reports SYN-RECEIVED.
 
-**`CLOSE_DELAY` (open: the maintainer decides).** MUST-13 makes this a
-bug under ADR 0013, unless an ADR keeps it.
+**`CLOSE_DELAY` (settled: fixed, #89).** MUST-13 made this a bug under
+ADR 0013, unless an ADR kept it. The maintainer chose to fix it, so it
+is not a relaxation.
 
-- **Recommended: fix it.** TIME-WAIT lasts 2×MSL with the RFC's MSL of
-  2 minutes, as its own issue. A TIME-WAIT socket then holds its slot and
+- **Chosen: fix it.** TIME-WAIT lasts 2×MSL with the RFC's MSL of
+  2 minutes (`Smollet.TCP.msl`, `closeDelay`). A TIME-WAIT socket then holds its slot and
   port for 4 minutes rather than 10 s. A stack that opens many
   connections in a row to one peer would exhaust its ephemeral ports
   sooner. The RFC's own ways to shorten TIME-WAIT, reopening from it on
   a new SYN (MAY-2) and the timestamp-based method SHLD-4 recommends,
   could follow later.
-- **Alternative: keep 10 s** as a relaxation, by an ADR that states why,
+- **Not chosen: keep 10 s** as a relaxation, by an ADR that states why,
   for example that smollet's links are short-lived.
 
 **Urgent data (open, #87).** The wire format ignores URG and the

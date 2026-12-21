@@ -160,6 +160,12 @@
   0.14.0 offers 15. Peers read 15 as 14, so they took its window for half
   what it was. It now advertises at most 16 KiB less than its buffer's
   free space. Smaller buffers are unchanged.
+- A connection closed actively stays in TIME-WAIT for 2×MSL, 4 minutes, as
+  RFC 9293 requires (MUST-13), rather than smoltcp 0.14.0's 10 s. A segment
+  from the peer that restarts TIME-WAIT restarts the full 4 minutes. A
+  socket in TIME-WAIT holds its slot and its four-tuple for that long, so a
+  stack that opens many connections to one peer in a row uses up ephemeral
+  ports sooner.
 - The interface takes an IPv6 destination for the solicited-node group of
   one of its addresses only if it is that group, as RFC 4291 forms it from
   the address's low-order 24 bits. smoltcp 0.14.0 compares only the last
