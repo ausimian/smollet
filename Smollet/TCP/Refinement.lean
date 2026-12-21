@@ -34,9 +34,12 @@ The map, by the field comments of `Socket`:
 - the octets queued to send are the transmit buffer's;
 - the send MSS is at most the spec's, and once synchronized the window
   scales are the spec's;
+- the octets received are kept in CLOSED too, until a `reset`, for a RECEIVE
+  there to return, and there are none before ESTABLISHED;
 - in TIME-WAIT the close timer runs out no sooner than 2×MSL after the
   spec's TIME-WAIT began;
-- an aborted socket, CLOSED with its tuple, owes the peer an RST;
+- an aborted socket, CLOSED with its tuple, owes the peer an RST, at SND.NXT
+  and with an ACK of RCV.NXT;
 - and `Socket.invariants` hold, so that the M3 proofs supply the facts the
   simulation proofs need.
 -/
@@ -92,12 +95,14 @@ def rcvWnd (s : Socket) : Nat :=
   else if s.remoteLastAck.isSome then s.rcvNxt.dist s.advertisedEdge
   else 0
 
-/-- The RST an aborted socket owes. -/
+/-- The RST an aborted socket owes, as the spec owes it (`Spec.Tcb.oweReset`):
+at SND.NXT, which `sndMax` keeps in CLOSED, with the ACK it carries. -/
 def abortReset (s : Socket) : List Spec.Packet :=
   match s.tuple with
   | some tp =>
     if s.state == .closed then
-      [{ src := tp.localEp.toSpec, dst := tp.remoteEp.toSpec, seg := { seq := s.sndMax, rst := true } }]
+      [{ src := tp.localEp.toSpec, dst := tp.remoteEp.toSpec, 
+         seg := { seq := s.sndMax, ack := some s.rcvNxt, rst := true } }]
     else []
   | none => []
 
@@ -105,7 +110,8 @@ def abortReset (s : Socket) : List Spec.Packet :=
 def related (s : Socket) (t : Spec.Tcb) : List (String × Bool) :=
   let conn := s.state != .closed
   [("state", t.state == s.state.toSpec),
-   ("close queued", t.closeQueued == s.closeQueued),
+   ("close queued",
+     !conn || t.closeQueued == s.closeQueued && (!s.closeQueued || s.state == .synReceived)),
    ("endpoints",
      !conn || t.localSocket == s.localSocket &&
        t.remote == (if s.state == .listen then none else s.tuple.map (·.remoteEp.toSpec))),
@@ -127,12 +133,14 @@ def related (s : Socket) (t : Spec.Tcb) : List (String × Bool) :=
      | some w => w == s.remoteWinLen && t.sndWl1 == s.sndWl1 && t.sndWl2 == s.sndWl2
      | none => !conn || s.state == .listen || !s.synAcked),
    ("MAX.SND.WND", t.sndWnd.all (· ≤ t.maxSndWnd)),
-   ("RCV.NXT", !s.synReceived || t.rcvNxt == s.rcvNxt),
+   ("RCV.NXT", !conn || s.state == .listen || t.rcvNxt == s.rcvNxt),
    ("RCV.WND",
      !conn || s.state == .listen ||
        t.rcvWnd == s.rcvWnd &&
          (s.state == .synSent || s.remoteLastAck.isNone || SeqNum.sle s.rcvNxt s.advertisedEdge)),
-   ("received", !conn || t.received == s.rxBuffer.contents.toList),
+   ("received", t.received == s.rxBuffer.contents.toList),
+   ("nothing received before ESTABLISHED",
+     !(s.state == .listen || s.state == .synReceived) || s.rxBuffer.isEmpty),
    ("held", !conn || t.held == s.heldOctets),
    ("send queue", !conn || t.sendQueue == s.txBuffer.contents.toList),
    ("send MSS", !s.synReceived || s.remoteMss ≤ t.sndMss),
@@ -144,8 +152,7 @@ def related (s : Socket) (t : Spec.Tcb) : List (String × Bool) :=
        match s.timer with
        | .close e => t.timeWaitFrom + Spec.msl * 2 ≤ e
        | _ => false),
-   ("RST owed", (s.abortReset.all fun p => t.owed.any fun q =>
-      q.seg.rst && q.src == p.src && q.dst == p.dst))] ++
+   ("RST owed", s.abortReset.all t.owed.contains)] ++
   s.invariants.map fun (name, ok) => (s!"invariant: {name}", ok)
 
 /-- The parts of the relation between `s` and `t` that fail. -/
@@ -170,9 +177,12 @@ open Smollet.TCP
 holds, and for what it does not, the choice the relation leaves open that
 narrows the spec least. MAX.SND.WND is SND.WND, so that RFC 5961's check
 (MAY-12) lets an ACK below SND.UNA be discarded only beyond the window. An
-aborted socket owes `<SEQ=SND.NXT><CTL=RST>`, as ABORT does. -/
+aborted socket owes `<SEQ=SND.NXT><CTL=RST>`, as ABORT does, and a closed one
+keeps its unread octets. -/
 def seed (s : Socket) : Tcb :=
-  if s.state == .closed then { owed := s.abortReset } else
+  if s.state == .closed then
+    { owed := s.abortReset, received := s.rxBuffer.contents.toList }
+  else
   { state := s.state.toSpec
     origin := s.origin
     localSocket := s.localSocket
@@ -188,7 +198,7 @@ def seed (s : Socket) : Tcb :=
     sndWl1 := s.sndWl1
     sndWl2 := s.sndWl2
     maxSndWnd := s.remoteWinLen
-    rcvNxt := if s.synReceived then s.rcvNxt else ⟨0⟩
+    rcvNxt := if s.state == .listen then ⟨0⟩ else s.rcvNxt
     rcvWnd := if s.state == .listen then 0 else s.rcvWnd
     synAcked := s.synAcked && s.state != .listen
     sndMss := s.remoteMss

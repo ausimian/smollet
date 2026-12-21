@@ -238,7 +238,21 @@ def closing : TestM Unit := do
   checkEq "passive close: LAST-ACK" (stateOf (walk [] cw [l0 (.close (.ok ()))])) (some .lastAck)
   let aborted := (walk [] established [l0 (.abort (.ok ()))]).getD {}
   check "abort: CLOSED, owing <SEQ=SND.NXT><CTL=RST>"
-    (aborted.state == .closed && aborted.owed == [{ src := lep, dst := rep, seg := { seq := sq 5001, rst := true } }])
+    (aborted.state == .closed && aborted.owed ==
+      [{ src := lep, dst := rep, seg := { seq := sq 5001, ack := some (sq 1001), rst := true } }])
+  let goes (seg : Seg) := !(next [] aborted (l0 (sending seg))).isEmpty
+  check "abort: the RST may carry an ACK of RCV.NXT and a window"
+    (goes { seq := sq 5001, ack := some (sq 1001), rst := true, wnd := 7 } &&
+      goes { seq := sq 5001, rst := true, wnd := 7 })
+  check "abort: but no other SEQ, ACK, control or text"
+    (!goes { seq := sq 5002, rst := true } && !goes { seq := sq 5001, ack := some (sq 1002), rst := true } &&
+      !goes { seq := sq 5001 } && !goes { seq := sq 5001, rst := true, text := [1] })
+  let answered := (walk [] {} [l0 (.openPassive { port := 80 } (.ok ())),
+    l0 (arriving { seq := sq 1, ack := some (sq 77) })]).getD {}
+  check "an RST answering a segment carries neither"
+    ((next [] answered (l0 (sending { seq := sq 77, ack := some (sq 0), rst := true }))).isEmpty &&
+      (next [] answered (l0 (sending { seq := sq 77, rst := true, wnd := 7 }))).isEmpty &&
+      !(next [] answered (l0 (sending { seq := sq 77, rst := true }))).isEmpty)
   check "abort: the owed RST goes, once"
     ((walk [] aborted [l0 (sending { seq := sq 5001, rst := true })]).any (·.owed.isEmpty) &&
       (walk [] aborted [l0 (sending { seq := sq 5001, rst := true }),
@@ -351,6 +365,74 @@ def relaxations : TestM Unit := do
   check "Step is decidable"
     (decide (Step kept established (l0 (.status (.ok .established))) established))
 
+/-- The relaxations of the user calls (ADR 0022 to ADR 0025), each strict
+and relaxed, and the reading that lets an RST keep the unread octets. -/
+def callRelaxations : TestM Unit := do
+  let unread := (walk [] established [l0 (arriving { seq := sq 1001, ack := some (sq 5001), wnd := 2000,
+                                                          text := bytes "abc" })]).getD {}
+  let take : Label := l0 (.receive (.ok (bytes "ab")))
+  -- An RST flushes the octets on hand, or keeps them.
+  let reset := next [] unread (l0 (arriving { seq := sq 1004, rst := true }))
+  checkEq "RST with octets unread, strict: flushed or kept"
+    (reset.map fun t => (t.state, t.received)) [(.closed, []), (.closed, bytes "abc")]
+  checkEq "RST: RECEIVE in CLOSED returns what was kept, and only that"
+    (reset.map fun t => (next [] t take).map (·.received)) [[], [bytes "c"]]
+  check "RST: and no other octets"
+    (reset.all fun t => (next kept t (l0 (.receive (.ok (bytes "x"))))).isEmpty)
+  check "CLOSED: RECEIVE answers ok only with octets on hand"
+    ((next kept {} (l0 (.receive (.ok [])))).isEmpty)
+  -- ADR 0022.
+  let r := Relaxation.unreadOutlastsClose
+  for st in [State.closing, .lastAck, .timeWait] do
+    let t := { unread with state := st }
+    checkEq s!"RECEIVE in {repr st}, relaxed and strict: octets on hand"
+      ((next kept t take).length, (next (kept.erase r) t take).length) (1, 0)
+    let none_ := { t with received := [] }
+    checkEq s!"RECEIVE in {repr st}, relaxed: nothing on hand, connection closing"
+      ((next kept none_ (l0 (.receive (.ok [])))).length,
+        (next kept none_ (l0 (.receive (.error .connectionClosing)))).length) (0, 1)
+  let receivedAfter (rs : List Relaxation) (e : Event) := (next rs unread (l0 e)).map (·.received)
+  checkEq "ABORT, relaxed: the unread octets are kept" (receivedAfter kept (.abort (.ok ()))) [bytes "abc"]
+  checkEq "ABORT, strict: they are not" (receivedAfter (kept.erase r) (.abort (.ok ()))) [[]]
+  check "USER TIMEOUT, relaxed and strict"
+    ((receivedAfter kept (.timeout .user)).contains (bytes "abc") &&
+      (receivedAfter kept (.timeout .user)).contains [] &&
+      (receivedAfter (kept.erase r) (.timeout .user)).all (·.isEmpty))
+  -- ADR 0023.
+  let r := Relaxation.resetOnAbandon
+  let owes (rs : List Relaxation) (t : Tcb) (e : Event) := (next rs t (l0 e)).map (·.owed.length)
+  for st in [State.synSent, .closing, .lastAck, .timeWait] do
+    let t := { established with state := st }
+    checkEq s!"ABORT in {repr st}, relaxed and strict: an RST owed"
+      (owes kept t (.abort (.ok ())), owes (kept.erase r) t (.abort (.ok ()))) ([1], [0])
+  let synSent := (walk [] {} [l0 (.openActive lep (some rep) (sq 5000) (.ok ()))]).getD {}
+  checkEq "CLOSE in SYN-SENT, relaxed and strict: an RST owed"
+    (owes kept synSent (.close (.ok ())), owes (kept.erase r) synSent (.close (.ok ()))) ([1], [0])
+  let listening := (walk [] {} [l0 (.openPassive { port := 80 } (.ok ()))]).getD {}
+  checkEq "CLOSE and ABORT in LISTEN, relaxed: none"
+    (owes kept listening (.close (.ok ())), owes kept listening (.abort (.ok ()))) ([0], [0])
+  check "USER TIMEOUT, relaxed: an RST may be owed, and need not be"
+    ((owes kept established (.timeout .user)).contains 1 &&
+      (owes kept established (.timeout .user)).contains 0 &&
+      (owes (kept.erase r) established (.timeout .user)).all (· == 0))
+  -- ADR 0024.
+  let refused : Event := .openActive lep (some rep) (sq 5000) (.error .connectionAlreadyExists)
+  checkEq "active OPEN in LISTEN refused, relaxed and strict"
+    ((next kept listening (l0 refused)).length,
+      (next (kept.erase .activeOpenInListenRefused) listening (l0 refused)).length) (1, 0)
+  -- ADR 0025.
+  let r := Relaxation.callsRefusedBeforeEstablished
+  let send : Event := .send (bytes "a") (.error .connectionIllegal)
+  let receive : Event := .receive (.error .connectionIllegal)
+  let synRcvd := (walk [] {} toSynReceived).getD {}
+  for (name, t, e) in [("SEND in SYN-SENT", synSent, send), ("SEND in SYN-RECEIVED", synRcvd, send),
+      ("RECEIVE in LISTEN", listening, receive), ("RECEIVE in SYN-SENT", synSent, receive),
+      ("RECEIVE in SYN-RECEIVED", synRcvd, receive)] do
+    checkEq s!"{name} refused, relaxed and strict"
+      (next kept t (l0 e) == [t], (next (kept.erase r) t (l0 e)).isEmpty) (true, true)
+  check "SEND and RECEIVE in ESTABLISHED are not refused, relaxed"
+    ((next kept established (l0 send)).isEmpty && (next kept established (l0 receive)).isEmpty)
+
 def ofRepr : TestM Unit := do
   let r : Wire.TcpRepr := { srcPort := 49500, dstPort := 80, control := .fin, seqNumber := sq 7,
                             ackNumber := some (sq 9), windowLen := 100, payload := ⟨#[1, 2]⟩ }
@@ -366,6 +448,7 @@ def suite : TestM Unit := do
   closing
   rfc5961
   relaxations
+  callRelaxations
   ofRepr
 
 end Smollet.Tests.Spec
