@@ -327,6 +327,9 @@ inductive Error where
   | addressInUse
   /-- No ephemeral port is free. -/
   | noFreePort
+  /-- The local address given cannot reach the remote one: `::1`, for an
+  address that is neither `::1` nor the interface's own (ADR 0016). -/
+  | hostUnreachable
   deriving DecidableEq, Repr, Inhabited
 
 /-- What the interface indexes a slot by, to find the socket for an
@@ -786,13 +789,33 @@ def ephemeralPort (i : Interface) (addr : IPAddr) : Option (Interface × UInt16)
 
 /-- Start `s`, a closed socket, connecting to `remote`, giving it back in
 SYN-SENT without adding it to the socket set. An unspecified local address
-is chosen as smoltcp does, and a zero local port is an ephemeral one. -/
+is chosen as RFC 6724 asks (`Context.sourceAddress`), and a zero local port
+is an ephemeral one.
+
+A local address that is given must be one RFC 6724 §4 would take as a
+source for `remote`, which "the network layer MUST treat" as an error
+otherwise (ADR 0016):
+
+- For `::1`, the interface must hold `::1`, whatever the local address:
+  `unaddressable`, as when no source can be chosen.
+- `::1` reaches only `::1` and the interface's own addresses: for any
+  other address, `hostUnreachable`. RFC 4291 §2.5.3 keeps `::1` from being
+  "used as the source address in IPv6 packets that are sent outside of a
+  single node". On a loopback link, the only one `Stack.new` gives `::1`,
+  packets to the interface's own addresses never leave the node; on any
+  other, `sendable` drops them.
+
+smoltcp starts from a given local address whatever the remote one, so a
+connection bound to `::1` sent from it onto the link (#80). -/
 def connectSocket (i : Interface) (now : Instant) (s : Socket) (remote : Endpoint)
     (localEp : ListenEndpoint := {}) : Except Error (Interface × Socket) := do
   if remote.port == 0 || isUnspecified remote.addr then throw .unaddressable
   let cx := i.context now
   let some addr := (localEp.addr.filter (!isUnspecified ·)).or (cx.sourceAddress remote.addr)
     | throw .unaddressable
+  if let (.v6 src, .v6 dst) := (addr, remote.addr) then
+    if isLoopback dst && !i.hasIpAddr remote.addr then throw .unaddressable
+    if isLoopback src && !isLoopback dst && !i.hasIpAddr remote.addr then throw .hostUnreachable
   let some (i, port) := if localEp.port != 0 then some (i, localEp.port) else i.ephemeralPort addr
     | throw .noFreePort
   let tuple : Tuple := { localEp := { addr, port }, remoteEp := remote }
@@ -1131,8 +1154,9 @@ def fits (i : Interface) (p : IpPacket) : Bool := p.bufferLen ≤ i.ipMtu
 is a loopback link, it is not an IPv6 packet from or to `::1`, which RFC
 4291 §2.5.3 keeps inside the node (ADR 0015). This catches what
 `icmpv6Reply` would answer and what a connection would send from or to
-`::1`, such as one bound to `::1`, which `Context.sourceAddress` never
-chooses for another host (#72). smoltcp sends them onto any link. -/
+`::1` on an interface that holds `::1` off a loopback link, which
+`Stack.new` never makes: `connectSocket` lets `::1` reach only `::1` and
+the interface's own addresses (#80). smoltcp sends them onto any link. -/
 def sendable (i : Interface) (p : IpPacket) : Bool :=
   i.fits p && match p with
     | .ipv6 h _ => i.loopbackLink || (!isLoopback h.src && !isLoopback h.dst)

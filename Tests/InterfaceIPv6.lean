@@ -393,9 +393,10 @@ address of loopback must be dropped", and `::1` "must not be used as the
 source address in IPv6 packets that are sent outside of a single node".
 An interface knows whether its link is a loopback link (ADR 0015). On any
 other link it takes no packet from or to `::1` (#59, #71) and sends none
-(#60), not even for a connection bound to `::1`, whatever its addresses. On a loopback link it takes
-a packet to `::1` only if it holds `::1`, and then only from its own
-addresses. smoltcp took a packet to `::1` whatever its source and the
+(#60), whatever its addresses. On a loopback link it takes a packet to
+`::1` only if it holds `::1`, and then only from its own addresses. A
+connection bound to `::1` reaches only `::1` and the interface's own
+addresses (#80). smoltcp took a packet to `::1` whatever its source and the
 interface's addresses, answered one from `::1`, to `::1`, and answered
 from `::1` when it had no IPv6 address. -/
 
@@ -437,13 +438,29 @@ def loopback : TestM Unit := do
   checkEq "connect to another host: source" ((i.socket? h).bind (·.localEndpoint) |>.map (·.addr))
     (some (.v6 me))
   checkEq "connect to another host: syn" (i.egress t0).2.size 1
-  -- Nothing goes from ::1, even from a connection bound to it.
-  let .ok (i, h) := setup.connect t0 (Socket.new 64 64) remote { addr := some (.v6 lo1) }
-    | check "connect from ::1" false
-  checkEq "connect from ::1: source" ((i.socket? h).bind (·.localEndpoint) |>.map (·.addr))
-    (some (.v6 lo1))
-  checkEq "connect from ::1: no syn" (i.egress t0).2.size 0
-  -- Nor to ::1.
+  -- A connection bound to ::1 reaches ::1 and the interface's own
+  -- addresses alone (RFC 6724 §4, ADR 0016, #80); smoltcp sent from ::1 to
+  -- any address. ::1 itself must be held, whatever the local address.
+  let refused (i : Interface) (local_ remote : IPv6Addr) : Option Smollet.Error :=
+    match i.connect t0 (Socket.new 64 64) { addr := .v6 remote, port := 80 }
+        { addr := some (.v6 local_) } with
+    | .error e => some e
+    | .ok _ => none
+  let noLo1 : Interface := { setup with addresses := setup.addresses.filter (·.address != .v6 lo1) }
+  checkEq "bound to ::1"
+    ([v6 0x2001 0xdb8 0 0 0 0 0 1, peer, ll2, lo1, me, ll1].map (refused setup lo1))
+    [some .hostUnreachable, some .hostUnreachable, some .hostUnreachable, none, none, none]
+  checkEq "bound to fdbe::1: to ::1" (refused setup me lo1, refused noLo1 me lo1)
+    (none, some .unaddressable)
+  let loop : Interface := { setup with loopbackLink := true }
+  let .ok (i, _) := loop.connect t0 (Socket.new 64 64) { addr := .v6 me, port := 80 }
+      { addr := some (.v6 lo1) } | check "loopback link: bound to ::1, connect to fdbe::1" false
+  match (i.egress t0).2.toList with
+  | [.ipv6 h (.tcp r)] =>
+    checkEq "loopback link: bound to ::1: syn to fdbe::1" (h.src, h.dst, r.control) (lo1, me, .syn)
+  | _ => check "loopback link: bound to ::1: syn to fdbe::1" false
+  -- An unbound connection to ::1, which `setup` holds, starts, but its SYN
+  -- does not leave a link that is not a loopback link.
   let .ok (i, _) := setup.connect t0 (Socket.new 64 64) { addr := .v6 lo1, port := 80 }
     | check "connect to ::1" false
   checkEq "connect to ::1: no syn" (i.egress t0).2.size 0

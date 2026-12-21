@@ -67,8 +67,11 @@ off (ADR 0012).
   A stack with no IPv6 address raises `ENETUNREACH` for an IPv6
   destination, and so does one whose only IPv6 address is `::1`, for any
   destination but `[::1]`, and one without `::1` for `[::1]` (#72). Every
-  stack does for an unspecified one:
-  `0.0.0.0`, `[::]` or `[::ffff:0.0.0.0]`.
+  stack does for an unspecified one: `0.0.0.0`, `[::]` or
+  `[::ffff:0.0.0.0]`.
+- A client bound to `[::1]` raises `EHOSTUNREACH` for a destination
+  other than `[::1]` and its stack's own addresses, as on macOS (ADR
+  0016).
 -/
 
 namespace Smollet.TCP.Socket
@@ -250,6 +253,7 @@ private def startConnect (c : Client) (now : Instant) (i : Interface) (family : 
       | .error .unaddressable => (i, .error networkUnreachable)
       | .error .addressInUse => (i, .error addressInUse)
       | .error .noFreePort => (i, .error addressNotAvailable)
+      | .error .hostUnreachable => (i, .error hostUnreachable)
 
 /-- Whether a connection has left the handshake: the second half of
 `connect`. -/
