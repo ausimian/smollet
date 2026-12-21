@@ -88,19 +88,16 @@ two families are for no socket: no IP header carries such a pair, and
 smoltcp's `IpRepr`, which `accepts` takes there, cannot hold one. A
 connection's endpoints therefore share a family, as `connect`'s do. -/
 def accepts (s : Socket) (src dst : IPAddr) (repr : TcpRepr) : Bool :=
-  if s.state == .closed then false
-  else if src.family != dst.family then false
+  s.state != .closed && src.family == dst.family &&
   -- A listening socket takes only SYNs; another may own the rest.
-  else if s.state == .listen && (repr.ackNumber.isSome || repr.control == .rst) then false
-  else match s.tuple with
-    | some t =>
-      dst == t.localEp.addr && repr.dstPort == t.localEp.port &&
-        src == t.remoteEp.addr && repr.srcPort == t.remoteEp.port
-    | none =>
-      let addrOk := match s.listenEndpoint.addr with
-        | some a => dst == a
-        | none => true
-      addrOk && repr.dstPort != 0 && repr.dstPort == s.listenEndpoint.port
+  !(s.state == .listen && (repr.ackNumber.isSome || repr.control == .rst)) &&
+  match s.tuple with
+  | some t =>
+    dst == t.localEp.addr && repr.dstPort == t.localEp.port &&
+      src == t.remoteEp.addr && repr.srcPort == t.remoteEp.port
+  | none =>
+    s.listenEndpoint.addr.all (dst == ·) && repr.dstPort != 0 &&
+      repr.dstPort == s.listenEndpoint.port
 
 /-! ## The phases of `process` -/
 
