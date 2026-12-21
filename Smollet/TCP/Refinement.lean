@@ -101,7 +101,7 @@ def abortReset (s : Socket) : List Spec.Packet :=
   match s.tuple with
   | some tp =>
     if s.state == .closed then
-      [{ src := tp.localEp.toSpec, dst := tp.remoteEp.toSpec, 
+      [{ src := tp.localEp.toSpec, dst := tp.remoteEp.toSpec,
          seg := { seq := s.sndMax, ack := some s.rcvNxt, rst := true } }]
     else []
   | none => []

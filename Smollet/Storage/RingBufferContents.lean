@@ -1,0 +1,305 @@
+import Smollet.Bytes
+import Smollet.Storage.RingBufferWellFormed
+
+/-!
+# What a ring buffer holds
+
+The queued bytes (`RingBuffer.contents`) as a list, and what enqueuing and
+dequeuing do to it: enqueuing appends, dequeuing takes from the front, and
+the free space past the queue is left as it was. The refinement proofs
+(`Smollet.TCP.Refinement`) need them; the step invariants are about lengths
+alone.
+
+Every lemma goes through storage read as a list, byte by byte: queued byte
+`i` is at `getIdx i` (`getElem?_contents`).
+-/
+
+namespace Smollet.Storage
+
+/-- `ByteArray.toList`, which loops over indices, lists the array's bytes. -/
+theorem _root_.ByteArray.toList_eq_bytes (b : ByteArray) : b.toList = b.bytes := by
+  have loop (i : Nat) (r : List UInt8) :
+      ByteArray.toList.loop b i r = r.reverse ++ b.bytes.drop i := by
+    fun_induction ByteArray.toList.loop b i r with
+    | case1 i r h ih =>
+      have h' : i < b.bytes.length := by simpa using h
+      rw [ih, List.drop_eq_getElem_cons h']
+      have hd : i < b.data.size := h
+      simp only [ByteArray.bytes, ByteArray.get!, List.reverse_cons, List.append_assoc,
+        List.singleton_append, getElem!_pos b.data i hd, Array.getElem_toList]
+    | case2 i r h =>
+      rw [List.drop_eq_nil_of_le (by simpa using h), List.append_nil]
+  exact loop 0 []
+
+theorem _root_.ByteArray.bytes_copySlice {src dest : ByteArray} {srcOff destOff len : Nat}
+    {exact : Bool} (_ : destOff + len ≤ dest.size) (hs : srcOff + len ≤ src.size) :
+    (src.copySlice srcOff dest destOff len exact).bytes =
+      dest.bytes.take destOff ++ (src.bytes.drop srcOff).take len ++ dest.bytes.drop (destOff + len) := by
+  have hm : min len (src.data.size - srcOff) = len := by
+    have : src.data.size = src.size := rfl
+    omega
+  simp only [ByteArray.copySlice, ByteArray.bytes, Array.toList_append, Array.toList_extract,
+    List.extract_eq_take_drop, Nat.sub_zero, List.drop_zero, Nat.add_sub_cancel_left, hm]
+  congr 1
+  rw [List.take_of_length_le (by simp)]
+
+namespace RingBuffer
+
+/-- Storage index `idx` past `readAt`, without the remainder. -/
+theorem getIdx_eq {b : RingBuffer} (h : b.wellFormed) {idx : Nat} (hi : idx ≤ b.capacity)
+    (h0 : b.capacity ≠ 0) :
+    b.getIdx idx = if b.readAt + idx < b.capacity then b.readAt + idx
+      else b.readAt + idx - b.capacity := by
+  have := ((wellFormed_iff b).mp h).2.2 h0
+  simp only [getIdx, show b.capacity > 0 by omega, ↓reduceIte]
+  split
+  · exact Nat.mod_eq_of_lt (by assumption)
+  · rw [Nat.mod_eq_sub_mod (by omega), Nat.mod_eq_of_lt (by omega)]
+
+theorem bytes_getAllocated (b : RingBuffer) (offset size : Nat) :
+    (b.getAllocated offset size).bytes = if offset > b.len then [] else
+      (b.storage.bytes.drop (b.getIdx offset)).take
+        (min (min size (b.len - offset)) (b.capacity - b.getIdx offset)) := by
+  simp only [getAllocated]
+  split
+  · rfl
+  · rw [ByteArray.bytes_extract, List.drop_take, Nat.add_sub_cancel_left]
+
+/-- Queued byte `i` is at storage index `getIdx i`. -/
+theorem getElem?_contents {b : RingBuffer} (h : b.wellFormed) (i : Nat) :
+    b.contents.bytes[i]? = if i < b.len then b.storage.bytes[b.getIdx i]? else none := by
+  have hlen := len_le_capacity h
+  have hcap : b.storage.bytes.length = b.capacity := by simp [capacity]
+  by_cases h0 : b.capacity = 0
+  · have : b.len = 0 := by omega
+    simp [contents, readAllocated, getAllocated, this]
+  have hr := ((wellFormed_iff b).mp h).2.2 h0
+  have hz : b.getIdx 0 = b.readAt := by rw [getIdx_eq h (by omega) h0]; simp [hr]
+  have s1 : (b.getAllocated 0 b.len).size = min b.len (b.capacity - b.readAt) := by
+    rw [← ByteArray.length_bytes, bytes_getAllocated]
+    simp only [gt_iff_lt, Nat.not_lt_zero, ↓reduceIte, hz, List.length_take, List.length_drop, hcap]
+    omega
+  simp only [contents, readAllocated, ByteArray.bytes_append, List.getElem?_append,
+    ByteArray.length_bytes, s1, Nat.zero_add]
+  simp only [bytes_getAllocated, hz, gt_iff_lt, Nat.not_lt_zero, ↓reduceIte]
+  by_cases hi : i < b.len
+  · rw [getIdx_eq h (idx := i) (by omega) h0]
+    simp only [hi, ↓reduceIte]
+    by_cases hw : b.readAt + i < b.capacity
+    · simp only [show i < min b.len (b.capacity - b.readAt) by omega, hw, ↓reduceIte,
+        List.getElem?_take, List.getElem?_drop, ite_eq_left (show i < min (min b.len (b.len - 0))
+          (b.capacity - b.readAt) by omega)]
+    · have hm : min b.len (b.capacity - b.readAt) = b.capacity - b.readAt := by omega
+      have hg : b.getIdx (b.capacity - b.readAt) = 0 := by
+        rw [getIdx_eq h (by omega) h0]; split <;> omega
+      simp only [hm, hw, ↓reduceIte, show ¬ i < b.capacity - b.readAt by omega,
+        show ¬ b.len < b.capacity - b.readAt by omega, hg, List.drop_zero, List.getElem?_take]
+      rw [ite_eq_left (by omega)]
+      congr 1; omega
+  · simp only [hi, ↓reduceIte, show ¬ i < min b.len (b.capacity - b.readAt) by omega]
+    split
+    · simp
+    · rw [List.getElem?_eq_none]
+      simp only [List.length_take, List.length_drop, hcap]
+      omega
+
+theorem length_contents {b : RingBuffer} (h : b.wellFormed) : b.contents.bytes.length = b.len := by
+  have hlen := len_le_capacity h
+  have key (i : Nat) : i < b.contents.bytes.length ↔ i < b.len := by
+    rw [← Decidable.not_iff_not, Nat.not_lt, Nat.not_lt, ← List.getElem?_eq_none_iff,
+      getElem?_contents h]
+    split
+    · rename_i hi
+      have := b.getIdx_lt i (by omega)
+      rw [List.getElem?_eq_none_iff, ByteArray.length_bytes]
+      simp only [capacity] at this
+      omega
+    · simp only [true_iff]; omega
+  have h1 := key b.len
+  have h2 := key b.contents.bytes.length
+  omega
+
+@[simp] theorem len_clear (b : RingBuffer) : b.clear.len = 0 := rfl
+
+@[simp] theorem contents_clear (b : RingBuffer) : b.clear.contents.bytes = [] := by
+  rw [← List.length_eq_zero_iff, length_contents (wellFormed_clear b)]
+  rfl
+
+theorem contents_eq_nil {b : RingBuffer} (h : b.wellFormed) :
+    b.contents.bytes = [] ↔ b.len = 0 := by
+  rw [← List.length_eq_zero_iff, length_contents h]
+
+/-! ## Dequeuing -/
+
+/-- After dequeuing, storage indices count from further on. -/
+theorem getIdx_dequeueMany (b : RingBuffer) (n i : Nat) :
+    (b.dequeueMany n).1.getIdx i = b.getIdx (min n b.offered.size + i) := by
+  have hc := capacity_dequeueMany b n
+  simp only [getIdx, hc]
+  split
+  · rename_i h0
+    simp only [dequeueMany, getIdx, h0, ↓reduceIte, Nat.mod_add_mod, Nat.add_assoc]
+  · rfl
+
+theorem size_offered (b : RingBuffer) : b.offered.size = min b.len (b.capacity - b.readAt) := by
+  simp only [offered, ByteArray.size_extract, capacity]
+  omega
+
+/-- Dequeuing takes bytes from the front of the queue. -/
+theorem contents_dequeueMany {b : RingBuffer} (h : b.wellFormed) (n : Nat) :
+    b.contents.bytes = (b.dequeueMany n).2.bytes ++ (b.dequeueMany n).1.contents.bytes := by
+  have hlen := len_le_capacity h
+  have hso := size_offered b
+  have hs : (b.dequeueMany n).2.size = min n b.offered.size := by
+    simp only [dequeueMany, ByteArray.size_extract]; omega
+  have hl : (b.dequeueMany n).1.len = b.len - min n b.offered.size := rfl
+  apply List.ext_getElem?
+  intro i
+  rw [getElem?_contents h, List.getElem?_append, ByteArray.length_bytes, hs,
+    getElem?_contents (wellFormed_dequeueMany h n), getIdx_dequeueMany, hl]
+  split <;> split
+  · rename_i hi hn
+    have h0 : b.capacity ≠ 0 := by omega
+    have hr := ((wellFormed_iff b).mp h).2.2 h0
+    have hi' : i < min b.len (b.capacity - b.readAt) := by omega
+    rw [getIdx_eq h (by omega) h0, ite_eq_left (by omega)]
+    simp only [dequeueMany, offered, ByteArray.bytes_extract, List.getElem?_take, List.getElem?_drop]
+    rw [ite_eq_left (by rw [Nat.zero_add]; exact hn), ite_eq_left (by omega), Nat.zero_add]
+  · rename_i hi hn
+    rw [ite_eq_left (by omega), show min n b.offered.size + (i - min n b.offered.size) = i by omega]
+    rfl
+  · omega
+  · rw [ite_eq_right (by omega)]
+
+theorem contents_dequeueSlice {b : RingBuffer} (h : b.wellFormed) (n : Nat) :
+    b.contents.bytes = (b.dequeueSlice n).2.bytes ++ (b.dequeueSlice n).1.contents.bytes := by
+  simp only [dequeueSlice, ByteArray.bytes_append, List.append_assoc]
+  rw [← contents_dequeueMany (wellFormed_dequeueMany h n), ← contents_dequeueMany h]
+
+/-- Dequeuing leaves the free space past the queue as it was. -/
+theorem getUnallocated_dequeueMany {b : RingBuffer} (h : b.wellFormed) (n : Nat) {o : Nat}
+    (ho : o < b.window) : (b.dequeueMany n).1.getUnallocated o 1 = b.getUnallocated o 1 := by
+  have hlen := len_le_capacity h
+  have hl : (b.dequeueMany n).1.len = b.len - min n b.offered.size := rfl
+  have hc := capacity_dequeueMany b n
+  have hso := size_offered b
+  have hw : (b.dequeueMany n).1.window = b.window + min n b.offered.size := by
+    simp only [window, hc, hl]; omega
+  simp only [window] at ho
+  have hi := b.getIdx_lt (b.len + o) (by omega)
+  simp only [getUnallocated, unallocatedRange, getIdx_dequeueMany, hl, hc, hw,
+    show min n b.offered.size + (b.len - min n b.offered.size + o) = b.len + o by omega]
+  simp only [window, show ¬ o > b.capacity - b.len + min n b.offered.size by omega,
+    show ¬ o > b.capacity - b.len by omega, ↓reduceIte,
+    show min (min 1 (b.capacity - b.len + min n b.offered.size - o))
+      (b.capacity - b.getIdx (b.len + o)) = 1 by omega,
+    show min (min 1 (b.capacity - b.len - o)) (b.capacity - b.getIdx (b.len + o)) = 1 by omega]
+  rfl
+
+theorem getUnallocated_dequeueSlice {b : RingBuffer} (h : b.wellFormed) (n : Nat) {o : Nat}
+    (ho : o < b.window) : (b.dequeueSlice n).1.getUnallocated o 1 = b.getUnallocated o 1 := by
+  have := len_dequeueMany b n
+  simp only [dequeueSlice]
+  rw [getUnallocated_dequeueMany (wellFormed_dequeueMany h n) _ (by
+    simp only [window, capacity_dequeueMany] at ho ⊢; omega), getUnallocated_dequeueMany h n ho]
+
+/-! ## Enqueuing -/
+
+/-- Enqueuing appends the bytes that fit. -/
+theorem contents_enqueueMany {b : RingBuffer} (h : b.wellFormed) (data : ByteArray) :
+    (b.enqueueMany data).1.contents.bytes =
+      b.contents.bytes ++ data.bytes.take (b.enqueueMany data).2 := by
+  -- An empty buffer first moves `readAt` to 0, which changes no byte queued.
+  suffices key : ∀ b : RingBuffer, b.wellFormed →
+      ∀ n ≤ b.contiguousWindow, n ≤ data.size →
+      ({ b with storage := data.copySlice 0 b.storage (b.getIdx b.len) n, len := b.len + n } :
+        RingBuffer).contents.bytes = b.contents.bytes ++ data.bytes.take n by
+    by_cases h0 : b.len = 0
+    · have hw : ({ b with readAt := 0 } : RingBuffer).wellFormed := by
+        rw [wellFormed_iff] at h ⊢
+        exact ⟨h.1, fun _ => rfl, fun hc => Nat.pos_of_ne_zero hc⟩
+      have := key _ hw _ (Nat.min_le_left _ data.size) (Nat.min_le_right _ _)
+      have he := (contents_eq_nil hw).mpr h0
+      simp only [enqueueMany, h0, ↓reduceIte] at this he ⊢
+      rw [this, (contents_eq_nil h).mpr h0, he]
+    · simp only [enqueueMany, h0, ↓reduceIte]
+      exact key b h _ (Nat.min_le_left _ _) (Nat.min_le_right _ _)
+  clear h b
+  intro b h n hn hd
+  have hlen := len_le_capacity h
+  have hend := b.getIdx_add_contiguousWindow
+  have hcw : b.contiguousWindow ≤ b.capacity - b.len := by simp only [contiguousWindow, window]; omega
+  have hsz : (data.copySlice 0 b.storage (b.getIdx b.len) n).size = b.storage.size :=
+    size_copy (by simp only [capacity] at hend; omega)
+  generalize hb' :
+    ({ b with storage := data.copySlice 0 b.storage (b.getIdx b.len) n, len := b.len + n } :
+      RingBuffer) = b'
+  have hcap : b'.capacity = b.capacity := by subst hb'; exact hsz
+  have hlen' : b'.len = b.len + n := by subst hb'; rfl
+  have hidx (i : Nat) : b'.getIdx i = b.getIdx i := by
+    simp only [getIdx, hcap]; subst hb'; rfl
+  have hw' : b'.wellFormed := by
+    rw [wellFormed_iff] at h ⊢
+    rw [hcap, hlen']
+    subst hb'
+    exact ⟨by omega, h.2⟩
+  have hst : b'.storage.bytes = b.storage.bytes.take (b.getIdx b.len) ++ data.bytes.take n ++
+      b.storage.bytes.drop (b.getIdx b.len + n) := by
+    subst hb'
+    simpa using ByteArray.bytes_copySlice (src := data) (srcOff := 0)
+      (by simp only [capacity] at hend; omega) (by omega)
+  have hL : b.storage.bytes.length = b.capacity := by simp [capacity]
+  have hD : data.bytes.length = data.size := by simp
+  apply List.ext_getElem?
+  intro i
+  rw [getElem?_contents hw', List.getElem?_append, length_contents h, getElem?_contents h, hidx,
+    hlen']
+  by_cases h0 : b.capacity = 0
+  · obtain rfl : n = 0 := by omega
+    simp only [show ¬ i < b.len + 0 by omega, show ¬ i < b.len by omega, ↓reduceIte,
+      List.take_zero, List.getElem?_nil]
+  have hr := ((wellFormed_iff b).mp h).2.2 h0
+  have hwr := getIdx_eq h hlen h0
+  by_cases hi : i < b.len
+  · simp only [hi, show i < b.len + n by omega, ↓reduceIte, hst]
+    have hir := getIdx_eq h (show i ≤ b.capacity by omega) h0
+    rw [List.append_assoc, List.getElem?_append]
+    simp only [List.length_take, hL, List.getElem?_append, List.getElem?_take, List.getElem?_drop, hD]
+    split at hwr <;> split at hir
+    · rw [ite_eq_left (by omega), ite_eq_left (by omega)]
+    · omega
+    · rw [ite_eq_right (by omega), ite_eq_right (by omega)]
+      congr 1; omega
+    · rw [ite_eq_left (by omega), ite_eq_left (by omega)]
+  · by_cases hin : i < b.len + n
+    · simp only [hi, hin, ↓reduceIte, hst]
+      have hir := getIdx_eq h (show i ≤ b.capacity by omega) h0
+      have e : b.getIdx i = b.getIdx b.len + (i - b.len) := by
+        split at hwr <;> split at hir <;> omega
+      rw [List.append_assoc, List.getElem?_append]
+      simp only [List.length_take, hL, List.getElem?_append, List.getElem?_take, hD]
+      rw [ite_eq_right (by omega), ite_eq_left (by omega), ite_eq_left (by omega), ite_eq_left (by omega)]
+      congr 1; omega
+    · simp only [hi, hin, ↓reduceIte, List.getElem?_take]
+      rw [ite_eq_right (by omega)]
+
+theorem enqueueMany_le (b : RingBuffer) (data : ByteArray) : (b.enqueueMany data).2 ≤ data.size := by
+  simp only [enqueueMany]
+  split <;> exact Nat.min_le_right _ _
+
+theorem enqueueSlice_le (b : RingBuffer) (data : ByteArray) : (b.enqueueSlice data).2 ≤ data.size := by
+  have h₁ := b.enqueueMany_le data
+  have h₂ := (b.enqueueMany data).1.enqueueMany_le (data.extract (b.enqueueMany data).2 data.size)
+  simp only [enqueueSlice, ByteArray.size_extract] at h₂ ⊢
+  omega
+
+theorem contents_enqueueSlice {b : RingBuffer} (h : b.wellFormed) (data : ByteArray) :
+    (b.enqueueSlice data).1.contents.bytes =
+      b.contents.bytes ++ data.bytes.take (b.enqueueSlice data).2 := by
+  simp only [enqueueSlice]
+  rw [contents_enqueueMany (wellFormed_enqueueMany h _), contents_enqueueMany h, List.append_assoc,
+    List.take_add, ByteArray.bytes_extract, List.take_of_length_le (i := data.size) (by simp)]
+
+end RingBuffer
+
+end Smollet.Storage
