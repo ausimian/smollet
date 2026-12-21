@@ -103,7 +103,7 @@ The design decisions are recorded in [`docs/adr`](docs/adr):
 14. [A close in SYN-RECEIVED waits for our SYN's ACK](docs/adr/0014-close-in-syn-received.md)
 15. [The interface knows its link is a loopback link](docs/adr/0015-the-loopback-link.md)
 16. [A client bound to `[::1]` reaches only its own stack](docs/adr/0016-a-client-bound-to-loopback.md)
-17. [Refinement against RFC 9293's event processing](docs/adr/0017-refinement-against-rfc-9293.md) (proposed)
+17. [Refinement against RFC 9293's event processing](docs/adr/0017-refinement-against-rfc-9293.md)
 18. [Urgent data is delivered in line, without the signal](docs/adr/0018-no-urgent-data.md)
 
 ## Licence

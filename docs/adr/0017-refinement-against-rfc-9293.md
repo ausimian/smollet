@@ -2,12 +2,12 @@
 
 ## Status
 
-Proposed. Designs milestone 4 (ADR 0005). Amends ADR 0003's refinement:
-the list of relaxations is proved sufficient and tested for necessity,
-rather than "machine-checked to be complete". ADR 0013 stands: what the
-relaxations may hold is what it lets smollet keep.
+Accepted. Designs milestone 4 (ADR 0005), tracked in #94. Amends ADR
+0003's refinement: the list of relaxations is proved sufficient and
+tested for necessity, rather than "machine-checked to be complete". ADR
+0013 stands: what the relaxations may hold is what it lets smollet keep.
 
-Names below marked *proposed* do not exist yet.
+Names below marked *proposed* do not exist yet: M4's slices add them.
 
 ## Context
 
