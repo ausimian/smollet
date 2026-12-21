@@ -40,14 +40,18 @@ Over IPv4:
 Over IPv6 (`processIpv6`):
 
 - A packet is dropped unless its header is valid and its source unicast.
+  smollet also drops one from or to `::1` on a link that is not a loopback
+  link, and one to `::1` it does not hold or that does not come from its
+  own address on one (`loopbackAllowed`, ADR 0015).
 - A hop-by-hop header is processed next (`processHopByHop`), before the
   destination is looked at, so a packet for another host can still draw a
   parameter problem.
 - Then the packet is dropped unless it is for one of the interface's
   addresses, `ff02::1` (all nodes), the solicited-node group of one of
-  them (`hasSolicitedNode`), or `::1`. smoltcp takes any address with the
-  same last 16 bits as one of them for its solicited-node group; smollet
-  compares the whole group, as RFC 4291 defines it (#48).
+  them (`hasSolicitedNode`), or `::1`; smollet takes `::1` only as one of
+  its addresses (#59). smoltcp takes any address with the same last 16
+  bits as one of them for its solicited-node group; smollet compares the
+  whole group, as RFC 4291 defines it (#48).
 - An ICMPv6 echo request is answered, even one to a multicast group.
   Neighbour discovery and MLD are ignored, as on any IP medium without
   `multicast`, and so is every other message (`processIcmpv6`).
@@ -76,6 +80,8 @@ Over both:
   SYN sent to a broadcast or multicast address.
 - A packet longer than the IP MTU is dropped when sent, without telling
   the socket: smoltcp reports success when it can fragment neither family.
+  smollet likewise drops an IPv6 packet from or to `::1` on a link that is
+  not a loopback link (`sendable`, ADR 0015).
 - A segment is sent in an IPv6 packet with the socket's hop limit, 64 by
   default, and a flow label of 0, as in smoltcp.
 
@@ -98,6 +104,9 @@ Over both:
   shell seeds at random.
 - smoltcp's `any_ip` and routing table are not supported: the link is
   point to point (ADR 0001).
+- **The link's kind** (ADR 0015). The interface knows whether its link is
+  a loopback link (`loopbackLink`), which smoltcp's does not, so that it
+  keeps `::1` off any other link, as RFC 4291 §2.5.3 asks.
 - **Changes** are recorded for the shell (ADR 0008), which smoltcp leaves
   to its caller: each step notes the sockets and listeners it may have
   changed, so the shell wakes only the calls waiting on them. The record
@@ -356,6 +365,10 @@ structure Interface where
   /-- The IP MTU. Fixed once the interface holds sockets, as `addresses`
   is. -/
   ipMtu : Nat := 1500
+  /-- The interface's link is a loopback link (`Link.isLoopback`), the only
+  link that carries `::1` (ADR 0015). smoltcp's interface does not know
+  what its link is. -/
+  loopbackLink : Bool := false
   isnSecret : IsnSecret := default
   /-- The socket set. A handle is an index; a closed slot is `none` and is
   reused, as in smoltcp's `SocketSet`. -/
@@ -953,6 +966,9 @@ packets that are sent outside of a single node". smoltcp answers from
 interface with no IPv6 address, so such an interface answered an echo
 request to `ff02::1`, and a hop-by-hop option error for any destination,
 from `::1` onto the link (#60).
+On a link that is not a loopback link, `sendable` also drops a reply from
+or to `::1`, though `processIpv6` has already dropped the packets that
+would draw one (ADR 0015).
 
 smoltcp answers from the destination whenever it is unicast. A
 hop-by-hop header's parameter problem is sent before the destination is
@@ -1055,29 +1071,27 @@ def processNextHeader (i : Interface) (now : Instant) (ip : Ipv6Repr) (nextHeade
       nextHeaderAt.toUInt32 ip (invoking.extract 0 n)))
 
 /-- Whether a packet from `src` to `dst` may be taken in, as far as `::1`
-goes. A packet to `::1` is taken only by an interface that holds `::1`,
-and only from one of the interface's own addresses: RFC 4291 §2.5.3 asks
-that "a packet received on an interface with a destination address of
-loopback must be dropped". A packet the stack sent itself, over a loopback
-link, comes from its own address; this is a filter, not proof of where a
-packet came from, since a host on the link can forge the source.
+goes. RFC 4291 §2.5.3 asks that "a packet received on an interface with a
+destination address of loopback must be dropped", and that `::1` "must
+not be used as the source address in IPv6 packets that are sent outside
+of a single node".
 
-The interface does not know what its link is. Holding `::1` is what makes
-it a loopback interface, as holding `127.0.0.1` lets an IPv4 interface
-take packets for it: give a stack on `Link.loopback` the address `::1`,
-and do not give it to a stack on any other link.
+On a link that is not a loopback link, a packet from or to `::1` is
+dropped: it came from outside the node (#71). On a loopback link, a packet
+to `::1` is taken only by an interface that holds `::1`, and only from one
+of its own addresses, which every packet the stack sent itself comes from.
 
 smoltcp takes a packet to `::1` whatever the interface's addresses and
-whatever its source, so a packet from the link to `::1` was taken for the
-interface's own: an echo request was answered, an unknown next header
-drew a parameter problem, and a SYN reached a listener on any address
-(#59). -/
+whatever its source, and one from `::1` to any of its addresses, so a
+packet from the link to `::1` was taken for the interface's own (#59), and
+one from `::1` was answered, to `::1` (#71). -/
 def loopbackAllowed (i : Interface) (src dst : IPv6Addr) : Bool :=
-  !isLoopback dst || (i.hasIpAddr (.v6 dst) && i.hasIpAddr (.v6 src))
+  if i.loopbackLink then !isLoopback dst || (i.hasIpAddr (.v6 dst) && i.hasIpAddr (.v6 src))
+  else !isLoopback src && !isLoopback dst
 
 /-- smoltcp's `process_ipv6`: handle an arriving IPv6 packet, returning the
-reply to send, if any. A packet to `::1` from outside the interface's own
-addresses is dropped first (`loopbackAllowed`, #59). The hop-by-hop header
+reply to send, if any. A packet that `loopbackAllowed` refuses is dropped
+first, before its hop-by-hop header (#59, #71). The hop-by-hop header
 is processed before the destination is checked, as smoltcp has done since
 smoltcp-rs/smoltcp#861.
 With `any_ip`, smoltcp's `has_ip_addr` takes every destination; smollet has
@@ -1110,9 +1124,20 @@ MTU is dropped, as smoltcp drops it without `proto-ipv4-fragmentation`, and
 always for IPv6, which it cannot fragment. -/
 def fits (i : Interface) (p : IpPacket) : Bool := p.bufferLen ≤ i.ipMtu
 
+/-- Whether a packet may go onto the link: it `fits`, and, unless the link
+is a loopback link, it is not an IPv6 packet from or to `::1`, which RFC
+4291 §2.5.3 keeps inside the node (ADR 0015). This catches what
+`icmpv6Reply` would answer and what a connection would send from or to
+`::1`, such as one whose source `Context.sourceAddress` chose as `::1`
+(#72). smoltcp sends them onto any link. -/
+def sendable (i : Interface) (p : IpPacket) : Bool :=
+  i.fits p && match p with
+    | .ipv6 h _ => i.loopbackLink || (!isLoopback h.src && !isLoopback h.dst)
+    | .ipv4 _ _ => true
+
 /-- Handle one arriving packet: smoltcp's `socket_ingress` and `process_ip`
 on an IP medium, by the version in its first four bits. Returns the reply
-to send, if any. -/
+to send, if any, if it is `sendable`. -/
 def ingress (i : Interface) (now : Instant) (frame : ByteArray) : Interface × Option IpPacket :=
   if frame.isEmpty then (i, none)
   else
@@ -1120,7 +1145,7 @@ def ingress (i : Interface) (now : Instant) (frame : ByteArray) : Interface × O
       | 4 => i.processIpv4 now frame
       | 6 => i.processIpv6 now frame
       | _ => (i, none)
-    (i, reply.filter i.fits)
+    (i, reply.filter i.sendable)
 
 /-! ### Sending -/
 
@@ -1179,7 +1204,7 @@ def egressPassOn {ρ : Type} [ForIn Id ρ Nat] (i : Interface) (now : Instant) (
       budget := budget - 1
       sent := sent.push idx
       if let some p := IpPacket.ofTcp p then
-        if i.fits p then out := out.push p
+        if i.sendable p then out := out.push p
     | .idle => pure ()
   return { iface := i, budget, out, sent, exhausted := false }
 

@@ -89,7 +89,9 @@
   choose one.
 - Links: how a stack sends IP packets, with a loopback link and an
   in-memory link pair that can drop, duplicate and reorder packets at
-  random from a seed.
+  random from a seed. A link says whether it is a loopback link
+  (`Link.isLoopback`): the library's loopback link is, and a link of your
+  own that delivers a stack's packets back to it should say so.
 - The stack: a task per stack that owns the interface, takes arriving
   packets and calls, sends through its link, runs the TCP timers, and
   holds a call that cannot finish yet until the socket or listener it
@@ -111,7 +113,7 @@
 - `Stack.Config` sets the buffer sizes of the socket API's connections, each
   at most 1 GiB, and an optional user timeout, after which a connection
   whose peer is silent fails with a timeout. Its addresses may be of
-  either family.
+  either family; `::1` is refused unless the link is a loopback link.
 - A throughput benchmark, `lake exe bench`, that moves data between two
   stacks over the in-memory link pair with buffers from 64 KiB to 4 MiB,
   over IPv4 and over IPv6.
@@ -183,15 +185,19 @@
     option can draw, comes from one of the interface's own addresses,
     chosen as for any packet to the sender. smoltcp sent it from the other
     host's address.
-- The interface takes an IPv6 packet to `::1` only if it holds `::1` and
-  the packet comes from one of its own addresses, as over a loopback link,
-  and it answers nothing from `::1` to an address it does not hold, as RFC
-  4291 asks. smoltcp 0.14.0 took a packet to `::1` from anywhere, so a
-  packet from the link to `::1` was answered from `::1` (an echo reply, or
-  a parameter problem for an unknown next header), and a SYN to it drew an
-  RST or reached a listener on any address. Those packets are now dropped.
-  A stack whose IPv6 traffic loops back to itself over `::1` must hold
-  `::1`, as one over `127.0.0.1` holds `127.0.0.1`.
+- `::1` stays off any link but a loopback link, as RFC 4291 asks. On any
+  other link the interface drops an IPv6 packet from or to `::1`, and
+  sends none: no reply, and no segment of a connection whose source was
+  chosen as `::1`. On a loopback link it takes a packet to `::1` only if it
+  holds `::1` and the packet comes from one of its own addresses. smoltcp
+  0.14.0 took a packet to `::1` from anywhere, so a packet from the link to
+  `::1` was answered from `::1` (an echo reply, or a parameter problem for
+  an unknown next header), and a SYN to it drew an RST or reached a
+  listener on any address. It also answered a packet from `::1`, to `::1`:
+  an echo request drew a reply, and a SYN an RST or a connection, whose
+  segments went onto the link. Those packets are now dropped. A stack whose
+  IPv6 traffic loops back to itself over `::1` must be on a loopback link
+  and hold `::1`, as one over `127.0.0.1` holds `127.0.0.1`.
 - An interface with no IPv6 address no longer answers IPv6 packets from
   `::1`. smoltcp 0.14.0 answered an echo request to `ff02::1`, and sent a
   hop-by-hop option's parameter problem, from `::1` onto the link; these

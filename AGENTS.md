@@ -156,8 +156,15 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
    `::1` only if the interface holds `::1` and the packet comes from one
    of its own addresses, and `icmpv6Reply` answers nothing from `::1` to
    an address the interface does not hold (RFC 4291 §2.5.3). Holding `::1`
-   is what makes an interface a loopback one; the link does not say. The
-   interface alone changes; no vector step does.
+   was what made an interface a loopback one, until item 6. The interface
+   alone changes; no vector step does.
+6. Merged: #71 and #73 (ADR 0015). The link says whether it is a
+   loopback link (`Link.isLoopback`, set by `Link.loopback`), and
+   `Stack.new` copies it into `Interface.loopbackLink`. On any other link
+   `loopbackAllowed` drops a packet from or to `::1`, `Interface.sendable`
+   sends none, and `Stack.new` refuses the address `::1`; on a loopback
+   link `::1` is taken as in item 5. IPv4's 127/8 is left for #78. No
+   vector step changes.
 
 Next: M4 (refinement against RFC 9293, ADR 0005).
 
@@ -193,6 +200,8 @@ the old one.
   fix needs an issue, not an ADR; the vectors list their departures
 - 0014 (#35): a close in SYN-RECEIVED waits for the ACK of our SYN
   before sending its FIN, one round trip later than RFC 9293
+- 0015 (#73): the link says whether it is a loopback link, and `::1`
+  is taken and sent only on one
 
 ## Porting from smoltcp
 
