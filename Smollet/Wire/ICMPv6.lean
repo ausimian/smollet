@@ -141,9 +141,7 @@ def emit (r : Icmpv6Repr) (src dst : IPv6Addr) : ByteArray :=
 40-byte header must be there, unchecked, and the rest is the quote. -/
 def parseQuoted (d : ByteArray) : Except ParseError (Ipv6Repr × ByteArray) := do
   if d.size < Ipv6Repr.headerLen then throw .truncated
-  return ({ src := rdAddr6 d 8, dst := rdAddr6 d 24, nextHeader := ⟨rd8 d 6⟩,
-            payloadLen := (rd16 d 4).toNat, hopLimit := rd8 d 7 },
-          d.extract Ipv6Repr.headerLen d.size)
+  return (Ipv6Repr.readHeader d, d.extract Ipv6Repr.headerLen d.size)
 
 /-- Parse a message received from `src` for `dst`, as smoltcp's
 `Packet::new_checked` and `Repr::parse` do. Every type smoltcp knows needs
@@ -235,7 +233,7 @@ theorem extract_emit (r : Icmpv6Repr) (src dst : IPv6Addr) :
 theorem parseQuoted_emit (h : Ipv6Repr) (d : ByteArray) (hwf : h.WellFormed) :
     parseQuoted (h.emit d) = .ok (h, d) := by
   have hp := Ipv6Repr.emit_payloadLen h d hwf
-  simp only [parseQuoted, Ipv6Repr.headerLen, Ipv6Repr.size_emit, Ipv6Repr.emit_src,
+  simp only [parseQuoted, Ipv6Repr.readHeader, Ipv6Repr.headerLen, Ipv6Repr.size_emit, Ipv6Repr.emit_src,
     Ipv6Repr.emit_dst, Ipv6Repr.emit_nextHeader, Ipv6Repr.emit_hopLimit, hp,
     Ipv6Repr.emit_payload, show ¬ (40 + d.size < 40) by omega, ↓reduceIte]
   rfl
