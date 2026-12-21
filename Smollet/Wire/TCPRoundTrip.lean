@@ -163,10 +163,10 @@ theorem parseOptions_paddedOptions (r : TcpRepr)
 /-! ## Lengths -/
 
 theorem roundUp4_mod (n : Nat) : roundUp4 n % 4 = 0 := by
-  unfold roundUp4; split <;> omega
+  unfold roundUp4; omega
 
 theorem le_roundUp4 (n : Nat) : n ≤ roundUp4 n := by
-  unfold roundUp4; split <;> omega
+  unfold roundUp4; omega
 
 theorem headerLen_mod (r : TcpRepr) : r.headerLen % 4 = 0 := roundUp4_mod _
 

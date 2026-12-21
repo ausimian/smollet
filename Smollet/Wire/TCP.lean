@@ -274,7 +274,7 @@ namespace TcpRepr
 /-! ## Emission -/
 
 /-- Round up to a multiple of 4. -/
-def roundUp4 (n : Nat) : Nat := if n % 4 = 0 then n else n + (4 - n % 4)
+def roundUp4 (n : Nat) : Nat := (n + 3) / 4 * 4
 
 /-- Header length before padding to a multiple of 4. -/
 def unpaddedHeaderLen (r : TcpRepr) : Nat :=
