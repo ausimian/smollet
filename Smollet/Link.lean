@@ -13,7 +13,8 @@ The library's own links are in memory. Each direction is a pipe: `send`
 queues the packet and a task of the pipe's own delivers it, mistreated as
 the pipe's `Impairment` says, so sending never waits on the receiver.
 
-- `Link.loopback` delivers a stack's packets back to it.
+- `Link.loopback` delivers a stack's packets back to it, and says so
+  (`Link.isLoopback`), so that the stack takes `::1` from it alone.
 - `Link.pair` joins two stacks, each direction with an `Impairment` that
   drops, duplicates or reorders packets at random from a seed, so a run
   is repeatable as far as the order in which the pipes' tasks run allows.
@@ -30,6 +31,12 @@ structure Link where
   stack's `ingress`, which only queues it, but must not wait for a stack.
   It may drop the packet, and a throw counts as a drop. -/
   send : ByteArray → IO Unit
+  /-- The link delivers the stack's packets back to it, and nothing else:
+  a loopback link. Only a stack on one takes `::1`, as RFC 4291 §2.5.3
+  asks: on any other link a packet from or to `::1` is dropped, both
+  arriving and leaving, and `Stack.new` refuses the address `::1` (ADR
+  0015). -/
+  isLoopback : Bool := false
 
 namespace Link
 
@@ -138,13 +145,13 @@ structure Port where
   /-- Stop both directions, waiting for their tasks to finish. -/
   shutdown : IO Unit
 
-/-- A link that delivers a stack's packets back to it. A stack on it that
-talks to itself over `::1` must hold `::1`: the interface takes packets to
-`::1` only if it holds it, and only from its own addresses
-(`Interface.loopbackAllowed`, #59). -/
+/-- A link that delivers a stack's packets back to it: a loopback link
+(`isLoopback`). A stack on it that talks to itself over `::1` must hold
+`::1`, and the interface then takes a packet to `::1` only from its own
+addresses (`Interface.loopbackAllowed`, ADR 0015). -/
 def loopback (mtu : Nat := 65535) : IO Port := do
   let pipe ← Pipe.new
-  return { link := { mtu, send := pipe.send },
+  return { link := { mtu, send := pipe.send, isLoopback := true },
            attach := fun f => pipe.receiver.resolve f,
            shutdown := pipe.shutdown }
 
