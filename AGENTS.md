@@ -231,17 +231,17 @@ of their own (ADR 0013), and `m4` takes `main` in by merge, not rebase.
    them, the invariants included, and `Spec.seed` gives a related TCB.
    `Spec.follow` and `Spec.followAll` choose the successor to follow,
    proved to choose only what the spec reaches. `Tests/Refinement.lean`
-   follows every vector step through the spec: in each set, 814 of the
+   follows every vector step through the spec: in each set, 819 of the
    835 steps from sockets that keep the invariants are followed and 162
    from sockets a test broke are skipped. The test lists every departure
    it finds, with engine traces from `Socket.new` for those the vectors
    do not reach, and checks each part of the relation against a TCB that
    breaks it. The check found two choices the spec had narrowed and the
    engine does not make, now allowed: RFC 793's RST check, and TIME-WAIT
-   restarting on the retransmitted FIN. Two departures are kept as
+   restarting on the retransmitted FIN. Three departures are kept as
    relaxations, with engine traces as their necessity witnesses (ADR
-   0019, ADR 0020), and three engine bugs are filed for `main` (#98,
-   #99, #100). No simulation proofs yet.
+   0019, ADR 0020, ADR 0021), and three engine bugs are filed for
+   `main` (#98, #99, #100). No simulation proofs yet.
 
 Next: slice 3, the user calls (OPEN, SEND, RECEIVE, CLOSE, ABORT and
 STATUS).
@@ -295,6 +295,9 @@ the old one.
   `resetBadAckInSynReceived`
 - 0020 (#94): text on a SYN,ACK is dropped, and the peer resends it; M4's
   relaxation `synAckTextDropped`
+- 0021 (#94): the peer's MSS has a floor of 48, and an MSS of 0 counts as
+  absent, as in smoltcp and Linux, against MUST-16; M4's relaxation
+  `peerMssFloor`
 
 ## Porting from smoltcp
 

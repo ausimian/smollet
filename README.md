@@ -109,6 +109,7 @@ The design decisions are recorded in [`docs/adr`](docs/adr):
 18. [Urgent data is delivered in line, without the signal](docs/adr/0018-no-urgent-data.md)
 19. [SYN-RECEIVED checks the ACK before the sequence number](docs/adr/0019-syn-received-checks-the-ack-first.md)
 20. [Text on a SYN,ACK is dropped](docs/adr/0020-text-on-a-syn-ack-is-dropped.md)
+21. [The peer's MSS has a floor](docs/adr/0021-the-peers-mss-has-a-floor.md)
 
 ## Licence
 

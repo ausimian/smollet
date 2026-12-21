@@ -320,6 +320,17 @@ def relaxations : TestM Unit := do
   checkEq "text on a SYN,ACK, strict: taken" (received (kept.erase .synAckTextDropped))
     (some [bytes "abc"])
   checkEq "text on a SYN,ACK, relaxed: dropped" (received kept) (some [[]])
+  let mssOf (rs : List Relaxation) (m : Nat) :=
+    let syn : Seg := { seq := sq 1000, syn := true, wnd := 1000, mss := some m.toUInt16 }
+    let p : Packet := { src := rep, dst := lep, seg := syn }
+    (next rs {} (l0 (.openPassive { port := 80 } (.ok ())))).flatMap fun t =>
+      (next rs t (l0 (.arrive p (sq 5000)))).map (·.sndMss)
+  let strictMss := kept.erase .peerMssFloor
+  checkEq "MSS option of 10, strict: send MSS 10" (mssOf strictMss 10) [10]
+  checkEq "MSS option of 10, relaxed: send MSS 48" (mssOf kept 10) [48]
+  checkEq "MSS option of 0, strict: send MSS 0" (mssOf strictMss 0) [0]
+  checkEq "MSS option of 0, relaxed: the IPv4 default, 536" (mssOf kept 0) [536]
+  checkEq "MSS option of 1460, relaxed: 1460" (mssOf kept 1460) [1460]
   check "Step is decidable"
     (decide (Step kept established (l0 (.status (.ok .established))) established))
 
