@@ -1,0 +1,310 @@
+import Tests.Harness
+import Smollet.Spec.OfRepr
+
+/-!
+# The RFC 9293 spec, on its own
+
+Short traces through `Smollet.Spec.next`, to show that the relation says
+what its clauses mean to: the handshakes, data each way, the closes, RFC
+5961's checks, the windows, and each relaxation, enabled and not. The
+refinement check against the engine is M4's second slice.
+-/
+
+namespace Smollet.Tests.Spec
+
+open Smollet Smollet.Spec
+open Std.Net (IPAddr IPv4Addr)
+
+def la : IPAddr := .v4 (IPv4Addr.ofParts 10 0 0 1)
+def ra : IPAddr := .v4 (IPv4Addr.ofParts 10 0 0 2)
+def lep : Endpoint := { addr := la, port := 80 }
+def rep : Endpoint := { addr := ra, port := 49500 }
+
+def sq (n : Nat) : SeqNum := ⟨n.toUInt32⟩
+def bytes (s : String) : List UInt8 := s.toUTF8.toList
+
+def atMs (ms : Nat) (e : Event) : Label := { now := .ofMillis ms, event := e }
+def l0 (e : Event) : Label := atMs 0 e
+def arriving (seg : Seg) : Event := .arrive { src := rep, dst := lep, seg } (sq 0)
+def sending (seg : Seg) : Event := .transmit { src := lep, dst := rep, seg }
+
+/-- Follow `ls` from `t`, taking the first successor at each step. -/
+def follow (rs : List Relaxation) (t : Tcb) : List Label → Option Tcb
+  | [] => some t
+  | l :: ls =>
+    match next rs t l with
+    | t' :: _ => follow rs t' ls
+    | [] => none
+
+def stateOf (o : Option Tcb) : Option State := o.map (·.state)
+
+/-- A passive open on port 80, and a SYN from the peer with ISS 1000. Our
+ISS is 5000. -/
+def toSynReceived : List Label :=
+  [l0 (.openPassive { port := 80 } (.ok ())),
+   l0 (.arrive { src := rep, dst := lep, seg := { seq := sq 1000, syn := true, wnd := 64240,
+                                                   mss := some 1460 } } (sq 5000))]
+
+/-- Our SYN,ACK, advertising 1000 octets, and the peer's ACK of it. -/
+def toEstablished : List Label :=
+  toSynReceived ++
+  [l0 (sending { seq := sq 5000, ack := some (sq 1001), syn := true, wnd := 1000 }),
+   l0 (arriving { seq := sq 1001, ack := some (sq 5001), wnd := 2000 })]
+
+def established : Tcb := (follow [] {} toEstablished).getD {}
+
+def handshake : TestM Unit := do
+  let synRcvd := follow [] {} toSynReceived
+  checkEq "passive: SYN-RECEIVED" (stateOf synRcvd) (some .synReceived)
+  check "passive: SND.WND unset after LISTEN" (synRcvd.any (·.sndWnd.isNone))
+  check "passive: RCV.NXT, SND.UNA, SND.NXT"
+    (synRcvd.any fun t => t.rcvNxt == sq 1001 && t.sndUna == sq 5000 && t.sndNxt == sq 5001)
+  checkEq "passive: ESTABLISHED" established.state .established
+  check "passive: the handshake's ACK sets SND.WND, SND.WL1 and SND.WL2"
+    (established.sndWnd == some 2000 && established.sndWl1 == sq 1001 &&
+      established.sndWl2 == sq 5001)
+  check "passive: send MSS from the SYN" (established.sndMss == 1460)
+  check "passive: an RST is ignored in LISTEN"
+    ((follow [] {} [l0 (.openPassive { port := 80 } (.ok ())),
+                    l0 (arriving { seq := sq 1, rst := true })]).any (·.state == .listen))
+  check "passive: an ACK in LISTEN owes an RST at SEG.ACK"
+    ((follow [] {} [l0 (.openPassive { port := 80 } (.ok ())),
+                    l0 (arriving { seq := sq 1, ack := some (sq 77) })]).any fun t =>
+      t.state == .listen && t.owed.map (·.seg) == [{ seq := sq 77, rst := true }])
+  -- RFC 1122 §4.2.2.20 (c): a SYN,ACK in SYN-SENT sets the send window.
+  let active := follow [] {}
+    [l0 (.openActive lep (some rep) (sq 5000) (.ok ())),
+     l0 (sending { seq := sq 5000, syn := true, wnd := 1000 }),
+     l0 (arriving { seq := sq 1000, ack := some (sq 5001), syn := true, wnd := 3000 })]
+  checkEq "active: ESTABLISHED" (stateOf active) (some .established)
+  check "active: SYN,ACK sets SND.WND, SND.WL1 and SND.WL2"
+    (active.any fun t => t.sndWnd == some 3000 && t.sndWl1 == sq 1000 && t.sndWl2 == sq 5001)
+  check "active: send MSS defaults to 536 over IPv4" (active.any (·.sndMss == 536))
+  check "active: needs a remote socket"
+    ((next [] {} (l0 (.openActive lep none (sq 5000) (.ok ())))).isEmpty &&
+      next [] {} (l0 (.openActive lep none (sq 5000) (.error .remoteSocketUnspecified))) == [{}])
+  let simultaneous := follow [] {}
+    [l0 (.openActive lep (some rep) (sq 5000) (.ok ())),
+     l0 (sending { seq := sq 5000, syn := true, wnd := 1000 }),
+     l0 (arriving { seq := sq 1000, syn := true, wnd := 3000 })]
+  checkEq "simultaneous: SYN-RECEIVED" (stateOf simultaneous) (some .synReceived)
+  check "simultaneous: SYN,ACK allowed"
+    (simultaneous.any fun t =>
+      !(next [] t (l0 (sending { seq := sq 5000, ack := some (sq 1001), syn := true,
+                                 wnd := 1000 }))).isEmpty)
+  check "SYN-SENT: an ACK of an unsent sequence owes an RST"
+    ((follow [] {} [l0 (.openActive lep (some rep) (sq 5000) (.ok ())),
+                    l0 (arriving { seq := sq 1, ack := some (sq 9000) })]).any fun t =>
+      t.state == .synSent && t.owed.map (·.seg) == [{ seq := sq 9000, rst := true }])
+
+def sendData : TestM Unit := do
+  let t := (follow [] established [l0 (.send (bytes "hello") (.ok ()))]).getD {}
+  check "send: queued" (t.sendQueue == bytes "hello")
+  let seg : Seg := { seq := sq 5001, ack := some (sq 1001), wnd := 1000, text := bytes "hello" }
+  check "send: the queued octets go" (!(next [] t (l0 (sending seg))).isEmpty)
+  check "send: other octets do not"
+    ((next [] t (l0 (sending { seg with text := bytes "hellp" }))).isEmpty)
+  check "send: a stale ACK number does not"
+    ((next [] t (l0 (sending { seg with ack := some (sq 1000) }))).isEmpty)
+  let sent := (follow [] t [l0 (sending seg)]).getD {}
+  check "send: SND.NXT advances" (sent.sndNxt == sq 5006)
+  check "send: a retransmission is allowed"
+    (!(next [] sent (l0 (sending { seg with text := bytes "llo", seq := sq 5003 }))).isEmpty)
+  let acked := (follow [] sent [l0 (arriving { seq := sq 1001, ack := some (sq 5004), wnd := 2000 })]).getD {}
+  check "send: an ACK removes what it acknowledges"
+    (acked.sndUna == sq 5004 && acked.sendQueue == bytes "lo")
+  check "send: an ACK beyond SND.NXT is dropped"
+    (next [] sent (l0 (arriving { seq := sq 1001, ack := some (sq 6000), wnd := 2000 })) == [sent])
+  -- The peer's window allows 4 octets past SND.UNA.
+  let small := (follow [] established
+    [l0 (arriving { seq := sq 1001, ack := some (sq 5001), wnd := 4 }),
+     l0 (.send (bytes "hello") (.ok ()))]).getD {}
+  check "window: octets within SND.WND go"
+    (!(next [] small (l0 (sending { seg with text := bytes "hell" }))).isEmpty)
+  check "window: octets past it do not" ((next [] small (l0 (sending seg))).isEmpty)
+  let zero := (follow [] established
+    [l0 (arriving { seq := sq 1001, ack := some (sq 5001), wnd := 0 }),
+     l0 (.send (bytes "hello") (.ok ()))]).getD {}
+  check "window: a one-octet probe of a zero window"
+    (!(next [] zero (l0 (sending { seg with text := bytes "h" }))).isEmpty &&
+      (next [] zero (l0 (sending { seg with text := bytes "he" }))).isEmpty)
+  check "MSS: no more than the send MSS"
+    (let big := (follow [] established [l0 (.send (List.replicate 1500 0) (.ok ()))]).getD {}
+     (next [] big (l0 (sending { seg with text := List.replicate 1461 0 }))).isEmpty &&
+       !(next [] big (l0 (sending { seg with text := List.replicate 1000 0 }))).isEmpty)
+  check "keep-alive: one garbage octet at SND.NXT - 1"
+    (!(next [] established (l0 (sending { seq := sq 5000, ack := some (sq 1001), wnd := 1000,
+                                          text := [7] }))).isEmpty)
+  check "ACK: at SND.NXT, not before it"
+    ((next [] sent (l0 (sending { seq := sq 5003, ack := some (sq 1001), wnd := 1000 }))).isEmpty &&
+      !(next [] sent (l0 (sending { seq := sq 5006, ack := some (sq 1001), wnd := 1000 }))).isEmpty)
+  check "SHLD-14: the window does not shrink"
+    ((next [] established (l0 (sending { seq := sq 5001, ack := some (sq 1001), wnd := 999 }))).isEmpty &&
+      !(next [] established (l0 (sending { seq := sq 5001, ack := some (sq 1001), wnd := 1000 }))).isEmpty)
+
+def receiveData : TestM Unit := do
+  let t := (follow [] established [l0 (arriving { seq := sq 1001, ack := some (sq 5001),
+                                                   wnd := 2000, text := bytes "abc" })]).getD {}
+  check "receive: in order" (t.received == bytes "abc" && t.rcvNxt == sq 1004 && t.rcvWnd == 997)
+  check "receive: RECEIVE returns a prefix"
+    ((next [] t (l0 (.receive (.ok (bytes "ab"))))).map (·.received) == [bytes "c"])
+  check "receive: and nothing else" ((next [] t (l0 (.receive (.ok (bytes "x"))))).isEmpty)
+  -- Two octets out of order: held, or dropped.
+  let ooo := l0 (arriving { seq := sq 1006, ack := some (sq 5001), wnd := 2000, text := bytes "fg" })
+  checkEq "out of order: held or dropped" (next [] t ooo).length 2
+  let held := (follow [] t [ooo]).getD {}
+  check "out of order: held past a gap"
+    (held.held == [none, none, some 102, some 103] && held.rcvNxt == sq 1004)
+  let filled := (follow [] held
+    [l0 (arriving { seq := sq 1004, ack := some (sq 5001), wnd := 2000, text := bytes "deXY" })]).getD {}
+  check "out of order: the gap filled, held octets kept"
+    (filled.received == bytes "abcdefg" && filled.rcvNxt == sq 1008 && filled.held.isEmpty)
+  check "out of order: RCV.NXT + RCV.WND stays"
+    (filled.rcvNxt.add filled.rcvWnd == sq 2001)
+  check "acceptability: past the window is dropped"
+    (next [] t (l0 (arriving { seq := sq 3000, ack := some (sq 5001), wnd := 2000, text := [1] })) == [t])
+
+/-- A passive open whose SYN offers `peer`, answered by a SYN,ACK offering
+`ours` and advertising `synAckWnd`, then the peer's ACK with window 500. -/
+def scaled (peer ours : Option UInt8) (synAckWnd : UInt16) : Option Tcb :=
+  follow [] {}
+    [l0 (.openPassive { port := 80 } (.ok ())),
+     l0 (.arrive { src := rep, dst := lep, seg := { seq := sq 1000, syn := true, wnd := 1000,
+                                                     wscale := peer } } (sq 5000)),
+     l0 (sending { seq := sq 5000, ack := some (sq 1001), syn := true, wnd := synAckWnd,
+                   wscale := ours }),
+     l0 (arriving { seq := sq 1001, ack := some (sq 5001), wnd := 500 })]
+
+def scaling : TestM Unit := do
+  let t := scaled (some 2) (some 3) 1003
+  check "scaling: both SYNs carried it" (t.any fun t => t.sndShift == 2 && t.rcvShift == 3)
+  check "scaling: SND.WND scaled after the handshake" (t.any (·.sndWnd == some 2000))
+  check "scaling: SND.WND unscaled from a SYN,ACK"
+    ((follow [] {}
+      [l0 (.openActive lep (some rep) (sq 5000) (.ok ())),
+       l0 (sending { seq := sq 5000, syn := true, wnd := 1000, wscale := some 3 }),
+       l0 (arriving { seq := sq 1000, ack := some (sq 5001), syn := true, wnd := 3000,
+                      wscale := some 2 })]).any (·.sndWnd == some 3000))
+  let ack (w : UInt16) : Label := l0 (sending { seq := sq 5001, ack := some (sq 1001), wnd := w })
+  -- RCV.WND is 1003; one unit of the window field is 8 octets.
+  check "scaling: a shrink by less than one unit is allowed, the edge kept"
+    (t.any fun t => (next [] t (ack 125)).map (·.rcvWnd) == [1003])
+  check "scaling: a shrink by a unit or more is not"
+    (t.any fun t => (next [] t (ack 124)).isEmpty)
+  check "scaling: none unless the peer's SYN offered it"
+    ((scaled none none 1000).any fun t => t.sndShift == 0 && t.rcvShift == 0 && t.sndWnd == some 500)
+  check "scaling: our SYN,ACK may not offer it unless the peer's SYN did"
+    ((scaled none (some 3) 1000).isNone)
+  check "scaling: none unless our SYN,ACK offered it"
+    ((scaled (some 2) none 1000).any fun t => t.sndShift == 0 && t.rcvShift == 0)
+
+def closing : TestM Unit := do
+  let fw1 := (follow [] established [l0 (.close (.ok ()))]).getD {}
+  checkEq "close: FIN-WAIT-1" fw1.state .finWait1
+  let fin : Seg := { seq := sq 5001, ack := some (sq 1001), wnd := 1000, fin := true }
+  let finSent := (follow [] fw1 [l0 (sending fin)]).getD {}
+  check "close: our FIN advances SND.NXT" (finSent.sndNxt == sq 5002)
+  check "close: no FIN before CLOSE" ((next [] established (l0 (sending fin))).isEmpty)
+  let fw2 := (follow [] finSent [l0 (arriving { seq := sq 1001, ack := some (sq 5002), wnd := 1000 })]).getD {}
+  checkEq "close: FIN-WAIT-2" fw2.state .finWait2
+  let finArrives : Seg := { seq := sq 1001, ack := some (sq 5002), wnd := 1000, fin := true }
+  let tw := (follow [] fw2 [atMs 1000 (arriving finArrives)]).getD {}
+  checkEq "close: TIME-WAIT" tw.state .timeWait
+  check "close: RCV.NXT past the FIN" (tw.rcvNxt == sq 1002)
+  check "MUST-13: TIME-WAIT lasts 2xMSL"
+    ((next [] tw (atMs 240999 (.timeout .timeWait))).isEmpty &&
+      (next [] tw (atMs 241000 (.timeout .timeWait))).map (·.state) == [.closed])
+  let inWindow : Seg := { seq := sq 1002, ack := some (sq 5002), wnd := 1000 }
+  let restarted := (follow [] tw [atMs 5000 (arriving inWindow)]).getD {}
+  check "TIME-WAIT: a segment in the window restarts the timer"
+    (restarted.state == .timeWait && (next [] restarted (atMs 241000 (.timeout .timeWait))).isEmpty &&
+      !(next [] restarted (atMs 245000 (.timeout .timeWait))).isEmpty)
+  let closingT := (follow [] finSent [l0 (arriving { seq := sq 1001, ack := some (sq 5001), wnd := 1000,
+                                                     fin := true })]).getD {}
+  checkEq "simultaneous close: CLOSING" closingT.state .closing
+  checkEq "simultaneous close: then TIME-WAIT"
+    (stateOf (follow [] closingT [l0 (arriving { seq := sq 1002, ack := some (sq 5002), wnd := 1000 })]))
+    (some .timeWait)
+  let cw := (follow [] established [l0 (arriving { seq := sq 1001, ack := some (sq 5001), wnd := 1000,
+                                                   fin := true })]).getD {}
+  checkEq "passive close: CLOSE-WAIT" cw.state .closeWait
+  checkEq "passive close: RECEIVE gets connection closing"
+    (next [] cw (l0 (.receive (.error .connectionClosing)))).length 1
+  checkEq "passive close: LAST-ACK" (stateOf (follow [] cw [l0 (.close (.ok ()))])) (some .lastAck)
+  let aborted := (follow [] established [l0 (.abort (.ok ()))]).getD {}
+  check "abort: CLOSED, owing <SEQ=SND.NXT><CTL=RST>"
+    (aborted.state == .closed && aborted.owed == [{ src := lep, dst := rep, seg := { seq := sq 5001, rst := true } }])
+  check "abort: the owed RST goes, once"
+    ((follow [] aborted [l0 (sending { seq := sq 5001, rst := true })]).any (·.owed.isEmpty) &&
+      (follow [] aborted [l0 (sending { seq := sq 5001, rst := true }),
+                          l0 (sending { seq := sq 5001, rst := true })]).isNone)
+
+def rfc5961 : TestM Unit := do
+  check "RST at RCV.NXT resets"
+    ((next [] established (l0 (arriving { seq := sq 1001, rst := true }))).map (·.state) == [.closed])
+  check "RST elsewhere in the window: challenge ACK, no change"
+    (next [] established (l0 (arriving { seq := sq 1005, rst := true })) == [established])
+  check "SYN in a synchronized state: challenge ACK, no change"
+    (next [] established (l0 (arriving { seq := sq 1001, syn := true })) == [established])
+  check "RST in SYN-RECEIVED from LISTEN returns to LISTEN"
+    ((follow [] {} (toSynReceived ++ [l0 (arriving { seq := sq 1001, rst := true })])).any
+      (·.state == .listen))
+  -- SND.UNA is 5001, and MAX.SND.WND 64240, the window of the peer's SYN.
+  check "MAY-12: an ACK more than MAX.SND.WND below SND.UNA may discard the segment"
+    (let old : Seg := { seq := sq 1001, ack := some ((sq 5001).sub 70000), wnd := 2000,
+                        text := bytes "a" }
+     (next [] established (l0 (arriving old))).length == 2)
+  check "MAY-12: an ACK within MAX.SND.WND below SND.UNA is ignored, the text taken"
+    (let old : Seg := { seq := sq 1001, ack := some (sq 3001), wnd := 2000, text := bytes "a" }
+     (next [] established (l0 (arriving old))).map (·.received) == [bytes "a"])
+
+/-- ADR 0014's relaxation, with its two witnesses: each label sequence is
+allowed with `kept` and not without. -/
+def relaxations : TestM Unit := do
+  let closeThenStatus (s : State) := toSynReceived ++
+    [l0 (sending { seq := sq 5000, ack := some (sq 1001), syn := true, wnd := 1000 }),
+     l0 (.close (.ok ())), l0 (.status (.ok s))]
+  check "close in SYN-RECEIVED, relaxed: STATUS reports SYN-RECEIVED"
+    ((follow kept {} (closeThenStatus .synReceived)).isSome)
+  check "close in SYN-RECEIVED, strict: it does not"
+    ((follow [] {} (closeThenStatus .synReceived)).isNone)
+  check "close in SYN-RECEIVED, strict: STATUS reports FIN-WAIT-1"
+    ((follow [] {} (closeThenStatus .finWait1)).isSome)
+  let finWithAck (s : State) := toSynReceived ++
+    [l0 (sending { seq := sq 5000, ack := some (sq 1001), syn := true, wnd := 1000 }),
+     l0 (.close (.ok ())),
+     l0 (arriving { seq := sq 1001, ack := some (sq 5001), wnd := 2000, fin := true }),
+     l0 (.status (.ok s))]
+  check "FIN with the ACK of our SYN, relaxed: LAST-ACK"
+    ((follow kept {} (finWithAck .lastAck)).isSome)
+  check "FIN with the ACK of our SYN, strict: not LAST-ACK"
+    ((follow [] {} (finWithAck .lastAck)).isNone)
+  check "FIN with the ACK of our SYN, strict: CLOSING"
+    ((follow [] {} (finWithAck .closing)).isSome)
+  check "ACK of our SYN, relaxed: FIN-WAIT-1"
+    ((follow kept {} (toSynReceived ++
+      [l0 (sending { seq := sq 5000, ack := some (sq 1001), syn := true, wnd := 1000 }),
+       l0 (.close (.ok ())),
+       l0 (arriving { seq := sq 1001, ack := some (sq 5001), wnd := 2000 }),
+       l0 (.status (.ok .finWait1))])).isSome)
+  check "Step is decidable"
+    (decide (Step kept established (l0 (.status (.ok .established))) established))
+
+def ofRepr : TestM Unit := do
+  let r : Wire.TcpRepr := { srcPort := 49500, dstPort := 80, control := .fin, seqNumber := sq 7,
+                            ackNumber := some (sq 9), windowLen := 100, payload := ⟨#[1, 2]⟩ }
+  check "Seg.ofRepr" (Seg.ofRepr r == { seq := sq 7, ack := some (sq 9), fin := true, wnd := 100,
+                                         text := [1, 2] })
+  check "Packet.ofRepr" (Packet.ofRepr ra la r == { src := rep, dst := lep, seg := .ofRepr r })
+
+def suite : TestM Unit := do
+  handshake
+  sendData
+  receiveData
+  scaling
+  closing
+  rfc5961
+  relaxations
+  ofRepr
+
+end Smollet.Tests.Spec
