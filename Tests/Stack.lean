@@ -141,12 +141,31 @@ def transfer (name : String) (client server : Stack) (serverAddr : IPAddr) (data
   checkEq s!"{name}: bytes received" got.size data.size
   check s!"{name}: bytes intact" (got.data == data.data)
 
+/-- A stack talking to itself over 127.0.0.1 on a loopback link. On any
+other link `Stack.new` refuses an address in 127/8, which RFC 1122
+§3.2.1.3 (g) has "NOT appear outside a host" (#78). -/
 def loopback : TestM Unit := do
   let port ← Link.loopback
   let s ← Stack.onPort port { addresses := [{ address := addr 127 0 0 1, prefixLen := 8 }] }
   transfer "loopback" s s (addr 127 0 0 1) (pattern 100_000) 5_000
   s.stop
   port.shutdown
+  let (pa, _) ← Link.pair
+  for (name, link) in [("a pair", pa.link), ("the discard link", Link.discard)] do
+    for addresses in [[{ address := addr 127 0 0 1, prefixLen := 8 }],
+        [{ address := addr 127 1 2 3, prefixLen := 32 }],
+        [{ address := addr 10 0 0 1, prefixLen := 24 }, { address := addr 127 0 0 1, prefixLen := 8 }]] do
+      let refused ← try
+          let s ← Stack.new link { addresses }
+          s.stop
+          pure false
+        catch _ => pure true
+      check s!"127/8 on {name}, {addresses.map (·.address)}: refused" refused
+  -- An address beside 127/8 is still taken.
+  let s ← Stack.new Link.discard { addresses := [{ address := addr 10 0 0 1, prefixLen := 24 }] }
+  check "10.0.0.1 on the discard link: taken" true
+  s.stop
+  pa.shutdown
 
 /-- A stack talking to itself over `::1`, which it holds, on a loopback
 link: the interface takes a packet to `::1` only then, and only from its

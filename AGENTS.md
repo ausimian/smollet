@@ -179,6 +179,12 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
    only to `::1` or the interface's own addresses (`hostUnreachable`,
    raised as `EHOSTUNREACH`, a new errno, as Lean's sockets on macOS
    do). No vector step changes.
+9. Merged: #78. IPv4's 127/8 follows `::1` (item 6): on a link that is
+   not a loopback link, `processIpv4` drops a packet from or to 127/8
+   first (`Smollet.isLoopbackV4`), `Interface.sendable` sends none, and
+   `Stack.new` refuses an address in 127/8. The ported tests that use
+   127/8 run on a loopback link. A connection bound to 127/8, or to
+   127/8 it does not hold, is left for #83. No vector step changes.
 
 Next: M4 (refinement against RFC 9293, ADR 0005).
 

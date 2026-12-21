@@ -68,9 +68,10 @@ host.
 |---|---|---|
 | The socket is bound to an address that cannot reach the peer: `[::1]`, for another host | `EHOSTUNREACH` | `noSuchThing` |
 
-**IPv4 is left for #78**, which keeps 127/8 inside the host. Bound to
-`127.0.0.1`, macOS raises `EADDRNOTAVAIL` for another host, so the errno
-differs by family there, and #78 records it.
+**IPv4 is left for #78**, which keeps 127/8 inside the host, and for #83,
+which takes over its connects. Bound to `127.0.0.1`, macOS raises
+`EADDRNOTAVAIL` for another host, so the errno differs by family there,
+and #83 records it.
 
 ## Consequences
 

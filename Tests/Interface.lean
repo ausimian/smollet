@@ -30,7 +30,9 @@ def ba (l : List UInt8) : ByteArray := ofBytes l
 
 /-- smoltcp's test `setup` with `proto-ipv4` and `proto-ipv6`: 192.168.1.1/24,
 127.0.0.1/8, fe80::1/64, ::1/128 and fdbe::1/64. smoltcp's IPv4 tests run on
-the same five addresses with both features on, so they run on these here. -/
+the same five addresses with both features on, so they run on these here.
+Its link is not a loopback link, so it takes nothing from or to `::1` or
+127/8 (ADR 0015, #78): tests of those run on a copy with `loopbackLink`. -/
 def setup : Interface :=
   { addresses := [{ address := addr 192 168 1 1, prefixLen := 24 },
                   { address := addr 127 0 0 1, prefixLen := 8 },
@@ -72,20 +74,23 @@ def isNone {α : Type} : Option α → Bool
 /-! ## smoltcp's interface tests -/
 
 def ported : TestM Unit := do
+  -- The tests that send from or to 127/8 run on a loopback link, the only
+  -- link that carries 127/8 (#78); smoltcp's `setup` takes them on any.
+  let loop : Interface := { setup with loopbackLink := true }
   -- test_no_icmp_no_unicast: an unknown protocol sent to the broadcast address
   -- draws no protocol unreachable (RFC 1122 §3.2.2). smoltcp pads the frame to 54 bytes.
   let unknown : Ipv4Repr :=
     { src := addr 127 0 0 1, dst := addr 255 255 255 255, protocol := ⟨0x0c⟩, payloadLen := 0,
       hopLimit := 0x40 }
   let padded := unknown.emit .empty ++ ByteArray.mk (Array.replicate 34 0)
-  check "no icmp no unicast" (isNone (setup.ingress t0 padded).2)
+  check "no icmp no unicast" (isNone (loop.ingress t0 padded).2)
   -- test_icmp_error_no_payload
   let fromPeer : Ipv4Repr :=
     { src := addr 127 0 0 2, dst := addr 127 0 0 1, protocol := ⟨0x0c⟩, payloadLen := 0,
       hopLimit := 0x40 }
   let icmp : Icmpv4Repr := .dstUnreachable DstUnreachable.protoUnreachable fromPeer .empty
   let expected := IpPacket.icmpv4 (addr 127 0 0 1) (addr 127 0 0 2) icmp
-  check "icmp error no payload" ((setup.ingress t0 (fromPeer.emit .empty)).2 == some expected)
+  check "icmp error no payload" ((loop.ingress t0 (fromPeer.emit .empty)).2 == some expected)
   -- test_local_subnet_broadcasts
   let at24 := { setup with addresses := [{ address := addr 192 168 1 23, prefixLen := 24 }] }
   checkEq "/24 broadcasts"
@@ -107,7 +112,7 @@ def ported : TestM Unit := do
   let expected := IpPacket.icmpv4 (addr 192 168 1 1) (addr 127 0 0 2)
     (.echoReply 0x1234 0xabcd (ba [0xaa, 0x00, 0x00, 0xff]))
   check "ipv4 broadcast echo"
-    ((setup.ingress t0 (frame (addr 127 0 0 2) (addr 255 255 255 255) .icmp echo.emit)).2 ==
+    ((loop.ingress t0 (frame (addr 127 0 0 2) (addr 255 255 255 255) .icmp echo.emit)).2 ==
       some expected)
   -- get_source_address
   let two := { setup with addresses := [{ address := addr 172 18 1 2, prefixLen := 24 },
@@ -123,7 +128,7 @@ def ported : TestM Unit := do
     [none, none]
   -- tcp_listen_drops_unspecified_src
   let .ok tmpl := (Socket.new 64 64).listen { port := 1234 } | check "listen" false
-  let .ok (i, l) := setup.listen tmpl 1 | check "listen" false
+  let .ok (i, l) := loop.listen tmpl 1 | check "listen" false
   let syn := { seg 65000 1234 .syn 0 with maxSegSize := some 1460 }
   let (i, reply) := i.ingress t0 (tcpFrame (addr 0 0 0 0) (addr 127 0 0 1) syn)
   check "unspecified source: no reply" (isNone reply)
@@ -565,6 +570,48 @@ def busyPair (n bytes : Nat) : Interface × Interface := Id.run do
       if let some h := accepted[k]? then server := server.modifySocket h send
   return (client.modifySocket ⟨1⟩ Socket.abort, server)
 
+/-- 127/8 stays inside the host: RFC 1122 §3.2.1.3 (g) has it "NOT appear
+outside a host" (#78). On `setup`, whose link is not a loopback link, the
+interface takes no packet from or to 127/8, answers none and sends none,
+where smoltcp took one to 127.0.0.1 from any host and answered one from
+127.0.0.2 onto the link. On a loopback link it takes them as smoltcp
+does. -/
+def offLoopback : TestM Unit := do
+  let loop : Interface := { setup with loopbackLink := true }
+  let lan := addr 192 168 1 2
+  let echo : Icmpv4Repr := .echoRequest 0x1234 0xabcd (ba [0xaa, 0x00, 0x00, 0xff])
+  for (src, dst, offLink) in [(addr 127 0 0 2, addr 127 0 0 1, false),
+      (addr 127 0 0 2, addr 192 168 1 1, false), (lan, addr 127 0 0 1, false),
+      (addr 127 0 0 2, addr 255 255 255 255, false), (lan, addr 192 168 1 1, true)] do
+    let answered (i : Interface) := !isNone (i.ingress t0 (frame src dst .icmp echo.emit)).2
+    checkEq s!"127/8: echo {src} to {dst}: answered off and on a loopback link"
+      (answered setup, answered loop) (offLink, true)
+  let unknown : Ipv4Repr :=
+    { src := addr 127 0 0 2, dst := addr 127 0 0 1, protocol := ⟨0x0c⟩, payloadLen := 0,
+      hopLimit := 0x40 }
+  check "127/8: no protocol unreachable" (isNone (setup.ingress t0 (unknown.emit .empty)).2)
+  -- A SYN from or to 127/8 makes no connection off a loopback link.
+  let .ok tmpl := (Socket.new 64 64).listen { port := 1234 } | check "127/8: listen" false
+  let syn := { seg 65000 1234 .syn 0 with maxSegSize := some 1460 }
+  for (src, dst) in [(addr 127 0 0 2, addr 192 168 1 1), (lan, addr 127 0 0 1)] do
+    let queued (i : Interface) : Option Nat :=
+      match i.listen tmpl 1 with
+      | .ok (i, l) => ((i.ingress t0 (tcpFrame src dst syn)).1.listener? l).map (·.queue.size)
+      | .error _ => none
+    checkEq s!"127/8: syn {src} to {dst}: queued off and on a loopback link"
+      (queued setup, queued loop) (some 0, some 1)
+  -- Nor does a connection to or from 127/8 send its SYN off a loopback link.
+  let syns (i : Interface) (remote : IPv4Addr) (local_ : Option IPv4Addr) : Option Nat :=
+    match i.connect t0 (Socket.new 64 64) { addr := .v4 remote, port := 80 }
+        { addr := local_.map .v4 } with
+    | .ok (i, _) => some (i.egress t0).2.size
+    | .error _ => none
+  for (remote, local_, offLink) in [(addr 127 0 0 1, none, 0),
+      (addr 127 0 0 1, some (addr 192 168 1 1), 0), (lan, some (addr 127 0 0 1), 0),
+      (lan, none, 1)] do
+    checkEq s!"127/8: connect from {local_} to {remote}: syns off and on a loopback link"
+      (syns setup remote local_, syns loop remote local_) (some offLink, some 1)
+
 def egressPasses : TestM Unit := do
   for (n, bytes) in [(1, 40_000), (6, 40_000), (9, 3000)] do
     let (client, server) := busyPair n bytes
@@ -821,6 +868,7 @@ def suite : TestM Unit := do
   changes
   connecting
   twoInterfaces
+  offLoopback
   egressPasses
   readyTimers
   connectionIndex

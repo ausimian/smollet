@@ -29,6 +29,8 @@ Over IPv4:
   fragment, comes from a unicast or unspecified source, and is for one of
   the interface's addresses, a broadcast address, or 224.0.0.1 (all
   systems, the one multicast group smoltcp joins without `multicast`).
+  smollet also drops one from or to 127/8 on a link that is not a
+  loopback link (#78).
 - An ICMP echo request is answered. A request to a broadcast address is
   answered from the interface's first IPv4 address; one to 224.0.0.1 is
   not. Other ICMP messages are ignored.
@@ -955,13 +957,21 @@ def processTcp (i : Interface) (now : Instant) (src dst : IPAddr) (payload : Byt
   return (i, IpPacket.ofTcp (Socket.rstReply src dst repr))
 
 /-- smoltcp's `process_ipv4`: handle an arriving IP packet, returning the
-reply to send, if any. -/
+reply to send, if any.
+
+On a link that is not a loopback link, a packet from or to 127/8 is
+dropped first: RFC 1122 §3.2.1.3 (g) has those addresses "NOT appear
+outside a host", so it came from outside (#78). smoltcp takes one to
+127.0.0.1 from any host, and answers one from 127.0.0.2, onto the link.
+On a loopback link everything comes from the stack itself, and 127/8 is
+taken as smoltcp takes it. -/
 def processIpv4 (i : Interface) (now : Instant) (frame : ByteArray) :
     Interface × Option IpPacket :=
   match Ipv4Repr.parse frame with
   | .error _ => (i, none)
   | .ok (ip, payload) =>
-    if !i.isUnicastV4 ip.src && !isUnspecified (.v4 ip.src) then (i, none)
+    if !i.loopbackLink && (isLoopbackV4 ip.src || isLoopbackV4 ip.dst) then (i, none)
+    else if !i.isUnicastV4 ip.src && !isUnspecified (.v4 ip.src) then (i, none)
     else if !i.hasIpAddr (.v4 ip.dst) && !hasMulticastGroup ip.dst && !i.isBroadcastV4 ip.dst then
       (i, none)
     else if ip.protocol == .icmp then (i, i.processIcmpv4 ip payload)
@@ -1151,16 +1161,20 @@ always for IPv6, which it cannot fragment. -/
 def fits (i : Interface) (p : IpPacket) : Bool := p.bufferLen ≤ i.ipMtu
 
 /-- Whether a packet may go onto the link: it `fits`, and, unless the link
-is a loopback link, it is not an IPv6 packet from or to `::1`, which RFC
-4291 §2.5.3 keeps inside the node (ADR 0015). This catches what
-`icmpv6Reply` would answer and what a connection would send from or to
-`::1` on an interface that holds `::1` off a loopback link, which
-`Stack.new` never makes: `connectSocket` lets `::1` reach only `::1` and
-the interface's own addresses (#80). smoltcp sends them onto any link. -/
+is a loopback link, it is neither an IPv6 packet from or to `::1`, which
+RFC 4291 §2.5.3 keeps inside the node (ADR 0015), nor an IPv4 packet from
+or to 127/8, which RFC 1122 §3.2.1.3 (g) keeps inside the host (#78).
+This catches what `icmpv6Reply` or `icmpv4Reply` would answer and what a
+connection would send from or to either. For `::1` that needs an interface
+that holds `::1` off a loopback link, which `Stack.new` never makes:
+`connectSocket` lets `::1` reach only `::1` and the interface's own
+addresses (#80). For IPv4 it does not: a stack on any link may still
+connect to 127/8 from its own address, until `connectSocket` checks IPv4
+too (#83). smoltcp sends them onto any link. -/
 def sendable (i : Interface) (p : IpPacket) : Bool :=
   i.fits p && match p with
     | .ipv6 h _ => i.loopbackLink || (!isLoopback h.src && !isLoopback h.dst)
-    | .ipv4 _ _ => true
+    | .ipv4 h _ => i.loopbackLink || (!isLoopbackV4 h.src && !isLoopbackV4 h.dst)
 
 /-- Handle one arriving packet: smoltcp's `socket_ingress` and `process_ip`
 on an IP medium, by the version in its first four bits. Returns the reply

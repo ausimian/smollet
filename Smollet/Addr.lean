@@ -188,6 +188,11 @@ def isUnspecified : IPAddr → Bool
 broadcast. -/
 def isBroadcast (a : IPv4Addr) : Bool := addrBits a == 0xFFFFFFFF
 
+/-- `127.0.0.0/8`, IPv4's loopback addresses: Rust's `Ipv4Addr::is_loopback`,
+which smoltcp's IPv4 address is.
+RFC 1122 §3.2.1.3 (g) has them "NOT appear outside a host". -/
+def isLoopbackV4 (a : IPv4Addr) : Bool := addrBits a >>> 24 == 127
+
 /-- `224.0.0.0/4` or `ff00::/8`: smoltcp's `is_multicast`. -/
 def isMulticast : IPAddr → Bool
   | .v4 a => addrBits a >>> 28 == 0xE

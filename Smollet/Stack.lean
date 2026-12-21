@@ -350,7 +350,8 @@ partial def abandon (s : Stack) : BaseIO Unit := do
 /-- Make a stack on `link` and start its owner. Attach the link's arriving
 packets to `ingress`. The address `::1` is refused unless the link is a
 loopback link (`Link.isLoopback`): RFC 4291 §2.5.3 has it "not be assigned
-to any physical interface" (ADR 0015). -/
+to any physical interface" (ADR 0015). So is an address in 127/8, which RFC
+1122 §3.2.1.3 (g) has "NOT appear outside a host" (#78). -/
 def new (link : Link) (cfg : Config) : IO Stack := do
   -- smoltcp's `Socket::new` panics past 1 GiB, which `Socket.new` leaves as
   -- a precondition.
@@ -360,6 +361,10 @@ def new (link : Link) (cfg : Config) : IO Stack := do
     throw (.userError "smollet: a send buffer is limited to 1 GiB")
   if !link.isLoopback && cfg.addresses.any (·.address == .v6 ipv6Loopback) then
     throw (.userError "smollet: ::1 is for a loopback link alone")
+  if !link.isLoopback && cfg.addresses.any (fun c => match c.address with
+      | .v4 a => isLoopbackV4 a
+      | .v6 _ => false) then
+    throw (.userError "smollet: 127.0.0.0/8 is for a loopback link alone")
   let isnSecret ← cfg.isnSecret.getDM randomIsnSecret
   let nextPort ← cfg.firstPort.getDM randomPort
   let iface : Interface := { addresses := cfg.addresses, ipMtu := link.mtu,
