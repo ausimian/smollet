@@ -273,8 +273,24 @@ into `m4` by merge, not rebase.
    answer RFC 9293's errors; `LStep.closeError`). `bind` is a step only
    in CLOSED. No simulation proofs yet.
 
-Next: slice 3, the user calls (OPEN, SEND, RECEIVE, CLOSE, ABORT and
-STATUS).
+3. Merged into `m4`: the user calls. The departures they meet were
+   settled first: four relaxations (ADR 0022 to ADR 0025), two readings
+   (after an RST the unread octets may be kept, and an abandoned
+   connection's RST may carry an ACK and a window), and three fixes in
+   `m4` (#105, #106, #107; `LStep.abortError`). A deleted
+   TCB may keep its unread octets, so `Socket.Refines` relates them in
+   CLOSED, and it asks two things more: nothing is received before
+   ESTABLISHED, and a close is queued only in SYN-RECEIVED. In each set
+   833 of the 835 steps are now followed. `Smollet.TCP.Refinement.Calls`
+   has a theorem `refines_<call>` for each constructor of `LStep` but
+   `process`, `prepare` and `dispatch`, each concluding
+   `Socket.Simulates`, and `refines_status` for STATUS, which has no
+   labelled step. They rest on `Smollet.Spec.Calls` (the successor of
+   each call), `Smollet.TCP.Refinement.Parts` (`refines_iff`, the
+   relation's parts as propositions, and `LStep.invariants`) and
+   `Smollet.Storage.RingBufferContents` (the queued bytes as a list).
+
+Next: slice 4, SEGMENT ARRIVES in LISTEN and SYN-SENT.
 
 Update this section when a slice or milestone merges.
 
@@ -328,6 +344,16 @@ the old one.
 - 0021 (#94): the peer's MSS has a floor of 48, and an MSS of 0 counts as
   absent, as in smoltcp and Linux, against MUST-16; M4's relaxation
   `peerMssFloor`
+- 0022 (#94): octets received and not yet read stay readable in CLOSING,
+  LAST-ACK and TIME-WAIT, and in CLOSED until a `reset`; M4's relaxation
+  `unreadOutlastsClose`
+- 0023 (#94): an ABORT, a CLOSE in SYN-SENT and a user timeout send an RST
+  where the RFC sends none; M4's relaxation `resetOnAbandon`
+- 0024 (#94): `connect` refuses a listening socket, where the RFC turns
+  it active; M4's relaxation `activeOpenInListenRefused`
+- 0025 (#94): the engine refuses SEND and RECEIVE before ESTABLISHED,
+  where the RFC queues them and the socket API waits; M4's relaxation
+  `callsRefusedBeforeEstablished`
 
 ## Porting from smoltcp
 

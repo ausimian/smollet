@@ -393,8 +393,8 @@ inductive Relaxation where
   | peerMssFloor
   /-- **Unread octets outlast the connection** (ADR 0022). §3.10.3 answers a
   RECEIVE in CLOSING, LAST-ACK and TIME-WAIT with "error: connection
-  closing", though in CLOSE-WAIT "RECEIVE calls must be satisfied by data
-  already on hand", and once the TCB is deleted there is no connection to
+  closing", though in CLOSE-WAIT "RECEIVEs must be satisfied by data already
+  on hand", and once the TCB is deleted there is no connection to
   receive from. Relaxed, a RECEIVE returns the octets on hand in CLOSING,
   LAST-ACK and TIME-WAIT, and in CLOSED after the ACK of our FIN in
   LAST-ACK, a user timeout or an ABORT. The end of TIME-WAIT still drops
@@ -1157,7 +1157,7 @@ def arrive (rs : List Relaxation) (now : Instant) (t : Tcb) (p : Packet) (iss : 
   queues, ... delete the TCB, enter the CLOSED state". The user sets the
   timeout, so it may expire at any time. Relaxed, it may owe an RST first
   (`resetOnAbandon`), and the unread octets may be kept
-  (`unreadOutlastsClose`).
+  (`unreadOutlastsClose`). In CLOSED it flushes any octets kept.
 - RETRANSMISSION TIMEOUT: the retransmission it calls for is a send step,
   which the spec allows at any time, so it changes nothing.
 - TIME-WAIT TIMEOUT: only in TIME-WAIT, and only 2×MSL after it began or

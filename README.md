@@ -24,9 +24,9 @@ headers, and the stack and the socket API take both families, dual-stack
 as Lean's own sockets are. Where smoltcp departs from the RFCs, smollet
 now follows the RFCs (ADR 0013). Refinement against RFC 9293 (milestone
 M4, ADR 0017) is under way: RFC 9293's event processing is written as an
-executable relation (`Smollet.Spec`), and the vector steps are checked
+executable relation (`Smollet.Spec`), the vector steps are checked
 against it, but for those from sockets a test wrote to break an
-invariant.
+invariant, and the user calls are proved to refine it.
 
 ## What is proved so far
 
@@ -111,6 +111,10 @@ The design decisions are recorded in [`docs/adr`](docs/adr):
 19. [SYN-RECEIVED checks the ACK before the sequence number](docs/adr/0019-syn-received-checks-the-ack-first.md)
 20. [Text on a SYN,ACK is dropped](docs/adr/0020-text-on-a-syn-ack-is-dropped.md)
 21. [The peer's MSS has a floor](docs/adr/0021-the-peers-mss-has-a-floor.md)
+22. [Unread octets outlast the connection](docs/adr/0022-unread-octets-outlast-the-connection.md)
+23. [Abandoning a connection sends an RST](docs/adr/0023-abandoning-a-connection-sends-an-rst.md)
+24. [An active OPEN in LISTEN is refused](docs/adr/0024-an-active-open-in-listen-is-refused.md)
+25. [SEND and RECEIVE are refused before ESTABLISHED](docs/adr/0025-send-and-receive-refused-before-established.md)
 
 ## Licence
 
