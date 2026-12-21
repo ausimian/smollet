@@ -132,7 +132,9 @@ def stepOf (e : Engine) (action : Action) : Except String (Engine × Option (Lis
         let remote ← parseEndpoint (← strF args "remote")
         let localEp ← withField args "local" decodeListenEndpoint
         pure (some [Socket.connectLabel e.context remote localEp (s.connect e.context remote localEp)])
-      | "close" => pure (one (.close (.ok ())))
+      | "close" => pure <| match s.closeErrorCheck with
+          | .ok () => one (.close (.ok ()))
+          | .error er => one (.close (.error (Socket.closeError er)))
       | "abort" => pure (one (.abort (.ok ())))
       | "reset" => pure (one (.timeout .user))
       | "set_timeout" | "set_ack_delay" | "set_nagle_enabled" | "set_keep_alive"
@@ -274,15 +276,6 @@ structure Expected where
   triage : String
 
 def expected : List Expected := [
-  { cause := "refuses CLOSE, ok in CLOSED"
-    steps := ["test_closed_close#0 step 0 (call close)",
-      "test_syn_sent_close#0 step 0 (call close)"]
-    triage := "departure: CLOSE in CLOSED answers ok, where §3.10.4 answers \"connection does \
-      not exist\"" },
-  { cause := "refuses OPEN passive, ok in LISTEN"
-    steps := ["test_listen_twice#0 step 1 (call listen)"]
-    triage := "departure: listen again on the same endpoint answers ok, where §3.10.1 answers \
-      \"connection already exists\"" },
   { cause := "refuses send RST,ACK in CLOSED, one owed with another ACK/window"
     steps := ["test_established_abort#0 step 2 (dispatch)",
       "test_closed_timeout#0 step 5 (dispatch)"]
@@ -336,7 +329,7 @@ def checkSet (set : FeatureSet) : TestM Unit := do
   -- As PROOF_DEBT.md counts them, the same in both sets.
   checkEq s!"{label}: steps from sockets that keep the invariants" t.checked 835
   checkEq s!"{label}: steps skipped, from sockets a test broke" skipped 162
-  checkEq s!"{label}: steps rejected" rejected 15
+  checkEq s!"{label}: steps rejected" rejected 12
   check s!"{label}: {t.checked + skipped} steps: {t.checked - rejected - t.unrelated} \
     followed, {rejected} rejected, {t.unrelated} from a socket no TCB is related to after \
     a rejection, {skipped} skipped ({why})" (t.failed.isEmpty && t.badSeeds.isEmpty)
@@ -530,15 +523,15 @@ def witnesses : List Witness := [
   { name := "ABORT in TIME-WAIT owes an RST"
     actions := timeWait ++ [call 0 "abort"]
     rejects := some (7, "ABORT, ok in TIME-WAIT: not related by RST owed") },
-  { name := "CLOSE in CLOSING answers ok"
+  { name := "CLOSE in CLOSING answers connection closing"
     actions := closing ++ [call 0 "close"]
-    rejects := some (7, "refuses CLOSE, ok in CLOSING") },
-  { name := "CLOSE in LAST-ACK answers ok"
+    rejects := none },
+  { name := "CLOSE in LAST-ACK answers connection closing"
     actions := lastAck ++ [call 0 "close"]
-    rejects := some (6, "refuses CLOSE, ok in LAST-ACK") },
-  { name := "CLOSE in TIME-WAIT answers ok"
+    rejects := none },
+  { name := "CLOSE in TIME-WAIT answers connection closing"
     actions := timeWait ++ [call 0 "close"]
-    rejects := some (7, "refuses CLOSE, ok in TIME-WAIT") },
+    rejects := none },
   { name := "an active OPEN in LISTEN is refused"
     actions := [listen, connect]
     rejects := some (1, "refuses OPEN active, error connection already exists in LISTEN") },

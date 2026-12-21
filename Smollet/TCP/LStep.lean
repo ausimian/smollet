@@ -81,6 +81,12 @@ def listenError (s : Socket) : ListenError → Spec.Error
   | .invalidState => .connectionAlreadyExists
   | .unaddressable => if s.state == .closed then .connectionIllegal else .connectionAlreadyExists
 
+/-- The error a refused CLOSE gives (§3.10.4): no connection in CLOSED, and
+"connection closing" in CLOSING, LAST-ACK and TIME-WAIT. -/
+def closeError : CloseError → Spec.Error
+  | .invalidState => .connectionDoesNotExist
+  | .closing => .connectionClosing
+
 /-- Whether `connect` was given no remote socket: a port of 0 or the
 unspecified address, which `connect` refuses as `unaddressable`. -/
 def remoteUnspecified (remote : Endpoint) : Bool := remote.port == 0 || isUnspecified remote.addr
@@ -208,8 +214,14 @@ inductive LStep : Socket → List Spec.Label → Socket → Prop where
   /-- `reset` forgets the connection without an RST, as the spec's USER
   TIMEOUT does. -/
   | reset {s : Socket} {now : Instant} : LStep s [label now (.timeout .user)] s.reset
-  /-- `close` and `abort` return nothing: their result is `ok`. -/
-  | close {s : Socket} {now : Instant} : LStep s [label now (.close (.ok ()))] s.close
+  /-- A CLOSE that `closeErrorCheck` lets through. -/
+  | close {s : Socket} {now : Instant} :
+      s.closeErrorCheck = .ok () → LStep s [label now (.close (.ok ()))] s.close
+  /-- A refused CLOSE, which `close` would leave as it was
+  (`close_of_closeErrorCheck`). -/
+  | closeError {s : Socket} {now : Instant} {e : CloseError} :
+      s.closeErrorCheck = .error e → LStep s [label now (.close (.error (closeError e)))] s
+  /-- `abort` returns nothing: its result is `ok`. -/
   | abort {s : Socket} {now : Instant} : LStep s [label now (.abort (.ok ()))] s.abort
   /-- A SEND of the octets that fit. -/
   | sendSlice {s s' : Socket} {now : Instant} {data : ByteArray} {n : Nat} :
@@ -250,6 +262,7 @@ theorem LStep.toStep {s s' : Socket} {ls : List Spec.Label} (h : LStep s ls s') 
   | connectError => exact .inr rfl
   | reset => exact .inl .reset
   | close => exact .inl .close
+  | closeError => exact .inr rfl
   | abort => exact .inl .abort
   | sendSlice h => exact .inl (.sendSlice h)
   | sendSliceError => exact .inr rfl
@@ -274,7 +287,12 @@ theorem Step.toLStep {s s' : Socket} (h : Step s s') : ∃ ls, LStep s ls s' := 
   | listen h => exact ⟨_, .listen (now := ⟨0⟩) h⟩
   | connect h => exact ⟨_, .connect h⟩
   | reset => exact ⟨_, .reset (now := ⟨0⟩)⟩
-  | close => exact ⟨_, .close (now := ⟨0⟩)⟩
+  | close =>
+    match hc : s.closeErrorCheck with
+    | .ok () => exact ⟨_, .close (now := ⟨0⟩) hc⟩
+    | .error _ =>
+      rw [close_of_closeErrorCheck hc]
+      exact ⟨_, LStep.closeError (now := ⟨0⟩) hc⟩
   | abort => exact ⟨_, .abort (now := ⟨0⟩)⟩
   | sendSlice h => exact ⟨_, .sendSlice (now := ⟨0⟩) h⟩
   | recv h => exact ⟨_, .recv (now := ⟨0⟩) h⟩

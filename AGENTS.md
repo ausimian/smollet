@@ -246,7 +246,7 @@ into `m4` by merge, not rebase.
    them, the invariants included, and `Spec.seed` gives a related TCB.
    `Spec.follow` and `Spec.followAll` choose the successor to follow,
    proved to choose only what the spec reaches. `Tests/Refinement.lean`
-   follows every vector step through the spec: in each set, 819 of the
+   follows every vector step through the spec: in each set, 822 of the
    835 steps from sockets that keep the invariants are followed and 162
    from sockets a test broke are skipped. The test lists every departure
    it finds, with engine traces from `Socket.new` for those the vectors
@@ -255,9 +255,10 @@ into `m4` by merge, not rebase.
    engine does not make, now allowed: RFC 793's RST check, and TIME-WAIT
    restarting on the retransmitted FIN. Three departures are kept as
    relaxations, with engine traces as their necessity witnesses (ADR
-   0019, ADR 0020, ADR 0021), and three engine bugs are filed (#98,
-   #99, #100). `bind` is a step only in CLOSED. No simulation proofs
-   yet.
+   0019, ADR 0020, ADR 0021), three engine bugs are filed (#98, #99,
+   #100), and two are fixed in `m4` (#102, #103: CLOSE and `listen`
+   answer RFC 9293's errors; `LStep.closeError`). `bind` is a step only
+   in CLOSED. No simulation proofs yet.
 
 Next: slice 3, the user calls (OPEN, SEND, RECEIVE, CLOSE, ABORT and
 STATUS).

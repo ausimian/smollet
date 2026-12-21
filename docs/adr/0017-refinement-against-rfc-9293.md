@@ -339,8 +339,9 @@ engine, a bug in the spec, or a relaxation. Each is filed, and fixed or
 listed under ADR 0013. Engine traces from `Socket.new` witness the
 departures no vector shows, through the same labels and relation.
 
-The second slice's check followed 814 of the 835 steps in each set, and
-819 once the MSS floor was kept. Of those, 242 show no label: a dispatch
+The second slice's check followed 814 of the 835 steps in each set, 819
+once the MSS floor was kept, and 822 once CLOSE and `listen` answered
+RFC 9293's errors (#102, #103). Of those, 242 show no label: a dispatch
 that sends nothing, a setter, or a query that is no step at all. Runs
 between seeds are short, most of them a step or none, so the history a
 TCB carries (the RSTs owed, MAX.SND.WND, SND.WL1 and SND.WL2) is seldom
