@@ -102,7 +102,7 @@ def established : TCP.Socket :=
   { s with
     state := .established
     tuple := some { localEp := { addr := here, port := 80 }, remoteEp := { addr := peer, port := 49500 } }
-    localSeqNo := ⟨10001⟩, remoteLastSeq := ⟨10001⟩, remoteSeqNo := ⟨5000⟩
+    localSeqNo := ⟨10001⟩, remoteLastSeq := ⟨10001⟩, sndMax := ⟨10001⟩, remoteSeqNo := ⟨5000⟩
     remoteLastAck := some ⟨5000⟩, remoteLastWin := 64, advertisedEdge := ⟨5064⟩, remoteWinLen := 2
     txBuffer := (s.txBuffer.enqueueSlice "abcd".toUTF8).1 }
 
@@ -306,6 +306,60 @@ def windowScaleClamped : TestM Unit := do
   checkEq "window scale: the capacity's bit length past 16, at most 14" scales
     [0, 1, 2, 14, 14, 14]
 
+/-- An ACK for data queued but never sent (#85). RFC 9293 §3.10.7.4: "If
+the ACK acks something not yet sent (SEG.ACK > SND.NXT), then send an ACK,
+drop the segment, and return." -/
+def ackOfUnsentData : TestM Unit := do
+  let .ok s := (Socket.new 64 64).listen { port := 80 }
+    | check "unsent ACK: listen" false
+  let (s, _) := s.process cx0 peer here (seg .syn 1000 none .empty)
+  let (s, _) := s.dispatch cx0
+  let (s, _) := s.process cx0 peer here (seg .none 1001 (some 10001) .empty)
+  -- Nothing of it sent: six bytes queued, and an ACK for all six.
+  let .ok (s1, n) := s.sendSlice "abcdef".toUTF8 | check "unsent ACK: send" false
+  let (s1, reply) := s1.process cx0 peer here (seg .none 1001 (some 10007) .empty)
+  checkEq "unsent ACK: nothing sent, all acknowledged"
+    (n, s1.state, s1.txBuffer.len, s1.localSeqNo.val, s1.remoteLastSeq.val,
+      reply.map (·.segment.ackNumber))
+    (6, .established, 6, 10001, 10001, some (some ⟨1001⟩))
+  -- The data is still there to send.
+  let (_, next) := s1.dispatch cx0
+  checkEq "unsent ACK: nothing sent, then sent"
+    (next.map fun p => (p.segment.seqNumber.val, p.segment.payload.size)) (some (10001, 6))
+  -- Part of it sent: three bytes sent, three more queued, an ACK for six.
+  let .ok (s2, _) := s.sendSlice "abc".toUTF8 | check "unsent ACK: send" false
+  let (s2, sent) := s2.dispatch cx0
+  let .ok (s2, _) := s2.sendSlice "def".toUTF8 | check "unsent ACK: send" false
+  let (s2, reply) := s2.process cx0 peer here (seg .none 1001 (some 10007) .empty)
+  checkEq "unsent ACK: three sent, six acknowledged"
+    (sent.map (·.segment.payload.size), s2.txBuffer.len, s2.localSeqNo.val,
+      s2.remoteLastSeq.val, reply.map (·.segment.ackNumber))
+    (some 3, 6, 10001, 10004, some (some ⟨1001⟩))
+  -- An ACK of what was sent is taken.
+  let (s2, _) := s2.process cx0 peer here (seg .none 1001 (some 10004) .empty)
+  checkEq "unsent ACK: an ACK of what was sent is taken"
+    (s2.txBuffer.len, s2.localSeqNo.val) (3, 10004)
+  -- A retransmission timeout rewinds `remoteLastSeq` to SND.UNA, but what
+  -- went before it may still be acknowledged.
+  let .ok (s3, _) := s.sendSlice "abcdef".toUTF8 | check "unsent ACK: send" false
+  let (s3, _) := s3.dispatch cx0
+  let (s3, _) := s3.prepare { cx0 with now := ⟨2000000⟩ }
+  checkEq "unsent ACK: rewound by a retransmission timeout"
+    (s3.remoteLastSeq.val, s3.sndMax.val) (10001, 10007)
+  let (s3, reply) := s3.process cx0 peer here (seg .none 1001 (some 10007) .empty)
+  checkEq "unsent ACK: an ACK of what went before the rewind is taken"
+    (s3.txBuffer.len, s3.localSeqNo.val, reply.isNone) (0, 10007, true)
+  -- A zero-window probe's byte may be acknowledged.
+  let .ok (s4, _) := s.sendSlice "abc".toUTF8 | check "unsent ACK: send" false
+  let (s4, _) := s4.process cx0 peer here
+    { seg .none 1001 (some 10001) .empty with windowLen := 0 }
+  let (s4, probe) := s4.dispatch { cx0 with now := ⟨2000000⟩ }
+  checkEq "unsent ACK: a zero-window probe goes"
+    (probe.map fun p => (p.segment.seqNumber.val, p.segment.payload.size)) (some (10001, 1))
+  let (s4, _) := s4.process cx0 peer here (seg .none 1001 (some 10002) .empty)
+  checkEq "unsent ACK: an ACK of the probe's byte is taken"
+    (s4.txBuffer.len, s4.localSeqNo.val) (2, 10002)
+
 def suite : TestM Unit := do
   check "a new socket satisfies the invariants" (Socket.new 64 64).broken.isEmpty
     s!"breaks {(Socket.new 64 64).broken}"
@@ -316,6 +370,7 @@ def suite : TestM Unit := do
   textAfterFin
   closeInSynReceived
   windowScaleClamped
+  ackOfUnsentData
   for set in featureSets do checkSet set
 
 end Smollet.Tests.Invariants

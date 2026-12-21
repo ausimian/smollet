@@ -166,6 +166,7 @@ def decodeEngine (cx : Vectors.Context) (now : Instant) (tsval : UInt32) (j : Ve
     localSeqNo := ← withField j "local_seq_no" seqNum
     remoteSeqNo := ← withField j "remote_seq_no" seqNum
     remoteLastSeq := ← withField j "remote_last_seq" seqNum
+    sndMax := ⟨0⟩
     remoteLastAck := ← optField j "remote_last_ack" seqNum
     remoteLastWin := ← withField j "remote_last_win" u16
     -- smoltcp has no such field: its edge is what it works out from these.
@@ -187,9 +188,15 @@ def decodeEngine (cx : Vectors.Context) (now : Instant) (tsval : UInt32) (j : Ve
     congestion := ← withField j "congestion" decodeCongestion
     timestampsEnabled := ts.isSome
     lastRemoteTsval := ← withField j "last_remote_tsval" u32 }
+  -- smoltcp has no `sndMax`: it takes an ACK for anything queued (#85).
+  -- A recorded state is taken to have sent all of it, so that the ACKs
+  -- smoltcp takes there are taken.
+  let (sentSyn, sentFin) := TCP.Socket.sentFlags socket.state
   let socket := { socket with
     advertisedEdge := (socket.remoteLastAck.getD ⟨0⟩).add
-      (socket.remoteLastWin.toNat <<< socket.remoteWinShift.toNat) }
+      (socket.remoteLastWin.toNat <<< socket.remoteWinShift.toNat)
+    sndMax := socket.localSeqNo.add
+      (socket.txBuffer.len + (if sentSyn then 1 else 0) + (if sentFin then 1 else 0)) }
   let addresses ← (← arrF j "interface_addresses").toList.mapM fun a => do parseCidr (← a.getStr?)
   pure { socket, now, ipMtu := cx.ipMtu, addresses, isn := cx.initialSeqNo,
          tsval := ts.getD tsval }
@@ -486,7 +493,7 @@ def challengeAckExemption : TestM Unit := do
   let s : TCP.Socket := { Socket.new 64 64 with
     state := .established
     tuple := some { localEp := { addr := a, port := 80 }, remoteEp := { addr := b, port := 49500 } }
-    localSeqNo := ⟨500⟩, remoteLastSeq := ⟨500⟩, remoteSeqNo := ⟨100⟩
+    localSeqNo := ⟨500⟩, remoteLastSeq := ⟨500⟩, sndMax := ⟨500⟩, remoteSeqNo := ⟨100⟩
     remoteLastAck := some ⟨100⟩, remoteLastWin := 64, advertisedEdge := ⟨164⟩,
     challengeAckTimer := armed }
   let cx : TCP.Context := { now := ⟨1000000⟩, addresses := [{ address := a, prefixLen := 24 }],

@@ -216,6 +216,9 @@ def afterSend (s : Socket) (cx : Context) (sent : Sent) : Socket := Id.run do
   let now := cx.now
   let repr := sent.packet.segment
   let mut s := { s with timer := s.timer.rewindKeepAlive now s.keepAlive, ackDelayTimer := .idle }
+  -- Whatever went counts towards what may be acknowledged, a zero-window
+  -- probe's byte included. A keep-alive's byte is from before SND.NXT.
+  s := { s with sndMax := s.sndMax.max (repr.seqNumber.add repr.segmentLen) }
   -- Probes and keep-alives leave the rest alone: a keep-alive's sequence
   -- number is not a real one.
   if sent.isZeroWindowProbe then

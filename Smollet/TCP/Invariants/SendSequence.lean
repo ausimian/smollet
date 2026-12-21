@@ -130,7 +130,7 @@ theorem checkAck_ok {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpRe
   all_goals unfold CheckOk
   all_goals first | (simp_all; done) | skip
   all_goals
-    rename_i a ha hlis hss hsr _ _ _ _ hfst hmin hfin hmax
+    rename_i a ha hlis hss hsr _ _ _ _ hfst hmin hfin hmax _
     have hd := dist_lt s.localSeqNo a
     have e := add_dist s.localSeqNo a
     generalize dist s.localSeqNo a = d at hd e ⊢

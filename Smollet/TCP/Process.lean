@@ -145,6 +145,11 @@ def checkAck (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr) :
     let ackMax := s.localSeqNo.add (s.txBuffer.len + controlLen)
     if SeqNum.slt a ackMin then throw (s, none)
     else if SeqNum.sgt a ackMax then throw (s.challengeAckReply cx src dst repr)
+    -- smoltcp stops at `ackMax`, everything queued, sent or not, and so
+    -- takes an ACK for data never sent as delivered (#85). RFC 9293
+    -- (3.10.7.4): "If the ACK acks something not yet sent (SEG.ACK >
+    -- SND.NXT), then send an ACK, drop the segment, and return."
+    else if SeqNum.sgt a s.sndMax then throw (s.challengeAckReply cx src dst repr)
     else pure ()
 
 /-- The receive window: from what has been queued to the right edge last
@@ -288,6 +293,7 @@ def transition (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr)
       localSeqNo := cx.isn
       remoteSeqNo := repr.seqNumber.add 1
       remoteLastSeq := cx.isn
+      sndMax := cx.isn
       remoteLastAck := none
       state := .synReceived
       timer := Timer.setForIdle cx.now s.keepAlive }
@@ -310,6 +316,7 @@ def transition (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr)
     pure { s with
       remoteSeqNo := repr.seqNumber.add 1
       remoteLastSeq := s.localSeqNo.add 1
+      sndMax := s.localSeqNo.add 1
       remoteLastAck := some repr.seqNumber
       advertisedEdge := (repr.seqNumber.add 1).add s.remoteLastWin.toNat
       state := if repr.ackNumber.isSome then .established else .synReceived }
