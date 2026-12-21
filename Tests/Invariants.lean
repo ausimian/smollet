@@ -481,6 +481,43 @@ def openInTimeWait : TestM Unit := do
   check "TIME-WAIT open: then listen and connect are allowed"
     ((s.listen { port := 80 }).toOption.isSome && (connect s).toOption.isSome)
 
+/-- The RST of an abandoned connection goes at SND.NXT (#107). RFC 9293
+§3.10.5: "Send a reset segment: <SEQ=SND.NXT><CTL=RST>". The peer drops one
+below its RCV.NXT (§3.10.7.4), so an RST at SND.UNA leaves the peer's end
+open. -/
+def resetAtSndNxt : TestM Unit := do
+  let rst (s : TCP.Socket) (cx : TCP.Context) := (s.dispatch cx).2.map fun p =>
+    (p.segment.control, p.segment.seqNumber.val)
+  let .ok l := (Socket.new 64 64).listen { port := 80 } | check "RST SEQ: listen" false
+  let (l, _) := l.process cx0 peer here (seg .syn 1000 none .empty)
+  -- The RFC sets SND.NXT to ISS + 1 before our SYN|ACK goes, and it stays.
+  checkEq "RST SEQ: SYN-RECEIVED, the SYN|ACK not yet sent" (rst l.abort cx0) (some (.rst, 10001))
+  let (l, _) := l.dispatch cx0
+  checkEq "RST SEQ: SYN-RECEIVED" (rst l.abort cx0) (some (.rst, 10001))
+  let (s, _) := l.process cx0 peer here (seg .none 1001 (some 10001) .empty)
+  checkEq "RST SEQ: ESTABLISHED, nothing sent" (rst s.abort cx0) (some (.rst, 10001))
+  let .ok (s, _) := s.sendSlice "abcdef".toUTF8 | check "RST SEQ: send" false
+  let (s, _) := s.dispatch cx0
+  checkEq "RST SEQ: six bytes in flight" (rst s.abort cx0) (some (.rst, 10007))
+  -- A retransmission timeout, with no room to send again, rewinds
+  -- `remoteLastSeq` to SND.UNA, but not SND.NXT.
+  let late := { cx0 with now := ⟨2000000⟩ }
+  let (r, _) := s.prepare late
+  checkEq "RST SEQ: after a retransmission timeout"
+    (r.remoteLastSeq.val, rst r.abort late) (10001, some (.rst, 10007))
+  -- The timeout that falls due after the abort does not move it either.
+  checkEq "RST SEQ: a retransmission timeout after the abort" (rst s.abort late)
+    (some (.rst, 10007))
+  -- The user timeout's RST, with data in flight after a rewind.
+  let t := r.setTimeout (some (.ofMillis 1000))
+  checkEq "RST SEQ: a user timeout" (rst t late) (some (.rst, 10007))
+  -- SYN-SENT, by ABORT and by CLOSE, before and after our SYN.
+  let .ok a := (Socket.new 64 64).connect cx0 { addr := peer, port := 49500 } { port := 80 }
+    | check "RST SEQ: connect" false
+  let (b, _) := a.dispatch cx0
+  checkEq "RST SEQ: SYN-SENT" ([a.abort, a.close, b.abort, b.close].map (rst · cx0))
+    (List.replicate 4 (some (.rst, 10001)))
+
 def suite : TestM Unit := do
   check "a new socket satisfies the invariants" (Socket.new 64 64).broken.isEmpty
     s!"breaks {(Socket.new 64 64).broken}"
@@ -495,6 +532,7 @@ def suite : TestM Unit := do
   oldSegmentWindow
   abortInClosed
   openInTimeWait
+  resetAtSndNxt
   for set in featureSets do checkSet set
 
 end Smollet.Tests.Invariants

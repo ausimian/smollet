@@ -224,6 +224,11 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
     in TIME-WAIT (`invalidState`), as they refuse every state but CLOSED:
     RFC 9293 §3.10.1 answers "connection already exists" there, where
     smoltcp starts afresh. No vector step changes.
+17. Merged: #107. The RST of an abandoned connection goes at SND.NXT
+    (`Socket.resetSeq`, kept in `sndMax` once CLOSED), as RFC 9293 §3.10.5
+    gives it, where smoltcp sends it at `remote_last_seq`, which a
+    retransmission timeout rewinds. ACKs after a timeout are left to #98.
+    No vector step changes.
 
 M4 (refinement against RFC 9293, ADR 0017, #94) is under way on the
 `m4` branch, in six slices, each its own PR into `m4`; `m4` merges to
