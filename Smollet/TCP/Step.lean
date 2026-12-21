@@ -163,11 +163,13 @@ inductive Step : Socket → Socket → Prop where
   | setCongestionControl {s : Socket} {c : CongestionControl} :
       Step s (s.setCongestionControl c)
   | setTimestamps {s : Socket} {enabled : Bool} : Step s (s.setTimestamps enabled)
-  /-- Set the endpoint a socket that is not listening will listen on, as
-  `Smollet.Async.TCP.Server.bind` does to a listener's template. smoltcp has
-  no such call: its `listen` takes the endpoint. -/
+  /-- Set the endpoint a closed socket will listen on, as
+  `Smollet.Async.TCP.Server.bind` does to a listener's template, which is
+  closed until it listens. smoltcp has no such call: its `listen` takes the
+  endpoint. Only in CLOSED: in SYN-RECEIVED and SYN-SENT the endpoint says
+  whether the connection came from a passive OPEN. -/
   | bind {s : Socket} {ep : ListenEndpoint} :
-      s.state ≠ .listen → Step s { s with listenEndpoint := ep }
+      s.state = .closed → Step s { s with listenEndpoint := ep }
 
 /-- `P` holds of every socket a step makes from one where it holds. -/
 def Preserves (P : Socket → Prop) : Prop := ∀ {s s' : Socket}, Step s s' → P s → P s'

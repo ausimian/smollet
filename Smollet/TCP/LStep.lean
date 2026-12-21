@@ -25,12 +25,17 @@ is an `LStep`, since what it returned is an event the spec must allow.
 M3 invariant holds along labelled steps (`LStep.preserves`), and
 `Step.toLStep` labels every `Step`, so the two lists of steps stay in step.
 
-Each label is a function of what the step was given and returned, the same
-in every state: the spec, not the label, says which are allowed. Where the
-engine's result is coarser than the RFC's, as `invalidState` is, the
-label's error is chosen by the engine's reason, and where the RFC has no
-error for that reason the label carries one the RFC never gives there
-(`refusedError`), so that the check shows the departure.
+A label is what the step was given and returned: the call, the segments,
+the octets, and whether a call succeeded. The spec, not the label, says
+which are allowed. The engine's errors are coarser than the RFC's
+(`invalidState`), so the error a refused call shows is chosen by the
+state, as the one the RFC gives there, and the check shows whether a call
+was refused, not which error it gave. Where the RFC refuses nothing, as for
+a SEND before ESTABLISHED, which it queues, the label carries an error the
+RFC never gives there (`refusedError`), so that the check shows the
+departure. A `reset`, and a connection whose local address is gone, are
+labelled USER TIMEOUT, which the spec allows in every state: the check
+cannot show a connection dropped that way.
 -/
 
 namespace Smollet.TCP
@@ -69,11 +74,12 @@ namespace Socket
 
 /-! ## Results -/
 
-/-- The error a refused `listen` gives: the endpoint is in use, or names no
-port. -/
-def listenError : ListenError → Spec.Error
+/-- The error a refused `listen` gives: on an open socket, the RFC's
+"connection already exists", whichever check the engine failed first; in
+CLOSED, an endpoint with no port. -/
+def listenError (s : Socket) : ListenError → Spec.Error
   | .invalidState => .connectionAlreadyExists
-  | .unaddressable => .connectionIllegal
+  | .unaddressable => if s.state == .closed then .connectionIllegal else .connectionAlreadyExists
 
 /-- Whether `connect` was given no remote socket: a port of 0 or the
 unspecified address, which `connect` refuses as `unaddressable`. -/
@@ -105,10 +111,11 @@ def sendError (s : Socket) : SendError → Spec.Error
     | _ => refusedError
 
 /-- The error a refused `recv` or `recvSlice` gives: the peer's FIN has
-been received and read (`finished`), or there is no connection, or it is
-not yet synchronized (`refusedError`). -/
+been received and read (`finished`), unless an RST then closed the
+connection, or there is no connection, or it is not yet synchronized
+(`refusedError`). -/
 def recvError (s : Socket) : RecvError → Spec.Error
-  | .finished => .connectionClosing
+  | .finished => if s.state == .closed then .connectionDoesNotExist else .connectionClosing
   | .invalidState => if s.state == .closed then .connectionDoesNotExist else refusedError
 
 /-- The octets `recv f` takes. -/
@@ -190,7 +197,7 @@ inductive LStep : Socket → List Spec.Label → Socket → Prop where
   | listen {s s' : Socket} {now : Instant} {ep : ListenEndpoint} :
       s.listen ep = .ok s' → LStep s [listenLabel now ep (.ok ())] s'
   | listenError {s : Socket} {now : Instant} {ep : ListenEndpoint} {e : ListenError} :
-      s.listen ep = .error e → LStep s [listenLabel now ep (.error (listenError e))] s
+      s.listen ep = .error e → LStep s [listenLabel now ep (.error (s.listenError e))] s
   | connect {s s' : Socket} {cx : Context} {remote : Endpoint} {localEp : ListenEndpoint} :
       s.connect cx remote localEp = .ok s' →
       LStep s [connectLabel cx remote localEp (.ok s')] s'
@@ -227,7 +234,7 @@ inductive LStep : Socket → List Spec.Label → Socket → Prop where
       LStep s [] (s.setCongestionControl c)
   | setTimestamps {s : Socket} {enabled : Bool} : LStep s [] (s.setTimestamps enabled)
   | bind {s : Socket} {ep : ListenEndpoint} :
-      s.state ≠ .listen → LStep s [] { s with listenEndpoint := ep }
+      s.state = .closed → LStep s [] { s with listenEndpoint := ep }
 
 /-- A labelled step is a `Step`, or a refused call that left the socket as
 it was. -/
