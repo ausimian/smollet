@@ -251,7 +251,10 @@ of their own (ADR 0013), and `m4` takes `main` in by merge, not rebase.
    do not reach, and checks each part of the relation against a TCB that
    breaks it. The check found two choices the spec had narrowed and the
    engine does not make, now allowed: RFC 793's RST check, and TIME-WAIT
-   restarting on the retransmitted FIN. No simulation proofs yet.
+   restarting on the retransmitted FIN. Two departures are kept as
+   relaxations, with engine traces as their necessity witnesses (ADR
+   0019, ADR 0020), and three engine bugs are filed for `main` (#98,
+   #99, #100). No simulation proofs yet.
 
 Next: slice 3, the user calls (OPEN, SEND, RECEIVE, CLOSE, ABORT and
 STATUS).
@@ -300,6 +303,11 @@ the old one.
   sent as zero, the bytes delivered in line, and the departure from
   MUST-30 kept for good, as `Std.Async.TCP` has no urgent calls; M4's
   spec leaves urgent data out, so it is no relaxation
+- 0019 (#94): SYN-RECEIVED resets an unacceptable ACK before checking
+  the sequence number, as §3.5.2 and Linux do; M4's relaxation
+  `resetBadAckInSynReceived`
+- 0020 (#94): text on a SYN,ACK is dropped, and the peer resends it; M4's
+  relaxation `synAckTextDropped`
 
 ## Porting from smoltcp
 

@@ -24,7 +24,8 @@ headers, and the stack and the socket API take both families, dual-stack
 as Lean's own sockets are. Where smoltcp departs from the RFCs, smollet
 now follows the RFCs (ADR 0013). Refinement against RFC 9293 (milestone
 M4, ADR 0017) is under way: RFC 9293's event processing is written as an
-executable relation (`Smollet.Spec`).
+executable relation (`Smollet.Spec`), and every vector step is checked
+against it.
 
 ## What is proved so far
 
@@ -106,6 +107,8 @@ The design decisions are recorded in [`docs/adr`](docs/adr):
 16. [A client bound to `[::1]` reaches only its own stack](docs/adr/0016-a-client-bound-to-loopback.md)
 17. [Refinement against RFC 9293's event processing](docs/adr/0017-refinement-against-rfc-9293.md)
 18. [Urgent data is delivered in line, without the signal](docs/adr/0018-no-urgent-data.md)
+19. [SYN-RECEIVED checks the ACK before the sequence number](docs/adr/0019-syn-received-checks-the-ack-first.md)
+20. [Text on a SYN,ACK is dropped](docs/adr/0020-text-on-a-syn-ack-is-dropped.md)
 
 ## Licence
 
