@@ -11,7 +11,8 @@ the engine now reproduces, so the list holds every departure and nothing
 else.
 
 An entry gives what smollet holds after the step, as recorded state fields
-merged over the recording's, and what it sends there if that differs. The
+merged over the recording's object by object, and what it sends there if
+that differs. The
 fields are smoltcp's: state smollet keeps that smoltcp has no field for,
 such as `Socket.closeQueued`, is not recorded, so a step from a departure's
 state is checked only in the whole replay, where the engine's state carries
@@ -36,7 +37,7 @@ structure Departure where
   /-- What smollet does there instead. -/
   instead : String
   /-- Fields of the recorded state after the step that smollet holds
-  otherwise, merged over the recording's. -/
+  otherwise, merged over the recording's object by object (`mergeDeep`). -/
   state : Json
   /-- The step as smollet takes it, if what it sends differs. -/
   action : Option Action := none
@@ -49,22 +50,68 @@ private def closeQueuedObserved : Json := Json.mkObj [
   ("may_send", false), ("may_recv", false), ("can_send", false), ("can_recv", false),
   ("send_queue", (0 : Nat)), ("recv_queue", (0 : Nat)), ("timestamp_enabled", false)]
 
+/-- The steps that enter TIME-WAIT, or restart it, and the steps after them
+that report `poll_at` at the close timer's expiry: by test (socket 0) and
+step, with the instant TIME-WAIT began, in microseconds, and whether the
+step records the timer, or `poll_at`, or both. smoltcp's close timer runs
+10 s (`CLOSE_DELAY`); smollet's runs 2×MSL, 240 s (#89). TIME-WAIT
+states a test writes directly keep the timer the test gave them. -/
+private def timeWaitSteps : List (String × Nat × Nat × Bool × Bool) := [
+  ("test_closing_ack_fin", 3, 1000000, true, true),
+  ("test_fin_wait_2_fin", 1, 1000000, true, false),
+  ("test_local_close", 5, 0, true, false),
+  ("test_local_close", 6, 0, false, true),
+  ("test_mutual_close_with_data_1", 5, 0, true, false),
+  ("test_mutual_close_with_data_2", 6, 0, true, false),
+  ("test_mutual_close_with_data_2", 7, 0, false, true),
+  ("test_rx_close_fin_in_fin_wait_2", 1, 0, true, false),
+  ("test_simultaneous_close", 7, 0, true, true),
+  ("test_simultaneous_close_combined_fin_ack", 4, 0, true, false),
+  ("test_simultaneous_close_combined_fin_ack", 5, 0, false, true),
+  ("test_simultaneous_close_raced", 5, 0, true, true),
+  ("test_simultaneous_close_raced_with_data", 6, 0, true, true),
+  ("test_time_wait_no_window_update", 1, 0, true, false),
+  ("test_time_wait_no_window_update", 2, 0, false, true),
+  ("test_time_wait_no_window_update", 3, 0, false, true),
+  ("test_time_wait_retransmit", 3, 5000000, true, true)]
+
 /-- Every departure, in both vector sets where both show it. -/
 def departures : List Departure :=
-  featureSets.map fun set =>
+  featureSets.flatMap fun set =>
     { set := set.name, test := "test_syn_received_close", socket := 0, step := 1, issue := 35,
       instead := "close stays in SYN-RECEIVED until our SYN is acknowledged, rather than \
         moving to FIN-WAIT-1",
-      state := Json.mkObj [("state", "syn_received"), ("observed", closeQueuedObserved)] }
+      state := Json.mkObj [("state", "syn_received"), ("observed", closeQueuedObserved)] } ::
+    timeWaitSteps.map fun (test, step, start, timer, pollAt) =>
+      let expiry := start + 240000000
+      { set := set.name, test, socket := 0, step, issue := 89,
+        instead := "TIME-WAIT lasts 2×MSL, 240 s, rather than smoltcp's 10 s",
+        state := Json.mkObj (
+          (if timer then [("timer", Json.mkObj [("kind", "close"), ("expires_at", expiry)])]
+            else []) ++
+          (if pollAt then
+            [("observed", Json.mkObj [("poll_at", Json.mkObj [("kind", "time"), ("at", expiry)])])]
+            else [])) }
 
 /-- The departures in one vector socket. -/
 def of (set test : String) (socket : Nat) : List Departure :=
   departures.filter fun d => d.set == set && d.test == test && d.socket == socket
 
+/-- `b` merged over `a`, object by object: a field that is an object in
+both is merged in turn, so an entry can give one field of `observed`. -/
+partial def mergeDeep (a b : Json) : Json :=
+  match a, b with
+  | .obj ka, .obj kb =>
+    .obj <| kb.foldl (init := ka) fun acc k v =>
+      acc.insert k (match ka.get? k with
+        | some old => mergeDeep old v
+        | none => v)
+  | _, _ => b
+
 /-- A socket's steps as smollet takes them. -/
 def apply (set test : String) (s : Socket) : Socket :=
   (of set test s.index).foldl (init := s) fun s d =>
     { s with steps := s.steps.modify d.step fun step =>
-        { action := d.action.getD step.action, state := step.state.mergeObj d.state } }
+        { action := d.action.getD step.action, state := mergeDeep step.state d.state } }
 
 end Smollet.Tests.Departures

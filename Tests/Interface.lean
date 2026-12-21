@@ -478,10 +478,10 @@ def twoInterfaces : TestM Unit := do
   checkEq "invariants" bad []
   checkEq "client time-wait" ((client.socket? c).map (·.state)) (some .timeWait)
   checkEq "server closed" ((server.socket? s).map (·.state)) (some .closed)
-  -- TIME-WAIT ends 10 s later (smoltcp's CLOSE_DELAY), sending nothing but
+  -- TIME-WAIT ends 2×MSL later (`closeDelay`, #89), sending nothing but
   -- reporting the change.
   let (client, _) := client.takeChanges
-  let (client, out) := client.egress (now + Duration.ofMillis 10_000)
+  let (client, out) := client.egress (now + closeDelay)
   checkEq "time-wait over" ((client.socket? c).map (·.state)) (some .closed)
   checkEq "time-wait over: nothing sent" out.size 0
   checkEq "time-wait over: reported" (changed client) ([c.idx], [])
@@ -682,7 +682,8 @@ def readyTimers : TestM Unit := do
   -- The server's slots need not be the accepted sockets in order, so ask
   -- only that some connection got there.
   check "time-wait: reached" (inState c2 .timeWait > 0) s!"{inState c2 .timeWait} in time-wait"
-  let (ok, _, after) := sweep c2 (instants (now.micros.toNat / 1000) 500 30)
+  -- 30 instants 10 s apart pass the end of TIME-WAIT, 240 s on (#89).
+  let (ok, _, after) := sweep c2 (instants (now.micros.toNat / 1000) 10000 30)
   check "time-wait: as full passes" ok
   checkEq "time-wait: over" (inState after .timeWait) 0
 
@@ -793,7 +794,7 @@ def closeReasons : TestM Unit := do
   let (srv, some s) := srv.accept l | check "accept" false
   let (c4, srv, now, _) := exchange (c4.modifySocket h Socket.close) srv now 30
   let (c4, srv, now, _) := exchange c4 (srv.modifySocket s Socket.close) now 30
-  let (c4, _) := c4.egress (now + Duration.ofMillis 10_000)
+  let (c4, _) := c4.egress (now + closeDelay)
   checkEq "orderly: closed" ((c4.socket? h).map (·.state), (srv.socket? s).map (·.state))
     (some .closed, some .closed)
   checkEq "orderly: no reason" (closedBy c4 h, closedBy srv s) (some none, some none)
