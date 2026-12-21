@@ -197,6 +197,9 @@
   (`invalid_state`), as it refuses any other open socket. smoltcp 0.14.0's
   `listen` succeeds again on the same endpoint. The socket API is
   unchanged: listening on a listening server still changes its backlog.
+- The TCP engine answers an ABORT in CLOSED with RFC 9293's error
+  (`Socket.abortErrorCheck`), "connection does not exist". smoltcp
+  0.14.0's `abort` answers nothing. The socket API is unchanged.
 - A connection closed actively stays in TIME-WAIT for 2×MSL, 4 minutes, as
   RFC 9293 requires (MUST-13), rather than smoltcp 0.14.0's 10 s. A segment
   from the peer that restarts TIME-WAIT restarts the full 4 minutes. A
