@@ -77,5 +77,7 @@ is.
   completes raises ECONNREFUSED, as in any handshake, where smoltcp's
   FIN-WAIT-1 gave ECONNRESET.
 - M4 lists this as a relaxation of RFC 9293's CLOSE call in SYN-RECEIVED
-  (ADR 0003, ADR 0013).
+  (ADR 0003, ADR 0013). It covers two differences: the state reported
+  while the close waits, and LAST-ACK rather than CLOSING when the
+  peer's FIN arrives with the ACK of our SYN (ADR 0017).
 - Whether to report smoltcp's behaviour upstream is a separate decision.

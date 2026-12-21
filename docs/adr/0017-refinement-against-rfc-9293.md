@@ -202,8 +202,23 @@ The list starts with what the ADRs already keep:
 
 - **A close in SYN-RECEIVED waits for the ACK of our SYN** (ADR 0014),
   against §3.10.4's "form a FIN segment and send it, and enter
-  FIN-WAIT-1 state". Its witness is `close` in SYN-RECEIVED followed by
-  STATUS, which reports SYN-RECEIVED.
+  FIN-WAIT-1 state". The relaxed CLOSE clause keeps SYN-RECEIVED with
+  the close queued. The ACK of our SYN then leads to FIN-WAIT-1, and a
+  FIN that comes with it leads to LAST-ACK. That makes two differences
+  from the RFC, and each has a witness:
+  - **While the close waits.** STATUS reports SYN-RECEIVED where the RFC
+    is in FIN-WAIT-1. The witness is `close` in SYN-RECEIVED, then
+    STATUS.
+  - **When the peer's FIN comes first.** It arrives with the ACK of our
+    SYN, before our FIN has gone, and smollet moves to LAST-ACK. The RFC
+    has already sent its FIN, so it is in FIN-WAIT-1, and §3.10.7.4's
+    FIN step there says: "If our FIN has been ACKed (perhaps in this
+    segment), then enter TIME-WAIT ...; otherwise, enter the CLOSING
+    state". So the RFC enters CLOSING and then TIME-WAIT, where smollet
+    enters LAST-ACK and then CLOSED. TIME-WAIT falls to the peer, which
+    closed first on the wire, so the exchange stays consistent. The
+    witness is `close` in SYN-RECEIVED, then a segment with FIN that
+    acknowledges our SYN, then STATUS, which reports LAST-ACK.
 - **No urgent data** (ADR 0018), against MUST-30 to MUST-33 and
   §3.10.7.4's sixth step. Its witness is a segment with URG set followed
   by a RECEIVE, which reports no urgent condition.
