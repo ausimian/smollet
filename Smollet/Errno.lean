@@ -22,6 +22,7 @@ def econnreset : Errno := { linux := 104, darwin := 54, details := "connection r
 def epipe : Errno := { linux := 32, darwin := 32, details := "broken pipe" }
 def econnrefused : Errno := { linux := 111, darwin := 61, details := "connection refused" }
 def enetunreach : Errno := { linux := 101, darwin := 51, details := "network is unreachable" }
+def ehostunreach : Errno := { linux := 113, darwin := 65, details := "host is unreachable" }
 def etimedout : Errno := { linux := 110, darwin := 60, details := "connection timed out" }
 def eaddrinuse : Errno := { linux := 98, darwin := 48, details := "address already in use" }
 def eaddrnotavail : Errno := { linux := 99, darwin := 49, details := "address not available" }
@@ -45,6 +46,10 @@ def connectionRefused : IO.Error := .noSuchThing none econnrefused.code econnref
 
 /-- No address of the stack can reach the peer. -/
 def networkUnreachable : IO.Error := .noSuchThing none enetunreach.code enetunreach.details
+
+/-- The socket is bound to an address that cannot reach the peer: `[::1]`,
+for another host (ADR 0016). -/
+def hostUnreachable : IO.Error := .noSuchThing none ehostunreach.code ehostunreach.details
 
 /-- The user timeout gave up. -/
 def timedOut : IO.Error := .timeExpired etimedout.code etimedout.details

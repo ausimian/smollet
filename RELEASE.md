@@ -109,7 +109,8 @@
   across families raises `EAFNOSUPPORT`, as on macOS.
 - Socket failures raise the `IO.Error` Lean's own sockets raise, with the
   host's errno in `osCode`: a reset, a refused connection, a timeout, an
-  address in use, a closed socket, and so on.
+  address in use, a closed socket, a host a bound address cannot reach,
+  and so on.
 - `Stack.Config` sets the buffer sizes of the socket API's connections, each
   at most 1 GiB, and an optional user timeout, after which a connection
   whose peer is silent fails with a timeout. Its addresses may be of
@@ -187,7 +188,7 @@
     host's address.
 - `::1` stays off any link but a loopback link, as RFC 4291 asks. On any
   other link the interface drops an IPv6 packet from or to `::1`, and
-  sends none: no reply, and no segment of a connection bound to `::1`. On a loopback link it takes a packet to `::1` only if it
+  sends none. On a loopback link it takes a packet to `::1` only if it
   holds `::1` and the packet comes from one of its own addresses. smoltcp
   0.14.0 took a packet to `::1` from anywhere, so a packet from the link to
   `::1` was answered from `::1` (an echo reply, or a parameter problem for
@@ -222,6 +223,16 @@
     IPv6 address is `::1` reaches `[::1]` alone, and one without `::1`
     does not reach it. smoltcp started the connection from `::1`, and it
     failed with `ENOTCONN` or the SYN never arrived.
+- A connection whose IPv6 local address is given is refused at once when
+  that address could not be its source, as RFC 6724 asks (ADR 0016). One
+  bound to `::1` reaches only `::1` and the stack's own addresses: for
+  another host the socket API raises `EHOSTUNREACH`, as Lean's own
+  sockets do on macOS, and `connect` on the interface gives
+  `hostUnreachable`. A connection to `::1` needs the stack to hold `::1`,
+  whatever its local address, or raises `ENETUNREACH`. smoltcp 0.14.0
+  started from the given address whatever the destination, so such a
+  connection sent from `::1`, or to a `::1` the stack did not hold, and
+  never completed.
 - An interface with no IPv6 address no longer answers IPv6 packets from
   `::1`. smoltcp 0.14.0 answered an echo request to `ff02::1`, and sent a
   hop-by-hop option's parameter problem, from `::1` onto the link; these

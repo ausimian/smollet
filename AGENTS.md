@@ -173,6 +173,12 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
    interface holds it, and gives none when there is no candidate, which `connect` and the socket API refuse
    (`ENETUNREACH`). smoltcp's `x_multicast_scope` is gone. No vector
    step changes.
+8. Merged: #80 (ADR 0016). `Interface.connectSocket` checks a given IPv6
+   local address against the destination, as RFC 6724 §4 asks: `::1`
+   only for an interface that holds it (`unaddressable`), and from `::1`
+   only to `::1` or the interface's own addresses (`hostUnreachable`,
+   raised as `EHOSTUNREACH`, a new errno, as Lean's sockets on macOS
+   do). No vector step changes.
 
 Next: M4 (refinement against RFC 9293, ADR 0005).
 
@@ -210,6 +216,8 @@ the old one.
   before sending its FIN, one round trip later than RFC 9293
 - 0015 (#73): the link says whether it is a loopback link, and `::1`
   is taken and sent only on one
+- 0016 (#80): a client bound to `[::1]` reaches only its own stack, and
+  raises `EHOSTUNREACH` for another host, as on macOS
 
 ## Porting from smoltcp
 

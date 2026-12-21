@@ -327,16 +327,61 @@ def unreachable : TestM Unit := do
       enetunreach
     c.close
     st.stop
+  -- Bound to an address, the same: [fd00::1] does not reach [::1] on a
+  -- stack without ::1 (ADR 0016).
+  let st ← Stack.new Link.discard { addresses := [{ address := .v6 (ula 1), prefixLen := 64 }] }
+  let c ← Client.mk st
+  c.bind (sa6 (ula 1) 0)
+  expectErr "bound to [fd00::1]: connect to [::1]" (← await (c.connect (sa6 ipv6Loopback 80)))
+    "noSuchThing" enetunreach
+  c.close
+  st.stop
+
+/-- A client bound to `[::1]` reaches `[::1]` and its stack's own
+addresses, whose packets never leave the stack, and no other host: that
+raises `EHOSTUNREACH`, as Lean's own sockets do on macOS (ADR 0016, #80).
+RFC 6724 §4 makes a given source that is not a candidate an error, and RFC
+4291 §2.5.3 keeps `::1` inside the node. smoltcp sent from `::1` and the
+connection never completed. -/
+def boundLoopback : TestM Unit := do
+  let port ← Link.loopback
+  let st ← Stack.onPort port { addresses := [{ address := .v6 ipv6Loopback, prefixLen := 128 },
+                                             { address := .v6 (ula 1), prefixLen := 64 }] }
+  for target in [sa6 (ula 2) 80, sa6 (IPv6Addr.ofParts 0x2001 0xdb8 0 0 0 0 0 1) 80,
+      sa6 (IPv6Addr.ofParts 0xfe80 0 0 0 0 0 0 2) 80] do
+    let c ← Client.mk st
+    c.bind (sa6 ipv6Loopback 0)
+    expectErr s!"bound to [::1]: connect to {showSA target}" (← await (c.connect target))
+      "noSuchThing" ehostunreach
+    c.close
+  -- To its own addresses it connects.
+  let srv ← Server.mk st
+  srv.bind (any6 80)
+  srv.listen 4
+  for target in [sa6 ipv6Loopback 80, sa6 (ula 1) 80] do
+    let c ← Client.mk st
+    c.bind (sa6 ipv6Loopback 0)
+    let accepted ← IO.asTask (await srv.accept)
+    let some () ← expectOk s!"bound to [::1]: connect to {showSA target}"
+      (← await (c.connect target)) | return
+    let some s ← expectOk s!"bound to [::1]: accept from {showSA target}"
+      (← IO.ofExcept accepted.get) | return
+    checkEq s!"bound to [::1]: {showSA target}: peer" (hostOf (← s.getPeerName)) "[::1]"
+    s.close
+    c.close
+  srv.close
+  st.stop
+  port.shutdown
 
 /-- The codes are the host's: what Lean's own sockets gave on macOS, and
 Linux's errno values elsewhere. -/
 def codes : TestM Unit := do
   let all := [econnreset, epipe, econnrefused, enetunreach, etimedout, eaddrinuse, eaddrnotavail,
-    eafnosupport, enotconn, ebadf, einval, eisconn]
+    eafnosupport, enotconn, ebadf, einval, eisconn, ehostunreach]
   if System.Platform.isOSX then
-    checkEq "darwin codes" (all.map (·.code)) [54, 32, 61, 51, 60, 48, 49, 47, 57, 9, 22, 56]
+    checkEq "darwin codes" (all.map (·.code)) [54, 32, 61, 51, 60, 48, 49, 47, 57, 9, 22, 56, 65]
   else
-    checkEq "linux codes" (all.map (·.code)) [104, 32, 111, 101, 110, 98, 99, 97, 107, 9, 22, 106]
+    checkEq "linux codes" (all.map (·.code)) [104, 32, 111, 101, 110, 98, 99, 97, 107, 9, 22, 106, 113]
 
 /-! ## Selectors -/
 
@@ -695,6 +740,7 @@ def suite : TestM Unit := do
   unaccepted
   timeout
   unreachable
+  boundLoopback
   selectors
   servers
   crossFamily
