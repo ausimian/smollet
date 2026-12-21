@@ -200,6 +200,10 @@
 - The TCP engine answers an ABORT in CLOSED with RFC 9293's error
   (`Socket.abortErrorCheck`), "connection does not exist". smoltcp
   0.14.0's `abort` answers nothing. The socket API is unchanged.
+- The TCP engine refuses to listen or connect on a socket in TIME-WAIT
+  (`invalid_state`), whose connection still exists, as RFC 9293 asks.
+  smoltcp 0.14.0 forgets the connection and starts afresh, which cuts
+  TIME-WAIT short. The socket API is unchanged: it already refused.
 - A connection closed actively stays in TIME-WAIT for 2×MSL, 4 minutes, as
   RFC 9293 requires (MUST-13), rather than smoltcp 0.14.0's 10 s. A segment
   from the peer that restarts TIME-WAIT restarts the full 4 minutes. A
