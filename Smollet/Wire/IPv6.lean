@@ -103,6 +103,12 @@ length field is computed from `r.payloadLen`, which should equal
 def emit (r : Ipv6Repr) (payload : ByteArray) : ByteArray :=
   ofBytes r.headerBytes ++ payload
 
+/-- The fixed header's fields, read without checks: `b` must hold the 40
+bytes. -/
+@[inline] def readHeader (b : ByteArray) : Ipv6Repr :=
+  { src := rdAddr6 b 8, dst := rdAddr6 b 24, nextHeader := ⟨rd8 b 6⟩,
+    payloadLen := (rd16 b 4).toNat, hopLimit := rd8 b 7 }
+
 /-- Parse an IPv6 packet into its header representation and payload, as
 smoltcp's `Packet::new_checked` and `Repr::parse` do.
 
@@ -123,12 +129,7 @@ def parse (b : ByteArray) : Except ParseError (Ipv6Repr × ByteArray) := do
   let payloadLen := (rd16 b 4).toNat
   if len < 40 + payloadLen then throw .truncated
   if (rd8 b 0).toNat / 16 != 6 then throw .malformed
-  return ({ src := rdAddr6 b 8
-            dst := rdAddr6 b 24
-            nextHeader := ⟨rd8 b 6⟩
-            payloadLen
-            hopLimit := rd8 b 7 },
-          b.extract 40 (40 + payloadLen))
+  return (readHeader b, b.extract 40 (40 + payloadLen))
 
 /-! ## Round trip -/
 
@@ -239,8 +240,8 @@ theorem parse_emit (r : Ipv6Repr) (payload : ByteArray) (hwf : r.WellFormed)
     parse (r.emit payload) = .ok (r, payload) := by
   have h4 := emit_payloadLen r payload hwf
   rw [hlen] at h4
-  simp only [parse, size_emit, emit_version, h4, emit_nextHeader, emit_hopLimit, emit_src,
-    emit_dst, emit_payload]
+  simp only [parse, readHeader, size_emit, emit_version, h4, emit_nextHeader, emit_hopLimit,
+    emit_src, emit_dst, emit_payload]
   simp (config := { decide := true }) only [show ¬ (40 + payload.size < 40) by omega,
     show ¬ (40 + payload.size < 40 + payload.size) by omega, ↓reduceIte]
   rcases r with ⟨src, dst, ⟨nh⟩, plen, hop⟩
