@@ -154,21 +154,17 @@ def parse (src dst : IPv6Addr) (b : ByteArray) : Except ParseError Icmpv6Repr :=
   let ty := rd8 b 0
   let code := rd8 b 1
   let rest := b.extract 8 b.size
-  if ty == 1 then
+  let quoting (mk : Ipv6Repr → ByteArray → Icmpv6Repr) := do
     let (header, d) ← parseQuoted rest
-    return .dstUnreachable code header d
-  if ty == 2 && code == 0 then
-    let (header, d) ← parseQuoted rest
-    return .pktTooBig (rd32 b 4) header d
-  if ty == 3 then
-    let (header, d) ← parseQuoted rest
-    return .timeExceeded code header d
-  if ty == 4 then
-    let (header, d) ← parseQuoted rest
-    return .paramProblem code (rd32 b 4) header d
-  if ty == 128 && code == 0 then return .echoRequest (rd16 b 4) (rd16 b 6) rest
-  if ty == 129 && code == 0 then return .echoReply (rd16 b 4) (rd16 b 6) rest
-  throw .unsupported
+    return mk header d
+  match ty, code with
+  | 1, _ => quoting (.dstUnreachable code)
+  | 2, 0 => quoting (.pktTooBig (rd32 b 4))
+  | 3, _ => quoting (.timeExceeded code)
+  | 4, _ => quoting (.paramProblem code (rd32 b 4))
+  | 128, 0 => return .echoRequest (rd16 b 4) (rd16 b 6) rest
+  | 129, 0 => return .echoReply (rd16 b 4) (rd16 b 6) rest
+  | _, _ => throw .unsupported
 
 /-! ## Round trip -/
 
