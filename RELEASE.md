@@ -114,7 +114,8 @@
 - `Stack.Config` sets the buffer sizes of the socket API's connections, each
   at most 1 GiB, and an optional user timeout, after which a connection
   whose peer is silent fails with a timeout. Its addresses may be of
-  either family; `::1` is refused unless the link is a loopback link.
+  either family; `::1` and addresses in `127.0.0.0/8` are refused unless
+  the link is a loopback link.
 - A throughput benchmark, `lake exe bench`, that moves data between two
   stacks over the in-memory link pair with buffers from 64 KiB to 4 MiB,
   over IPv4 and over IPv6.
@@ -198,6 +199,13 @@
   segments went onto the link. Those packets are now dropped. A stack whose
   IPv6 traffic loops back to itself over `::1` must be on a loopback link
   and hold `::1`, as one over `127.0.0.1` holds `127.0.0.1`.
+- `127.0.0.0/8` stays off any link but a loopback link, as RFC 1122 asks
+  ("MUST NOT appear outside a host"). On any other link the interface
+  drops an IPv4 packet from or to 127/8, before anything answers it, and
+  sends none, and `Stack.new` refuses an address in 127/8. smoltcp 0.14.0
+  took a packet to `127.0.0.1` from any host on the link, and answered one
+  from `127.0.0.2` onto the link: an echo reply, a protocol unreachable,
+  or a TCP segment. On a loopback link nothing changes.
 - IPv6 source addresses are chosen as RFC 6724 asks, where smoltcp 0.14.0
   departs from it, and `::1` is never chosen for another host, as RFC 4291
   asks:
