@@ -461,8 +461,7 @@ open Smollet.Storage Smollet.Wire
 /-! ## The socket API -/
 
 theorem listen_ok {s s' : Socket} {ep : ListenEndpoint} (h : s.listen ep = .ok s') :
-    s' = s ∨ ep.port ≠ 0 ∧
-      s' = { s.reset with listenEndpoint := ep, state := .listen } := by
+    ep.port ≠ 0 ∧ s' = { s.reset with listenEndpoint := ep, state := .listen } := by
   simp only [listen] at h
   repeat' split at h
   all_goals first | (cases h; simp_all) | cases h

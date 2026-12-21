@@ -63,9 +63,8 @@ theorem Step.remoteMssInRange : Preserves (·.remoteMssInRange) := by
   | prepare => exact prepare_remoteMssInRange hs
   | dispatch => exact dispatch_remoteMssInRange hs
   | listen h =>
-    rcases listen_ok h with rfl | ⟨_, rfl⟩
-    · exact hs
-    · simpa [Socket.remoteMssInRange] using hreset
+    obtain ⟨_, rfl⟩ := listen_ok h
+    simpa [Socket.remoteMssInRange] using hreset
   | connect h => obtain ⟨_, rfl⟩ := connect_ok h; simpa [Socket.remoteMssInRange] using hreset
   | sendSlice h => obtain ⟨_, _, rfl⟩ := sendSlice_ok h; exact hs
   | recv h => obtain ⟨_, rfl⟩ := recv_ok h; exact hs
