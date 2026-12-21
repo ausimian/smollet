@@ -191,6 +191,12 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
     the 17 vector steps in each set that record the close timer or a
     `poll_at` waiting for it. Departures now merge their state object by
     object, so an entry can give one field of `observed`.
+11. Merged: #85. `checkAck` refuses an ACK beyond the highest sequence
+    number sent (`Socket.sndMax`, set in `afterSend` and never rewound by
+    a retransmission timeout), answering it with a challenge ACK, where
+    smoltcp takes an ACK for anything queued and drops unsent data as
+    delivered. A state decoded from a vector takes everything queued as
+    sent, so the vectors keep smoltcp's bound. No vector step changes.
 
 Next: M4 (refinement against RFC 9293, ADR 0005).
 

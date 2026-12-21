@@ -48,8 +48,8 @@ Five things about the engine shape the design:
 - The engine does not keep all of the RFC's variables. It keeps no
   SND.WL1 or SND.WL2: `takeAck` takes the peer's window from every
   acceptable segment. After a retransmission timeout `runTimers` rewinds
-  `remoteLastSeq`, which the field comments call SND.NXT, to SND.UNA, and
-  so forgets the highest sequence number sent.
+  `remoteLastSeq` to SND.UNA. Since #85 the socket also keeps the highest
+  sequence number sent (`sndMax`), which it never rewinds.
 - Some steps have no RFC event: `bind`, `reset`, the setters, and
   `prepare` without `afterSend`, which the interface keeps when it has no
   room to send.
@@ -137,10 +137,9 @@ spec reaches from `t` in zero or more steps showing the same label. The
 initial socket and the initial TCB are related.
 
 `Refines` is a relation, not a function of the socket, because the spec
-keeps what the engine forgets. SND.NXT is the highest sequence number
-sent, which `remoteLastSeq` is not after a retransmission timeout, and
-SND.WL1 and SND.WL2 are not in the socket at all. The relation constrains
-them: for example, `remoteLastSeq` lies between SND.UNA and SND.NXT.
+keeps what the engine forgets: SND.WL1 and SND.WL2 are not in the socket
+at all. SND.NXT is `sndMax`, the highest sequence number sent (#85), and
+`remoteLastSeq`, where sending resumes, lies between SND.UNA and it.
 **No ghost field is added to `Socket`.** The rest of the map follows the
 field comments: `localSeqNo` is SND.UNA, `remoteWinLen` is SND.WND,
 RCV.NXT is `remoteSeqNo` plus the queued data, and RCV.WND comes from
@@ -155,7 +154,7 @@ most 2³⁰ bytes.
 `prepare` that sends nothing and leaves the TCB alone take the spec
 nowhere. `reset` and the timeout in `runTimers` meet the spec's timeouts
 and ABORT. A `prepare` whose timers rewind `remoteLastSeq` meets no spec
-step: only the relation's account of SND.NXT changes. The send that
+step, since SND.NXT is `sndMax`, which does not move. The send that
 follows is a retransmission, which the spec allows.
 
 **What the spec leaves open, it allows.** The spec does not check:
@@ -211,18 +210,18 @@ ADR 0013, unless an ADR kept it. The maintainer chose to fix it, so it
 is not a relaxation.
 
 - **Chosen: fix it.** TIME-WAIT lasts 2×MSL with the RFC's MSL of
-  2 minutes (`Smollet.TCP.msl`, `closeDelay`). A TIME-WAIT socket then holds its slot and
-  port for 4 minutes rather than 10 s. A stack that opens many
-  connections in a row to one peer would exhaust its ephemeral ports
-  sooner. The RFC's own ways to shorten TIME-WAIT, reopening from it on
+  2 minutes (`Smollet.TCP.msl`, `closeDelay`). A TIME-WAIT socket then
+  holds its slot and port for 4 minutes rather than 10 s. A stack that
+  opens many connections in a row to one peer would exhaust its
+  ephemeral ports sooner. The RFC's own ways to shorten TIME-WAIT, reopening from it on
   a new SYN (MAY-2) and the timestamp-based method SHLD-4 recommends,
   could follow later.
 - **Not chosen: keep 10 s** as a relaxation, by an ADR that states why,
   for example that smollet's links are short-lived.
 
 **Urgent data (open, #87).** The wire format ignores URG and the
-urgent pointer on receipt and sends them as zero (`Smollet.Wire.TCP`). MUST-30
-asks for "support for urgent pointer", and SHLD-13 tells new
+urgent pointer on receipt and sends them as zero (`Smollet.Wire.TCP`).
+MUST-30 asks for "support for urgent pointer", and SHLD-13 tells new
 applications not to use it. Before slice 2, M4 settles whether this is a
 bug to fix or a departure an ADR keeps. Until then the spec leaves out
 SND.UP and RCV.UP.
@@ -247,7 +246,7 @@ refinement is checked at run time first. Two functions make it
 executable:
 
 - `Spec.seed : Socket → Tcb` (*proposed*) gives a TCB related to a
-  socket. It takes SND.NXT from `remoteLastSeq`. The socket does not
+  socket. It takes SND.NXT from `sndMax`. The socket does not
   keep SND.WL1 and SND.WL2, so slice 2 decides how the seed sets them.
   A fresh socket has neither yet, so the seed is exact there.
 - `Spec.follow : Tcb → Label → Option Tcb` (*proposed*) chooses, from
@@ -293,13 +292,11 @@ listed under ADR 0013.
   segments each state may send. M5 can state stream safety over two spec
   machines and carry it to the engine through `Socket.refines`.
 - The executable check will likely find departures the vectors cannot
-  show. Each is filed before the proof that would meet it. Two are
-  filed already. The engine takes the peer's window without SND.WL1 and
-  SND.WL2 (#86). `checkAck` accepts an ACK up to everything queued
-  (`SND.UNA + txBuffer.len`, with our SYN and FIN), not only up to what
-  has been sent, where §3.10.7.4 bounds it by SND.NXT (#85). Fixing #85
-  needs the highest sequence number sent, the same SND.NXT that
-  `Refines` keeps.
+  show. Each is filed before the proof that would meet it. Drafting this
+  ADR found two. The engine takes the peer's window without SND.WL1 and
+  SND.WL2 (#86). `checkAck` took an ACK up to everything queued, sent or
+  not, where §3.10.7.4 bounds it by SND.NXT. That is fixed (#85), and the
+  fix keeps the SND.NXT that `Refines` reads (`sndMax`).
 - Congestion control, the retransmission timer and timestamps are not
   checked against their RFCs, only allowed. They need their own ADRs.
 - The relaxations list is proved sufficient, not necessary. Necessity is

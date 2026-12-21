@@ -471,7 +471,7 @@ theorem connect_ok {s s' : Socket} {cx : Context} {remote : Endpoint} {localEp :
     (h : s.connect cx remote localEp = .ok s') :
     ∃ addr, s' = { s.reset with
       tuple := some { localEp := { addr, port := localEp.port }, remoteEp := remote }
-      state := .synSent, localSeqNo := cx.isn, remoteLastSeq := cx.isn } := by
+      state := .synSent, localSeqNo := cx.isn, remoteLastSeq := cx.isn, sndMax := cx.isn } := by
   simp only [connect, bind, Except.bind, pure, Except.pure, throw, throwThe,
     MonadExceptOf.throw] at h
   repeat' split at h

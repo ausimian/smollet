@@ -38,6 +38,9 @@ generator) is an explicit `Context` input here.
   `remote_last_ack` and `remote_last_win` (ADR 0010).
 - Our window scale is clamped to RFC 7323's 14 (`winShiftFor`), where
   smoltcp gives a receive buffer of exactly 2³⁰ bytes scale 15 (#27).
+- The socket records one past the highest sequence number sent
+  (`sndMax`), and refuses an ACK beyond it, where smoltcp takes an ACK for
+  anything queued, sent or not (#85).
 -/
 
 namespace Smollet.TCP
@@ -221,8 +224,8 @@ the family (`ipHeaderLen`). -/
 def tcpHeaderLen : Nat := 20
 
 /-- A TCP socket: smoltcp's `socket::tcp::Socket`, field for field, with
-the edge of the receive window last advertised (ADR 0010) and a close
-queued in SYN-RECEIVED (ADR 0014). -/
+the edge of the receive window last advertised (ADR 0010), a close queued
+in SYN-RECEIVED (ADR 0014) and the highest sequence number sent (#85). -/
 structure Socket where
   state : State
   timer : Timer
@@ -248,8 +251,14 @@ structure Socket where
   /-- RCV.NXT, less what is queued in `rxBuffer`: the sequence number of its
   first byte. -/
   remoteSeqNo : SeqNum
-  /-- SND.NXT. -/
+  /-- SND.NXT: where sending resumes. A retransmission timeout rewinds it
+to SND.UNA, so it can be below what has been sent (`sndMax`). -/
   remoteLastSeq : SeqNum
+  /-- One past the highest sequence number sent, which a retransmission
+  timeout does not rewind: RFC 9293's SND.NXT for checking an ACK. Not in
+  smoltcp, which takes an ACK for anything queued, sent or not (#85,
+  `checkAck`). -/
+  sndMax : SeqNum
   /-- The last ACK number sent. -/
   remoteLastAck : Option SeqNum
   /-- The last window sent, as it went on the wire. -/
@@ -321,6 +330,7 @@ def new (rxCapacity txCapacity : Nat) : Socket where
   localSeqNo := ⟨0⟩
   remoteSeqNo := ⟨0⟩
   remoteLastSeq := ⟨0⟩
+  sndMax := ⟨0⟩
   remoteLastAck := none
   remoteLastWin := 0
   advertisedEdge := ⟨0⟩
@@ -443,6 +453,7 @@ def reset (s : Socket) : Socket :=
     localSeqNo := ⟨0⟩
     remoteSeqNo := ⟨0⟩
     remoteLastSeq := ⟨0⟩
+    sndMax := ⟨0⟩
     remoteLastAck := none
     remoteLastWin := 0
     advertisedEdge := ⟨0⟩
@@ -480,7 +491,8 @@ def connect (s : Socket) (cx : Context) (remote : Endpoint) (localEp : ListenEnd
     tuple := some { localEp := { addr, port := localEp.port }, remoteEp := remote }
     state := .synSent
     localSeqNo := cx.isn
-    remoteLastSeq := cx.isn }
+    remoteLastSeq := cx.isn
+    sndMax := cx.isn }
 
 /-- Close the transmit half: send a FIN once the queued data is sent.
 

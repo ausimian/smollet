@@ -160,6 +160,12 @@
   0.14.0 offers 15. Peers read 15 as 14, so they took its window for half
   what it was. It now advertises at most 16 KiB less than its buffer's
   free space. Smaller buffers are unchanged.
+- An ACK for data queued but not yet sent is refused, as RFC 9293 asks:
+  the socket answers with an ACK and keeps the data. smoltcp 0.14.0 takes
+  an ACK for anything queued, sent or not, so such an ACK dropped the
+  data from the send buffer as delivered, and it was never sent. An ACK
+  for data sent before a retransmission timeout, or for a zero-window
+  probe's byte, is still taken.
 - A connection closed actively stays in TIME-WAIT for 2×MSL, 4 minutes, as
   RFC 9293 requires (MUST-13), rather than smoltcp 0.14.0's 10 s. A segment
   from the peer that restarts TIME-WAIT restarts the full 4 minutes. A
