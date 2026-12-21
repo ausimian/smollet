@@ -1,0 +1,308 @@
+# ADR 0017: refinement against RFC 9293's event processing
+
+## Status
+
+Proposed. Designs milestone 4 (ADR 0005). Amends ADR 0003's refinement:
+the list of relaxations is proved sufficient and tested for necessity,
+rather than "machine-checked to be complete". ADR 0013 stands: what the
+relaxations may hold is what it lets smollet keep.
+
+Names below marked *proposed* do not exist yet.
+
+## Context
+
+ADR 0003 makes refinement the showcase: the engine refines an abstract
+RFC 9293 state machine, with each departure a named, documented
+relaxation. ADR 0013 narrows the relaxations to the departures smollet
+keeps: SHOULDs with a recorded reason, and departures an ADR keeps for
+good. Neither ADR says what the machine is, how a step of the engine
+meets a step of it, or what "complete" means as a theorem.
+
+M3 proved ten step invariants of every engine step. They are about the
+engine's arithmetic and bookkeeping, not a functional specification
+(`PROOF_DEBT.md`): rewinding SND.NXT on a fast retransmission, or queuing
+a byte that never arrived, breaks none of them. Until now the replays
+against smoltcp caught such bugs. Since ADR 0013 smoltcp is no longer the
+definition of correct, and nothing yet states what the engine does in
+terms of the RFC.
+
+RFC 9293 §3.10 describes TCP as an endpoint responding to events: the
+user calls OPEN, SEND, RECEIVE, CLOSE, ABORT and STATUS; SEGMENT ARRIVES;
+and the USER, RETRANSMISSION and TIME-WAIT timeouts. It also gives itself
+room:
+
+> The processing depicted in this section is an example of one possible
+> implementation. Other implementations may have slightly different
+> processing sequences, but they should differ from those in this section
+> only in detail, not in substance.
+
+Elsewhere the RFC leaves much open: when to send, how much, when to
+acknowledge (§3.7.4, §3.8.6), and the timers' values (§3.8.1). A
+specification that fixed these would be smoltcp's, not the RFC's.
+
+Five things about the engine shape the design:
+
+- `Socket.Step` (`Smollet/TCP/Step.lean`) relates a socket to the next
+  and drops the rest: the event, the segment that arrived, the segment
+  sent and what a user call returned. A refinement needs all of them.
+- The engine does not keep all of the RFC's variables. It keeps no
+  SND.WL1 or SND.WL2: `takeAck` takes the peer's window from every
+  acceptable segment. After a retransmission timeout `runTimers` rewinds
+  `remoteLastSeq`, which the field comments call SND.NXT, to SND.UNA, and
+  so forgets the highest sequence number sent.
+- Some steps have no RFC event: `bind`, `reset`, the setters, and
+  `prepare` without `afterSend`, which the interface keeps when it has no
+  room to send.
+- Some RFC events happen across two steps. `abort` moves to CLOSED, and
+  the RST goes at the next `dispatch`. A reply to a segment goes with
+  `process`, but a delayed ACK goes with a later `dispatch`.
+- The TIME-WAIT delay is smoltcp's `CLOSE_DELAY` of 10 s
+  (`Smollet.TCP.closeDelay`). RFC 9293 §3.6.1 (MUST-13): "When a
+  connection is closed actively, it MUST linger in the TIME-WAIT state
+  for a time 2xMSL", and §3.4.2: "For this specification the MSL is taken
+  to be 2 minutes." ADR 0013 names this the first case for M4 to settle.
+
+## Decision
+
+**The specification is RFC 9293 §3.10, written as a relation.** A new
+module, `Smollet.Spec.Rfc9293` (*proposed*), defines the abstract
+machine. It imports `Smollet.Seq` and `Smollet.Time`, not the engine.
+Each clause cites the RFC's section, and its requirement ID (MUST-n,
+SHLD-n, MAY-n) where Appendix B gives one. Where the RFC leaves a choice
+open, the relation allows every choice. It is written for clarity, not
+speed: nothing at run time calls it.
+
+Its parts:
+
+- **The TCB.** The state, and §3.3.1's variables: SND.UNA, SND.NXT,
+  SND.WND, SND.WL1, SND.WL2, ISS, RCV.NXT, RCV.WND and IRS. SND.UP and
+  RCV.UP wait on the urgent question below. Also kept: the endpoints, the
+  send MSS and window scales (RFC 6691, RFC 7323), the bytes queued to
+  send from SND.UNA, the bytes received and not yet read, the segments
+  held out of order (SHLD-31), whether a FIN is queued, and the instants
+  the timers count from.
+- **Sequence numbers wrap**, as in §3.4. The spec uses `SeqNum` with
+  `slt` and `sle`, and its lemmas carry the "within 2³¹" hypotheses that
+  M3's already do. The RFC's tests, and M3's lemmas, are stated over
+  wrapped numbers. Unwrapped positions would make byte streams easier to
+  state, and M5 may add them to the spec without changing the engine.
+- **Segments** are the RFC's: SEG.SEQ, SEG.ACK, SEG.LEN, SEG.WND, the
+  control bits and the text, with the MSS and window-scale options.
+  `Seg.ofRepr` (*proposed*) maps a `TcpRepr` onto one. `TcpRepr.parse`
+  rejects a segment with more than one of SYN, FIN and RST, so the engine
+  never sees one. What the interface does with such a segment is outside
+  M4.
+- **Events** are §3.10's, with what they return: OPEN (active or
+  passive), SEND, RECEIVE, CLOSE, ABORT, STATUS, SEGMENT ARRIVES, and a
+  timeout at an instant. STATUS changes nothing. It is kept because it
+  reports the state (§3.9.1.5), which the socket API also shows. Some
+  departures can be seen only through it (below).
+- **A label determines the next step.** `Spec.next t l` (*proposed*)
+  gives the finite list of TCBs the spec may reach from `t` on label
+  `l`. The step relation is membership in that list. The RFC's choices
+  are about what may be sent, and a label names the segment sent, so a
+  list is enough. This makes the spec executable, and it makes a
+  universal claim checkable: no step of a stricter spec allows a trace.
+  The alternative was a `Prop` relation with a separate checker proved
+  equal to it. That is two definitions to keep in step, where this ADR
+  wants one.
+- **Sending is decoupled from events.** Where §3.10 says "send" in
+  answer to an event, the spec records that a segment is owed. A
+  separate send step emits a segment the TCB allows: an owed one, data
+  from the send queue within SND.WND, a retransmission of anything from
+  SND.UNA up to SND.NXT, a window update, a keep-alive or a zero-window
+  probe. This covers `abort`'s deferred RST, the delayed ACK, and an
+  interface with no room to send. Because M4 is safety only (ADR 0003),
+  an owed segment that never goes looks like one the network lost. That
+  it does go is a liveness property, out of scope.
+
+  So the spec cannot see a segment sent late. A departure that only
+  delays a segment shows, if at all, through STATUS or a user call's
+  result. ADR 0014's departure is of this kind: its FIN goes one round
+  trip late, and in the meantime STATUS reports SYN-RECEIVED where the
+  RFC's state is FIN-WAIT-1.
+
+**The engine gets labelled steps.** `Socket.LStep s l s'` (*proposed*)
+is `Socket.Step` with a label: the user call and its result, the
+segment that arrived and any reply, the segment sent, or none. One
+theorem, `LStep.toStep`, projects it onto `Step`, so that every M3
+invariant holds along labelled steps. Another, that every `Step` is some
+`LStep`, keeps the two lists of steps in step. Each step carries
+`cx.now`, and so its label carries the instant.
+
+**The refinement is a forward simulation through a relation.** The
+headline theorem, `Socket.refines` (*proposed*), says: if `Refines s t`
+and `LStep s l s'`, then there is a `t'` with `Refines s' t'` that the
+spec reaches from `t` in zero or more steps showing the same label. The
+initial socket and the initial TCB are related.
+
+`Refines` is a relation, not a function of the socket, because the spec
+keeps what the engine forgets. SND.NXT is the highest sequence number
+sent, which `remoteLastSeq` is not after a retransmission timeout, and
+SND.WL1 and SND.WL2 are not in the socket at all. The relation constrains
+them: for example, `remoteLastSeq` lies between SND.UNA and SND.NXT.
+**No ghost field is added to `Socket`.** The rest of the map follows the
+field comments: `localSeqNo` is SND.UNA, `remoteWinLen` is SND.WND,
+RCV.NXT is `remoteSeqNo` plus the queued data, and RCV.WND comes from
+`advertisedEdge` (ADR 0010).
+
+`Refines` includes `Socket.invariants`, so the M3 proofs supply the
+facts that the simulation proofs need. The refinement assumes what M3's
+proofs assume: segments that are `received`, and a transmit buffer of at
+most 2³⁰ bytes.
+
+**Steps with no RFC event stutter.** `bind`, the setters, and a
+`prepare` that sends nothing and leaves the TCB alone take the spec
+nowhere. `reset` and the timeout in `runTimers` meet the spec's timeouts
+and ABORT. A `prepare` whose timers rewind `remoteLastSeq` meets no spec
+step: only the relation's account of SND.NXT changes. The send that
+follows is a retransmission, which the spec allows.
+
+**What the spec leaves open, it allows.** The spec does not check:
+
+- when to send, Nagle's algorithm (SHLD-7), silly window syndrome
+  avoidance, and when to acknowledge (SHLD-18). These are rules about
+  timing, and the relation allows any send the TCB permits;
+- congestion control (RFC 5681) and the retransmission timer's value
+  (RFC 6298). The spec allows any send within SND.WND. These RFCs can be
+  added later, by their own ADR, as a narrower send rule;
+- RFC 7323's timestamps and PAWS, and RFC 2018's SACK. The spec accepts
+  any timestamp or SACK option and checks none.
+
+The spec states the rest of §3.10 as the RFC does, including
+§3.10.7's acceptability test, RST and SYN processing, and the ACK and
+window rules. RFC 5961's challenge ACKs are covered too: RFC 9293
+§3.10.7.4 includes them, and MAY-12 allows its data-injection check.
+Where the engine's order differs from the RFC's, slice 2 shows whether
+the difference is "in detail" or "in substance". For example,
+`processPhases` checks the ACK (`checkAck`) before the sequence number
+(`trimToWindow`), and §3.10.7.4 checks them the other way round.
+
+**Relaxations are named and enabled one by one.** `Spec.Relaxation`
+(*proposed*) is an inductive type. Each constructor's documentation cites
+the RFC text it relaxes and the ADR or issue that keeps the departure.
+The spec's step relation takes a list of relaxations, and a relaxed
+clause applies only when its relaxation is in the list.
+`Spec.kept : List Relaxation` (*proposed*) is the list smollet keeps,
+and `Socket.refines` is stated against `Spec.Step kept`.
+
+"Complete" means two things:
+
+- **Sufficiency is proved.** `Socket.refines` shows that every
+  behaviour of the engine is the RFC's plus the kept relaxations.
+- **Necessity is tested.** Each kept relaxation has a witness: a
+  sequence of engine steps whose labels `Spec.Step kept` allows and
+  `Spec.Step (kept.erase r)` does not. Because `Spec.next` lists every
+  successor, "does not" is a finite search. `lake test` checks each
+  witness and fails if a relaxation is no longer needed, as
+  `Tests/Departures.lean` fails a stale entry. A witness may be proved by
+  `decide` where the kernel can evaluate it. `native_decide` stays banned
+  (ADR 0003), so the rest stay tests.
+
+The list starts with what the ADRs already keep:
+
+- **A close in SYN-RECEIVED waits for the ACK of our SYN** (ADR 0014),
+  against §3.10.4's "form a FIN segment and send it, and enter
+  FIN-WAIT-1 state". Its witness is `close` in SYN-RECEIVED followed by
+  STATUS, which reports SYN-RECEIVED.
+
+**`CLOSE_DELAY` (open: the maintainer decides).** MUST-13 makes this a
+bug under ADR 0013, unless an ADR keeps it.
+
+- **Recommended: fix it.** TIME-WAIT lasts 2×MSL with the RFC's MSL of
+  2 minutes, as its own issue. A TIME-WAIT socket then holds its slot and
+  port for 4 minutes rather than 10 s. A stack that opens many
+  connections in a row to one peer would exhaust its ephemeral ports
+  sooner. The RFC's own ways to shorten TIME-WAIT, reopening from it on
+  a new SYN (MAY-2) and the timestamp-based method SHLD-4 recommends,
+  could follow later.
+- **Alternative: keep 10 s** as a relaxation, by an ADR that states why,
+  for example that smollet's links are short-lived.
+
+**Urgent data (open, #87).** The wire format ignores URG and the
+urgent pointer on receipt and sends them as zero (`Smollet.Wire.TCP`). MUST-30
+asks for "support for urgent pointer", and SHLD-13 tells new
+applications not to use it. Before slice 2, M4 settles whether this is a
+bug to fix or a departure an ADR keeps. Until then the spec leaves out
+SND.UP and RCV.UP.
+
+**Scope.** One engine socket, over every step `Socket.Step` lists. Left
+out:
+
+- the interface: §3.10.7.1's segments for a connection that does not
+  exist, the listeners and backlog of ADR 0004, demultiplexing, and
+  ICMP (§3.9.2.2);
+- how the ISS is chosen. The spec takes it from the step, as the engine
+  takes it from `Context.isn`. RFC 6528 is the interface's;
+- STATUS, DiffServ and liveness.
+
+A socket in LISTEN, and its move to SYN-RECEIVED, are in scope.
+`Step.lean`'s "by inspection" claim, that its steps are the only ways
+the interface and the socket API change a socket, is inherited and goes
+in `PROOF_DEBT.md`.
+
+**Checked before it is proved.** As M1 did for the invariants, the
+refinement is checked at run time first. Two functions make it
+executable:
+
+- `Spec.seed : Socket → Tcb` (*proposed*) gives a TCB related to a
+  socket. It takes SND.NXT from `remoteLastSeq`. The socket does not
+  keep SND.WL1 and SND.WL2, so slice 2 decides how the seed sets them.
+  A fresh socket has neither yet, so the seed is exact there.
+- `Spec.follow : Tcb → Label → Option Tcb` (*proposed*) chooses, from
+  `Spec.next`, the successor to follow. It is proved to choose only
+  from that list, and the simulation proofs can use its choice as their
+  witness.
+
+`Tests/Refinement.lean` (*proposed*) replays every step of both vector
+sets. It seeds each vector's first socket, follows each step's label,
+and checks that the result is related to the socket after the step. A
+vector's `set` step, which writes fields directly, seeds again. As in
+`PROOF_DEBT.md`, 162 steps in each set start from a socket that a test
+wrote to break an invariant. `Refines` includes the invariants, so no
+TCB is related to those sockets. Those steps are skipped and counted, as
+the invariant check counts them. A step the spec rejects is a bug in the
+engine, a bug in the spec, or a relaxation. Each is filed, and fixed or
+listed under ADR 0013.
+
+**Slices**, each its own PR, as in M3:
+
+1. This ADR. The spec module, with the TCB, segments, events,
+   `Relaxation` and `kept`. No proofs.
+2. `LStep`, `Refines`, and the executable check over both vector sets.
+   The issues that the check finds are filed.
+3. The user calls: OPEN, SEND, RECEIVE, CLOSE, ABORT and STATUS.
+4. SEGMENT ARRIVES in LISTEN and SYN-SENT (§3.10.7.2 and §3.10.7.3). A
+   CLOSED socket `accepts` nothing, so §3.10.7.1 is the interface's.
+5. SEGMENT ARRIVES in the other states (§3.10.7.4).
+6. Sending and timeouts: `prepare`, `afterSend` and `dispatch`, with the
+   necessity witnesses. `Socket.refines` goes in `Checks/Axioms.lean`
+   and the README's table.
+
+## Consequences
+
+- **No cost at run time.** The spec, `LStep`, `Refines` and the proofs
+  are never called by the engine. The engine changes only to fix
+  departures M4 finds, each under ADR 0013 with its own issue, test and
+  RELEASE.md entry. No ghost state is added to `Socket`, and nothing uses
+  `implemented_by`. The CI benchmark would show any engine change made
+  along the way.
+- The spec says what the engine does in the RFC's terms, which the
+  invariants do not: the byte streams, SND.NXT's high-water mark, and the
+  segments each state may send. M5 can state stream safety over two spec
+  machines and carry it to the engine through `Socket.refines`.
+- The executable check will likely find departures the vectors cannot
+  show. Each is filed before the proof that would meet it. Two are
+  filed already. The engine takes the peer's window without SND.WL1 and
+  SND.WL2 (#86). `checkAck` accepts an ACK up to everything queued
+  (`SND.UNA + txBuffer.len`, with our SYN and FIN), not only up to what
+  has been sent, where §3.10.7.4 bounds it by SND.NXT (#85). Fixing #85
+  needs the highest sequence number sent, the same SND.NXT that
+  `Refines` keeps.
+- Congestion control, the retransmission timer and timestamps are not
+  checked against their RFCs, only allowed. They need their own ADRs.
+- The relaxations list is proved sufficient, not necessary. Necessity is
+  only as good as the witnesses, as the departures list is only as good
+  as the vectors.
+- Proof-checking time grows. ADR 0003 already allows moving the proofs
+  into their own library if dependents feel it.
