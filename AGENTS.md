@@ -165,6 +165,14 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
    sends none, and `Stack.new` refuses the address `::1`; on a loopback
    link `::1` is taken as in item 5. IPv4's 127/8 is left for #78. No
    vector step changes.
+7. Merged: #72. IPv6 source addresses follow RFC 6724: `prefersSource`
+   applies rules 1, 2 and 8 in order, each only on a tie, with RFC
+   6724's scopes (`Smollet.scope`: `::1` and `fe80::/10` link-local,
+   other unicast global, multicast by its field), and
+   `sourceAddress` takes `::1` for `::1` alone, and only if the
+   interface holds it, and gives none when there is no candidate, which `connect` and the socket API refuse
+   (`ENETUNREACH`). smoltcp's `x_multicast_scope` is gone. No vector
+   step changes.
 
 Next: M4 (refinement against RFC 9293, ADR 0005).
 

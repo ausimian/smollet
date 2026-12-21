@@ -65,8 +65,10 @@ off (ADR 0012).
 - A client bound to an address of one family raises `EAFNOSUPPORT` for a
   destination of the other, an IPv4-mapped one included, as on macOS.
   A stack with no IPv6 address raises `ENETUNREACH` for an IPv6
-  destination, and every stack does for an unspecified one: `0.0.0.0`,
-  `[::]` or `[::ffff:0.0.0.0]`.
+  destination, and so does one whose only IPv6 address is `::1`, for any
+  destination but `[::1]`, and one without `::1` for `[::1]` (#72). Every
+  stack does for an unspecified one:
+  `0.0.0.0`, `[::]` or `[::ffff:0.0.0.0]`.
 -/
 
 namespace Smollet.TCP.Socket
@@ -235,10 +237,10 @@ private def startConnect (c : Client) (now : Instant) (i : Interface) (family : 
     let family := had.getD family
     if state != .closed then (i, .error alreadyConnected)
     else if let some e := familyError family bound ipv6 remote.addr then (i, .error e)
-    -- smoltcp would send from `::1` (`Interface.sourceAddressV6`); an OS
-    -- has no route.
-    else if remote.addr.family == .ipv6 && !i.addresses.any (·.address.family == .ipv6) then
-      (i, .error networkUnreachable)
+    -- With no source address for `remote`, as for another host on a stack
+    -- with no IPv6 address but `::1`, or for `[::1]` on one without it,
+    -- `connectAt` gives `.unaddressable`, raised as an OS with no route
+    -- would raise it.
     else match i.connectAt now c.handle remote with
       | .ok i =>
         let (i, ()) := i.withSlot c.handle.idx () fun slot =>

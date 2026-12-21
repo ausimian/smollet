@@ -393,7 +393,7 @@ address of loopback must be dropped", and `::1` "must not be used as the
 source address in IPv6 packets that are sent outside of a single node".
 An interface knows whether its link is a loopback link (ADR 0015). On any
 other link it takes no packet from or to `::1` (#59, #71) and sends none
-(#60, #72's backstop), whatever its addresses. On a loopback link it takes
+(#60), not even for a connection bound to `::1`, whatever its addresses. On a loopback link it takes
 a packet to `::1` only if it holds `::1`, and then only from its own
 addresses. smoltcp took a packet to `::1` whatever its source and the
 interface's addresses, answered one from `::1`, to `::1`, and answered
@@ -430,11 +430,16 @@ def loopback : TestM Unit := do
     let (i, reply) := i.ingress t0 (synFrom src dst)
     checkEq s!"syn {name}: not taken" (isNone reply, (i.listener? l).map (·.queue.size),
       (i.sockets.filter Option.isSome).size, (i.egress t0).2.size) (true, some 0, 0, 0)
-  -- Nothing goes from ::1: a connection whose source is chosen as ::1, as
-  -- `Context.sourceAddress` does for another host while `::1` comes first
-  -- (#72), sends no SYN.
+  -- A connection to another host never chooses ::1 as its source (#72),
+  -- even though `setup` holds it.
   let remote : Endpoint := { addr := .v6 (v6 0x2001 0xdb8 0 0 0 0 0 1), port := 80 }
-  let .ok (i, h) := setup.connect t0 (Socket.new 64 64) remote | check "connect from ::1" false
+  let .ok (i, h) := setup.connect t0 (Socket.new 64 64) remote | check "connect to another host" false
+  checkEq "connect to another host: source" ((i.socket? h).bind (·.localEndpoint) |>.map (·.addr))
+    (some (.v6 me))
+  checkEq "connect to another host: syn" (i.egress t0).2.size 1
+  -- Nothing goes from ::1, even from a connection bound to it.
+  let .ok (i, h) := setup.connect t0 (Socket.new 64 64) remote { addr := some (.v6 lo1) }
+    | check "connect from ::1" false
   checkEq "connect from ::1: source" ((i.socket? h).bind (·.localEndpoint) |>.map (·.addr))
     (some (.v6 lo1))
   checkEq "connect from ::1: no syn" (i.egress t0).2.size 0

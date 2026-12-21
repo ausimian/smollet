@@ -87,11 +87,12 @@ def helpers : TestM Unit := do
     ([ll1, v6 0xfe80 0 0 1 0 0 0 1, v6 0xfd00 0 0 0 0 0 0 1, v6 0x2001 0xdb8 0 0 0 0 0 1,
       v6 0 0 0 0 0 0 0 1, v6 0xff02 0 0 0 0 0 0 1, v6 0xff05 0 0 0 0 0 0 1,
       v6 0xff03 0 0 0 0 0 0 1].map fun a => match a with
-        | .v6 a => multicastScope a
+        | .v6 a => scope a
         | .v4 _ => 0)
-    -- `fe80:0:0:1::1` is outside smoltcp's `fe80::/64`, so of unknown scope;
-    -- so is `::1`, and a multicast scope smoltcp does not name (3).
-    [0x2, 0xff, 0xe, 0xe, 0xff, 0x2, 0x5, 0xff]
+    -- RFC 6724's scopes: `fe80:0:0:1::1` is in `fe80::/10`, so link-local,
+    -- as `::1` is (§3.4), and a multicast scope is its field, 3 included.
+    -- smoltcp gives all three an unknown scope, 255, above global (#72).
+    [0x2, 0x2, 0xe, 0xe, 0x2, 0x2, 0x5, 0x3]
 
 /-! ## IPv6 source addresses
 
@@ -117,25 +118,60 @@ def sourceAddresses : TestM Unit := do
   let chosen (addresses : List Cidr) : List (Option IPAddr) :=
     let cx : Context := { now := ⟨0⟩, addresses, isn := ⟨0⟩ }
     dsts.map cx.sourceAddress
+  -- smoltcp's tests, but for ::1: none of these interfaces holds it, so it
+  -- has no source (RFC 6724 §4), where smoltcp answers ::1 whatever the
+  -- interface holds (#72).
   checkEq "source address: get_source_address"
     (chosen [cidr6 ownLinkLocal 64, cidr6 ownUniqueLocal1 64, cidr6 ownUniqueLocal2 64,
       cidr6 ownGlobal 64])
-    ([loopback, ownLinkLocal, ownUniqueLocal1, ownUniqueLocal2, ownUniqueLocal1, ownUniqueLocal2,
+    (none :: [ownLinkLocal, ownUniqueLocal1, ownUniqueLocal2, ownUniqueLocal1, ownUniqueLocal2,
       ownLinkLocal, ownGlobal, ownGlobal].map some)
   checkEq "source address: get_source_address_only_link_local"
     (chosen [cidr6 ownLinkLocal 64])
-    (loopback :: List.replicate 8 ownLinkLocal |>.map some)
+    (none :: (List.replicate 8 ownLinkLocal |>.map some))
+  -- With no address, no source at all: smoltcp answers ::1 for every
+  -- destination, so a connection to another host went from ::1 (#72).
   checkEq "source address: get_source_address_empty_interface"
-    (chosen []) (List.replicate 9 (some loopback))
-  -- An interface with IPv4 addresses only has no IPv6 address: smoltcp
-  -- answers ::1, and has no IPv4 address for an IPv4 destination on one with
-  -- IPv6 addresses only. The unspecified destination, where smoltcp asserts,
-  -- has none.
+    (chosen []) (List.replicate 9 none)
+  -- An interface with IPv4 addresses only has no IPv6 address, so no IPv6
+  -- source (smoltcp answers ::1), and one with IPv6 addresses only has no
+  -- IPv4 source. The unspecified destination, where smoltcp asserts, has
+  -- none.
   let only (c : Cidr) : Context := { now := ⟨0⟩, addresses := [c], isn := ⟨0⟩ }
   checkEq "source address: across families"
     ((only (cidr6 here 24)).sourceAddress ll2, (only (cidr6 ll1 64)).sourceAddress peer,
      (only (cidr6 ll1 64)).sourceAddress (v6 0 0 0 0 0 0 0 0))
-    (some loopback, none, none)
+    (none, none, none)
+  -- RFC 6724, where smoltcp departs from it (#72). ::1 is never the source
+  -- for another host, wherever it comes in the interface's addresses:
+  -- smoltcp gave it an unknown scope, above global, so rule 2 kept it when
+  -- it came first, and rule 8 took it when it came later, sharing two bits
+  -- with 2001:db8::1 where fdbe::1 shares none.
+  let fdbe1 := v6 0xfdbe 0 0 0 0 0 0 1
+  let lo := cidr6 loopback 128
+  let fdbe := cidr6 fdbe1 64
+  let ex := v6 0x2001 0x0db8 0 0 0 0 0 1
+  let src (addresses : List Cidr) (dst : IPAddr) : Option IPAddr :=
+    ({ now := ⟨0⟩, addresses, isn := ⟨0⟩ } : Context).sourceAddress dst
+  checkEq "source address: ::1 first" (src [lo, fdbe] ex) (some fdbe1)
+  checkEq "source address: ::1 last" (src [fdbe, lo] ex) (some fdbe1)
+  checkEq "source address: ::1 last, unique local" (src [fdbe, lo] (v6 0xfdbe 0 0 0 0 0 0 2)) (some fdbe1)
+  checkEq "source address: ::1 last, link-local" (src [fdbe, lo] ll2) (some fdbe1)
+  -- An interface holding ::1 alone has a source for ::1 alone.
+  checkEq "source address: ::1 alone"
+    ([loopback, v6 0xfdbe 0 0 0 0 0 0 2, ex, ll2, v6 0xff02 0 0 0 0 0 0 1].map (src [lo] ·))
+    [some loopback, none, none, none, none]
+  -- Rule 2's scopes, then rule 8: for a link-local destination a source of
+  -- wider scope is a candidate (RFC 6724 §4 asks only that it be on the
+  -- same link), and of two, the one with the longer common prefix wins.
+  -- smoltcp took only a link-local source, so with none it kept the first
+  -- address, 2001:db8::1.
+  checkEq "source address: link-local destination, no link-local source"
+    (src [cidr6 ex 64, fdbe] ll2) (some fdbe1)
+  checkEq "source address: link-local destination" (src [fdbe, cidr6 ll1 64] ll2) (some ll1)
+  -- A multicast or unspecified address is never a candidate (§4).
+  checkEq "source address: no multicast source"
+    (src [cidr6 (v6 0xff02 0 0 0 0 0 0 1) 128, cidr6 (v6 0 0 0 0 0 0 0 0) 128] ex) none
 
 /-! ## The checksum's pseudo-header -/
 
