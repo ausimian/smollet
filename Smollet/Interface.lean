@@ -445,20 +445,17 @@ or the solicited-node group of one of the interface's addresses
 def hasMulticastGroupV6 (i : Interface) (a : IPv6Addr) : Bool := a == allNodes || i.hasSolicitedNode a
 
 /-- smoltcp's `get_source_address_ipv6`, as `Context.sourceAddress` makes it
-for `connect`: `::1` for `::1` or when the interface has no IPv6 address,
-and otherwise RFC 6724's choice. smoltcp asserts that `dst` is specified;
-for `::`, which no caller passes, this gives `::1`.
+for `connect`: `::1` for `::1` if the interface holds it, and otherwise
+RFC 6724's choice, or none if there is no candidate (#72).
 
-So an interface with IPv4 addresses alone would answer an ICMPv6 message
-sent to a multicast group from `::1`, as smoltcp with `proto-ipv6` does;
-`icmpv6Reply` sends nothing from `::1` off the interface instead (#60). A
-connection it opens to an IPv6 address would start from `::1`, which
-`prepare` will not send from; the socket API refuses that connection
-first, with `ENETUNREACH` (ADR 0012). -/
-def sourceAddressV6 (i : Interface) (dst : IPv6Addr) : IPv6Addr :=
+smoltcp answers `::1` when the interface has no IPv6 address, so an
+interface with IPv4 addresses alone answered an ICMPv6 message sent to a
+multicast group from `::1` (#60), and a connection it opened to an IPv6
+address started from `::1`. -/
+def sourceAddressV6 (i : Interface) (dst : IPv6Addr) : Option IPv6Addr :=
   match (i.context ⟨0⟩).sourceAddress (.v6 dst) with
-  | some (.v6 a) => a
-  | _ => ipv6Loopback
+  | some (.v6 a) => some a
+  | _ => none
 
 /-! ### Changes -/
 
@@ -961,11 +958,14 @@ not unicast.
 
 Nothing is sent from `::1` to an address the interface does not hold: RFC
 4291 §2.5.3 keeps `::1` from being "used as the source address in IPv6
-packets that are sent outside of a single node". smoltcp answers from
-`::1` whenever `get_source_address_ipv6` chooses it, which it does for an
-interface with no IPv6 address, so such an interface answered an echo
-request to `ff02::1`, and a hop-by-hop option error for any destination,
-from `::1` onto the link (#60).
+packets that are sent outside of a single node". `sourceAddressV6` chooses
+`::1` only for `::1`, and only if the interface holds it, and an interface
+with no IPv6 address but `::1` has no source to answer another host from
+(#72). smoltcp answers from `::1` whenever
+`get_source_address_ipv6` chooses it, which it does for an interface with
+no IPv6 address, so such an interface answered an echo request to
+`ff02::1`, and a hop-by-hop option error for any destination, from `::1`
+onto the link (#60).
 On a link that is not a loopback link, `sendable` also drops a reply from
 or to `::1`, though `processIpv6` has already dropped the packets that
 would draw one (ADR 0015).
@@ -975,9 +975,12 @@ hop-by-hop header's parameter problem is sent before the destination is
 looked at, so for a packet to another host smoltcp answers from that
 host's address; smollet answers from its own (#50). -/
 def icmpv6Reply (i : Interface) (ip : Ipv6Repr) (r : Icmpv6Repr) : Option IpPacket :=
-  let src := if i.hasIpAddr (.v6 ip.dst) then ip.dst else i.sourceAddressV6 ip.src
-  if isLoopback src && !i.hasIpAddr (.v6 ip.src) then none
-  else some (IpPacket.icmpv6 src ip.src r)
+  let src := if i.hasIpAddr (.v6 ip.dst) then some ip.dst else i.sourceAddressV6 ip.src
+  match src with
+  | none => none
+  | some src =>
+    if isLoopback src && !i.hasIpAddr (.v6 ip.src) then none
+    else some (IpPacket.icmpv6 src ip.src r)
 
 /-- smoltcp's `process_icmpv6`: answer an echo request. Every other message
 is ignored: echo replies; neighbour discovery, which smoltcp ignores on an
@@ -1128,8 +1131,8 @@ def fits (i : Interface) (p : IpPacket) : Bool := p.bufferLen ≤ i.ipMtu
 is a loopback link, it is not an IPv6 packet from or to `::1`, which RFC
 4291 §2.5.3 keeps inside the node (ADR 0015). This catches what
 `icmpv6Reply` would answer and what a connection would send from or to
-`::1`, such as one whose source `Context.sourceAddress` chose as `::1`
-(#72). smoltcp sends them onto any link. -/
+`::1`, such as one bound to `::1`, which `Context.sourceAddress` never
+chooses for another host (#72). smoltcp sends them onto any link. -/
 def sendable (i : Interface) (p : IpPacket) : Bool :=
   i.fits p && match p with
     | .ipv6 h _ => i.loopbackLink || (!isLoopback h.src && !isLoopback h.dst)

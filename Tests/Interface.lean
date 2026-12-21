@@ -323,17 +323,17 @@ def connecting : TestM Unit := do
     (match ({ setup with addresses := [] } : Interface).connect t0 (Socket.new 64 64) remote with
       | .error e => some e
       | .ok _ => none) (some .unaddressable)
-  -- An IPv6 remote from an interface with no IPv6 address: the source chosen
-  -- is ::1, as smoltcp chooses, which is not the interface's, so `prepare`
-  -- forgets the connection without sending its SYN. The socket API refuses
-  -- the connection before it reaches the interface (ENETUNREACH, ADR 0012).
-  -- With an IPv6 address the SYN goes (`Tests/InterfaceIPv6.lean`).
+  -- An IPv6 remote from an interface with no IPv6 address: there is no
+  -- source address, so the connection is refused, and the socket API raises
+  -- ENETUNREACH (#72). smoltcp chooses ::1, which is not the interface's, so
+  -- `prepare` forgot the connection without sending its SYN. With an IPv6
+  -- address the SYN goes (`Tests/InterfaceIPv6.lean`).
   let v4only := { setup with addresses := setup.addresses.take 2 }
   let v6peer : Endpoint := { addr := .v6 (Std.Net.IPv6Addr.ofParts 0xfe80 0 0 0 0 0 0 2), port := 80 }
-  let .ok (six, h6) := v4only.connect t0 (Socket.new 64 64) v6peer | check "IPv6 remote: connect" false
-  checkEq "IPv6 remote: source address"
-    ((six.socket? h6).bind (·.localEndpoint) |>.map (·.addr)) (some (.v6 ipv6Loopback))
-  checkEq "IPv6 remote: the SYN is not sent" (six.egress t0).2.size 0
+  checkEq "IPv6 remote"
+    (match v4only.connect t0 (Socket.new 64 64) v6peer with
+      | .error e => some e
+      | .ok _ => none) (some .unaddressable)
   checkEq "port 0"
     (match setup.connect t0 (Socket.new 64 64) { remote with port := 0 } with
       | .error e => some e

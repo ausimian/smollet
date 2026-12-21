@@ -300,12 +300,33 @@ def timeout : TestM Unit := do
   c.close
   st.stop
 
-/-- A stack with no address reaches nobody. -/
+/-- A stack with no address reaches nobody, and one whose only address is
+`::1` reaches nobody but itself: `::1` is never the source for another
+host (#72), where smoltcp would send from it. -/
 def unreachable : TestM Unit := do
   let st ← Stack.new Link.discard { addresses := [] }
   let c ← Client.mk st
   expectErr "unreachable" (← await (c.connect (sa (addr 10 0 0 2) 80))) "noSuchThing" enetunreach
   st.stop
+  let port ← Link.loopback
+  let st ← Stack.onPort port { addresses := [{ address := .v6 ipv6Loopback, prefixLen := 128 }] }
+  for target in [sa6 (ula 2) 80, sa6 (IPv6Addr.ofParts 0x2001 0xdb8 0 0 0 0 0 1) 80,
+      sa6 (IPv6Addr.ofParts 0xfe80 0 0 0 0 0 0 2) 80] do
+    let c ← Client.mk st
+    expectErr s!"::1 alone: connect to {showSA target}" (← await (c.connect target)) "noSuchThing"
+      enetunreach
+    c.close
+  st.stop
+  port.shutdown
+  -- Nor does a stack that lacks ::1 reach [::1].
+  for (name, address) in [("ipv4 only", cidr (addr 10 0 0 1)),
+      ("fd00::1 only", { address := .v6 (ula 1), prefixLen := 64 })] do
+    let st ← Stack.new Link.discard { addresses := [address] }
+    let c ← Client.mk st
+    expectErr s!"{name}: connect to [::1]" (← await (c.connect (sa6 ipv6Loopback 80))) "noSuchThing"
+      enetunreach
+    c.close
+    st.stop
 
 /-- The codes are the host's: what Lean's own sockets gave on macOS, and
 Linux's errno values elsewhere. -/

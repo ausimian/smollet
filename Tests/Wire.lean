@@ -201,13 +201,14 @@ def ipv6 : TestM Unit := do
     [false, false, false, false, true, false]
   checkEq "class: global unicast" (classes (v6 0x2001 0xdb8 0x3 0 0 0 0 1))
     [false, false, false, false, false, true]
-  -- test_scope
+  -- test_scope, against `scope`, RFC 6724's: ff03::1 is realm-local, 3,
+  -- where smoltcp's `x_multicast_scope` gives an unknown scope, 255.
   checkEq "scope"
     ([v6 0xff01 0 0 0 0 0 0 1, v6 0xff02 0 0 0 0 0 0 1, v6 0xff03 0 0 0 0 0 0 1,
       v6 0xff04 0 0 0 0 0 0 1, v6 0xff05 0 0 0 0 0 0 1, v6 0xff08 0 0 0 0 0 0 1,
       v6 0xff0e 0 0 0 0 0 0 1, v6 0xfe80 0 0 0 0 0 0 1, v6 0x2001 0xdb8 0x3 0 0 0 0 1,
-      v6 0xfd00 0 0 201 1 1 1 1].map multicastScope)
-    [0x1, 0x2, 0xff, 0x4, 0x5, 0x8, 0xe, 0x2, 0xe, 0xe]
+      v6 0xfd00 0 0 201 1 1 1 1].map scope)
+    [0x1, 0x2, 0x3, 0x4, 0x5, 0x8, 0xe, 0x2, 0xe, 0xe]
 
 /-! ## ICMPv6 (smoltcp `wire::icmpv6::test`)
 

@@ -16,9 +16,9 @@ addresses from their fields (`Wire.addrSum`, equal to the sum of their
 The address classes serve `connect` and the interface. On an IPv4 address
 each computes exactly what smollet computed before it took `IPAddr`; the
 IPv6 cases are smoltcp's, and serve the interface's IPv6 layer too. The
-IPv6 scopes serve `sourceAddressIPv6`, smoltcp's choice of a source address
-for an IPv6 destination, which `Context.sourceAddress` makes for `connect`
-and the interface for an ICMPv6 reply.
+IPv6 scopes serve `sourceAddressIPv6`, RFC 6724's choice of a source
+address for an IPv6 destination, which `Context.sourceAddress` makes for
+`connect` and the interface for an ICMPv6 reply.
 -/
 
 namespace Smollet
@@ -251,19 +251,26 @@ def isUniqueLocal (a : IPv6Addr) : Bool := a.segments[0] &&& 0xfe00 == 0xfc00
 /-- `2000::/3`: smoltcp's `is_global_unicast`. -/
 def isGlobalUnicast (a : IPv6Addr) : Bool := a.segments[0] >>> 13 == 1
 
-/-- smoltcp's `x_multicast_scope`, as the number its `MulticastScope` has:
-1 interface-local, 2 link-local, 4 admin-local, 5 site-local,
-8 organization-local, 14 global, 255 unknown. A multicast address has the
-scope its scope field gives, or unknown for a value smoltcp does not name.
-A unicast address is link-local, global if unique local (RFC 6724 §3.1) or
-global unicast, and unknown otherwise, `::1` included. -/
-def multicastScope (a : IPv6Addr) : UInt8 :=
-  if isMulticast (.v6 a) then
-    let scope := (a.segments[0] &&& 0xf).toUInt8
-    if [0x1, 0x2, 0x4, 0x5, 0x8, 0xe].contains scope then scope else 0xff
-  else if isLinkLocal a then 0x2
-  else if isUniqueLocal a || isGlobalUnicast a then 0xe
-  else 0xff
+/-- An address's scope, as RFC 6724 compares scopes (§3.1): a multicast
+address's is its scope field (RFC 4291 §2.7: 1 interface-local, 2
+link-local, 3 realm-local, 4 admin-local, 5 site-local, 8
+organization-local, 14 global); a link-local unicast address's
+(`fe80::/10`, RFC 4291 §2.4) is link-local, 2, and so is `::1`'s, as RFC
+6724 §3.4 asks; and every other unicast address's is global, 14. RFC 4291
+§2.4 names everything outside its other prefixes global unicast, and
+§2.5.7 has new implementations treat the old site-local prefix
+`fec0::/10` as global unicast; RFC 6724 §3.1 takes unique local addresses
+as global.
+
+smoltcp's `x_multicast_scope` gives the scope fields it does not name (3,
+6, 7 and so on) and every unicast address that is not in `fe80::/64`, a
+unique local address or global unicast, `::1` included, an "unknown"
+scope of 255, which ranks above global. Its source address selection then
+preferred `::1` to the interface's own addresses (#72). -/
+def scope (a : IPv6Addr) : UInt8 :=
+  if isMulticast (.v6 a) then (a.segments[0] &&& 0xf).toUInt8
+  else if isLoopback a || a.segments[0] &&& 0xffc0 == 0xfe80 then 0x2
+  else 0xe
 
 /-- The number of leading bits `a` and `b` share, at most `limit`: RFC 6724
 §2.2's common prefix length, as smoltcp's `common_prefix_length` counts it
@@ -278,41 +285,61 @@ def commonPrefixLen (a b : IPv6Addr) (limit : Nat) : Nat :=
 
 /-! ## Source addresses -/
 
-/-- smoltcp's `get_source_address_ipv6`, for a specified destination: RFC
-6724's source address selection, as far as smoltcp takes it. `cands` are
-the interface's IPv6 addresses with their prefixes, in order, and the
-first of them starts as the choice, even if it could not be a source.
+/-- Whether RFC 6724's source address selection prefers `sb` to `sa` for
+`dst` (§5), by rules 1, 2 and 8 in order: each later rule decides only if
+the rules before it left the two tied, as the RFC asks ("the remaining
+rules MUST be applied (in order)").
 
-Each address that could be a source replaces the choice by rule 1 (it is
-the destination), rule 2 (its scope suits the destination's better) and
-rule 8 (it shares a longer prefix with the destination), tested in turn
-against the choice as each earlier rule left it, as smoltcp does. An
-address cannot be a source if it is unspecified or multicast, or if the
-destination is link-local and it is not. Rules 3 to 7 are not
-implemented, as in smoltcp.
+- Rule 1: prefer the destination itself.
+- Rule 2: of two scopes, prefer the smaller unless it is smaller than the
+  destination's (`scope`).
+- Rule 8: prefer the longer prefix shared with the destination
+  (`commonPrefixLen`), counted no further than each candidate's own
+  prefix, as smoltcp counts it.
 
-smoltcp's `is_candidate_source_address` says a link-local multicast
-destination may take a link-local multicast source, but its code refuses
-every multicast source, so no destination takes one. Its test of a
-link-local multicast destination against a multicast source of wider scope
-refuses nothing the multicast test does not, and is left out here. -/
-def sourceAddressIPv6 (cands : List (IPv6Addr × Nat)) (dst : IPv6Addr) : IPv6Addr :=
-  match cands with
-  | [] => ipv6Loopback
-  | first :: _ =>
-    let possible (src : IPv6Addr) : Bool :=
-      !(isLinkLocal dst && !isLinkLocal src) && !(isUnspecified (.v6 src) || isMulticast (.v6 src))
-    let scope := multicastScope
-    let cpl (c : IPv6Addr × Nat) : Nat := commonPrefixLen c.1 dst c.2
-    let choose (cand addr : IPv6Addr × Nat) : IPv6Addr × Nat := Id.run do
-      if !possible addr.1 then return cand
-      let mut cand := cand
-      if cand.1 != dst && addr.1 == dst then cand := addr
-      if scope cand.1 < scope addr.1 then
-        if scope cand.1 < scope dst then cand := addr
-      else if scope addr.1 > scope dst then cand := addr
-      if cpl cand < cpl addr then cand := addr
-      return cand
-    (cands.foldl choose first).1
+Rules 3 to 7 are not implemented, as in smoltcp: smollet has no deprecated,
+home or temporary addresses, one interface, and no policy table. A tie
+keeps `sa`, the address that comes first, which the RFC leaves to the
+implementation.
+
+smoltcp applied rule 2 and then rule 8 to whatever rule 2 left, so a longer
+prefix could undo rule 2's choice, and its rule 2 kept a wider-scoped
+candidate over one whose scope was the destination's (#72). -/
+def prefersSource (dst : IPv6Addr) (sa sb : IPv6Addr × Nat) : Bool :=
+  if sa.1 == dst then false
+  else if sb.1 == dst then true
+  else
+    let a := scope sa.1
+    let b := scope sb.1
+    let d := scope dst
+    if a < b then a < d
+    else if b < a then d ≤ b
+    else commonPrefixLen sa.1 dst sa.2 < commonPrefixLen sb.1 dst sb.2
+
+/-- RFC 6724's choice of a source address for `dst`, which is neither `::`
+nor `::1`, from `cands`, the interface's IPv6 addresses with their
+prefixes, in order: the candidate that `prefersSource` ranks first, or
+none if there is no candidate.
+
+The candidates (§4) are the interface's addresses but for the
+unspecified address and multicast addresses, which the RFC excludes, and
+`::1`, which RFC 4291 §2.5.3 keeps from being "used as the source address
+in IPv6 packets that are sent outside of a single node": a destination
+other than `::1` is another node's, or one of the interface's own
+addresses, which rule 1 chooses. smollet's link is the outgoing interface
+for every destination, so every other address is on the same link, as §4
+asks for a link-local or multicast destination.
+
+smoltcp's `get_source_address_ipv6` departs from this (#72): it answers
+`::1` when the interface has no IPv6 address, starts from the interface's
+first IPv6 address even when that could not be a source, `::1` included,
+takes only a link-local address as the source for a link-local
+destination, and departs from the rules' order (`prefersSource`). -/
+def sourceAddressIPv6 (cands : List (IPv6Addr × Nat)) (dst : IPv6Addr) : Option IPv6Addr :=
+  let candidate (src : IPv6Addr) : Bool :=
+    !isUnspecified (.v6 src) && !isMulticast (.v6 src) && !isLoopback src
+  match cands.filter (candidate ·.1) with
+  | [] => none
+  | first :: rest => some (rest.foldl (fun best c => if prefersSource dst best c then c else best) first).1
 
 end Smollet

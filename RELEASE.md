@@ -39,9 +39,9 @@
   segment and field for field on the 191 of smoltcp's 195 socket tests that
   are recorded as vectors, recorded once over IPv4 and once over IPv6,
   except where it departs from smoltcp to follow the RFCs (see Fixed). A
-  connection with no local address chooses one as smoltcp does: for IPv6
-  by RFC 6724's rules as far as smoltcp takes them, falling back to `::1`
-  when there is no IPv6 address.
+  connection with no local address chooses one as smoltcp does for IPv4,
+  and for IPv6 by RFC 6724's rules 1, 2 and 8 (see Fixed); with no
+  address to choose, `connect` fails.
 - Step invariants for the TCP engine, as executable predicates: buffer and
   assembler bounds, the advertised window fitting the receive buffer, send
   and receive sequence numbers, window scales, the peer's MSS, and agreement between the connection state, its endpoints and
@@ -187,8 +187,7 @@
     host's address.
 - `::1` stays off any link but a loopback link, as RFC 4291 asks. On any
   other link the interface drops an IPv6 packet from or to `::1`, and
-  sends none: no reply, and no segment of a connection whose source was
-  chosen as `::1`. On a loopback link it takes a packet to `::1` only if it
+  sends none: no reply, and no segment of a connection bound to `::1`. On a loopback link it takes a packet to `::1` only if it
   holds `::1` and the packet comes from one of its own addresses. smoltcp
   0.14.0 took a packet to `::1` from anywhere, so a packet from the link to
   `::1` was answered from `::1` (an echo reply, or a parameter problem for
@@ -198,6 +197,31 @@
   segments went onto the link. Those packets are now dropped. A stack whose
   IPv6 traffic loops back to itself over `::1` must be on a loopback link
   and hold `::1`, as one over `127.0.0.1` holds `127.0.0.1`.
+- IPv6 source addresses are chosen as RFC 6724 asks, where smoltcp 0.14.0
+  departs from it, and `::1` is never chosen for another host, as RFC 4291
+  asks:
+  - The rules are applied in order, each only between addresses the rules
+    before it left tied: a longer common prefix (rule 8) no longer
+    overrides a better scope (rule 2), and of two scopes the smaller is
+    preferred when it is at least the destination's.
+  - Scopes are RFC 6724's: `::1` and all of `fe80::/10` are link-local, a
+    multicast address's scope is its scope field, and every other unicast
+    address is global. smoltcp gave `::1`, scope fields it does not name
+    and unusual unicast addresses an unknown scope that outranked global.
+  - `::1` is a source for `::1` alone, and only for a stack that holds
+    it. smoltcp chose it for `::1` whatever the stack held; for another
+    host when it came first among the stack's addresses, or shared a
+    longer prefix with the destination, sending from it onto the link;
+    and for every destination when there was no other IPv6 address.
+  - A link-local destination may take a source of wider scope when there
+    is no link-local address, as RFC 6724 allows. smoltcp then kept the
+    stack's first address, even one that could not be a source.
+  - With no address to choose, a connection fails: `connect` on the
+    interface gives `unaddressable`, and the socket API raises
+    `ENETUNREACH`, as for a stack with no IPv6 address. A stack whose only
+    IPv6 address is `::1` reaches `[::1]` alone, and one without `::1`
+    does not reach it. smoltcp started the connection from `::1`, and it
+    failed with `ENOTCONN` or the SYN never arrived.
 - An interface with no IPv6 address no longer answers IPv6 packets from
   `::1`. smoltcp 0.14.0 answered an echo request to `ff02::1`, and sent a
   hop-by-hop option's parameter problem, from `::1` onto the link; these
