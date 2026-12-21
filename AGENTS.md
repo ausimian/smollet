@@ -198,7 +198,7 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
     delivered. A state decoded from a vector takes everything queued as
     sent, so the vectors keep smoltcp's bound. No vector step changes.
 
-Next: M4 (refinement against RFC 9293, ADR 0005).
+Next: M4 (refinement against RFC 9293, ADR 0017, #94).
 
 Update this section when a slice or milestone merges.
 
@@ -236,7 +236,7 @@ the old one.
   is taken and sent only on one
 - 0016 (#80): a client bound to `[::1]` reaches only its own stack, and
   raises `EHOSTUNREACH` for another host, as on macOS
-- 0017 (proposed): M4's design. RFC 9293 §3.10 as an executable
+- 0017 (#94): M4's design. RFC 9293 §3.10 as an executable
   relation, the engine's steps labelled, a forward simulation through a
   relation with no ghost state, and named relaxations proved sufficient
   and tested for necessity

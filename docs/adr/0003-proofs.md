@@ -4,8 +4,8 @@
 
 Accepted. ADR 0013 amends the refinement: its relaxations are the
 departures from RFC 9293 that smollet keeps, not all of smoltcp's.
-ADR 0017 (proposed) designs it, and proves the list of relaxations
-sufficient and tests it for necessity.
+ADR 0017 designs it, and proves the list of relaxations sufficient and
+tests it for necessity.
 
 ## Context
 
