@@ -183,12 +183,12 @@ edge, and smoltcp's `last_scaled_window` panics if asked before the ACK
 goes. smollet measures the window from RCV.NXT (ADR 0010). -/
 def synAckWindow : TestM Unit := do
   let remote : Endpoint := { addr := peer, port := 49500 }
-  -- The peer's SYN|ACK arrives before our SYN has gone.
+  -- The peer's SYN arrives before ours has gone: a simultaneous open.
   let .ok s := (Socket.new 64 64).connect cx0 remote { port := 80 }
     | check "SYN|ACK window: connect" false
-  let (s, _) := s.process cx0 peer here (seg .syn 1000 (some 10001) .empty)
+  let (s, _) := s.process cx0 peer here (seg .syn 1000 none .empty)
   checkEq "SYN|ACK window: before our SYN, nothing left of a zero window"
-    (s.state, s.ackToTransmit, s.lastScaledWindow, s.broken) (.established, true, some 0, [])
+    (s.state, s.ackToTransmit, s.lastScaledWindow, s.broken) (.synReceived, true, some 0, [])
   -- Our SYN advertised a zero window.
   let .ok s := (Socket.new 0 64).connect cx0 remote { port := 80 }
     | check "SYN|ACK window: connect" false
@@ -759,8 +759,8 @@ def resetAtSndNxt : TestM Unit := do
     (p.segment.control, p.segment.seqNumber.val)
   let .ok l := (Socket.new 64 64).listen { port := 80 } | check "RST SEQ: listen" false
   let (l, _) := l.process cx0 peer here (seg .syn 1000 none .empty)
-  -- The RFC sets SND.NXT to ISS + 1 before our SYN|ACK goes, and it stays.
-  checkEq "RST SEQ: SYN-RECEIVED, the SYN|ACK not yet sent" (rst l.abort cx0) (some (.rst, 10001))
+  -- SND.NXT is the ISS until our SYN|ACK goes (#120).
+  checkEq "RST SEQ: SYN-RECEIVED, the SYN|ACK not yet sent" (rst l.abort cx0) (some (.rst, 10000))
   let (l, _) := l.dispatch cx0
   checkEq "RST SEQ: SYN-RECEIVED" (rst l.abort cx0) (some (.rst, 10001))
   let (s, _) := l.process cx0 peer here (seg .none 1001 (some 10001) .empty)
@@ -785,7 +785,51 @@ def resetAtSndNxt : TestM Unit := do
     | check "RST SEQ: connect" false
   let (b, _) := a.dispatch cx0
   checkEq "RST SEQ: SYN-SENT" ([a.abort, a.close, b.abort, b.close].map (rst · cx0))
-    (List.replicate 4 (some (.rst, 10001)))
+    [some (.rst, 10000), some (.rst, 10000), some (.rst, 10001), some (.rst, 10001)]
+
+/-- An ACK of our SYN that arrives before the SYN has gone acknowledges
+"something not yet sent", and RFC 9293 §3.5.2 answers it with a reset, in
+SYN-SENT and SYN-RECEIVED alike; an RST that carries one is dropped
+(§3.10.7.3, #120). -/
+def ackOfUnsentSyn : TestM Unit := do
+  let reply (r : Option TCP.Packet) := r.map fun p =>
+    (p.segment.control, p.segment.seqNumber.val, p.segment.ackNumber.isSome)
+  let reset := some (Wire.Control.rst, (10001 : UInt32), false)
+  let .ok a := (Socket.new 64 64).connect cx0 { addr := peer, port := 49500 } { port := 80 }
+    | check "unsent SYN: connect" false
+  let (b, _) := a.dispatch cx0
+  let synAck := seg .syn 1000 (some 10001) .empty
+  let ack := seg .none 1001 (some 10001) .empty
+  for (what, repr, answer) in [("a SYN|ACK", synAck, reset), ("an ACK", ack, reset),
+      ("an RST|ACK", seg .rst 1000 (some 10001) .empty, none)] do
+    let (s, r) := a.process cx0 peer here repr
+    checkEq s!"unsent SYN: SYN-SENT, {what}" (s.state, s.localSeqNo.val, s.sndMax.val, reply r)
+      (.synSent, 10000, 10000, answer)
+  -- The refused SYN|ACK leaves the open as it was.
+  let (s, _) := a.process cx0 peer here synAck
+  let (s, syn) := s.dispatch cx0
+  checkEq "unsent SYN: then our SYN goes" (syn.map (·.segment.control)) (some .syn)
+  checkEq "unsent SYN: once it has gone, a SYN|ACK is taken"
+    (s.process cx0 peer here synAck).1.state .established
+  checkEq "unsent SYN: once it has gone, an RST|ACK closes"
+    (b.process cx0 peer here (seg .rst 1000 (some 10001) .empty)).1.state .closed
+  -- SYN-RECEIVED, from LISTEN and by a simultaneous open.
+  let .ok l := (Socket.new 64 64).listen { port := 80 } | check "unsent SYN: listen" false
+  for (what, s) in [("LISTEN", l), ("SYN-SENT", a)] do
+    let (s, _) := s.process cx0 peer here (seg .syn 1000 none .empty)
+    checkEq s!"unsent SYN: SYN-RECEIVED from {what}" (s.state, s.sndMax.val) (.synReceived, 10000)
+    let (s, r) := s.process cx0 peer here ack
+    checkEq s!"unsent SYN: SYN-RECEIVED from {what}, an ACK"
+      (s.state, s.localSeqNo.val, s.sndMax.val, reply r) (.synReceived, 10000, 10000, reset)
+    let (s, r) := s.dispatch cx0
+    checkEq s!"unsent SYN: SYN-RECEIVED from {what}, then our SYN|ACK goes"
+      (r.map fun p => (p.segment.control, p.segment.seqNumber.val, p.segment.ackNumber.map (·.val)))
+      (some (.syn, 10000, some 1001))
+    let (s, _) := s.process cx0 peer here ack
+    checkEq s!"unsent SYN: SYN-RECEIVED from {what}, and its ACK is taken" s.state .established
+    -- Once established, the peer's text is taken.
+    let (s, _) := s.process cx0 peer here (seg .none 1001 (some 10001) "abc".toUTF8)
+    checkEq s!"unsent SYN: SYN-RECEIVED from {what}, then text" s.rxBuffer.len 3
 
 /-- A SYN with no MSS option, or one of 0, gives the default MSS, whatever an
 earlier peer of the listener sent (#119). RFC 9293 §3.7.1: "If an MSS Option
@@ -828,6 +872,7 @@ def suite : TestM Unit := do
   openInTimeWait
   resetAtSndNxt
   mssForgottenByListener
+  ackOfUnsentSyn
   for set in featureSets do checkSet set
 
 end Smollet.Tests.Invariants

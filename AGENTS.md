@@ -225,8 +225,8 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
     RFC 9293 §3.10.1 answers "connection already exists" there, where
     smoltcp starts afresh. No vector step changes.
 17. Merged: #107. The RST of an abandoned connection goes at SND.NXT
-    (`Socket.resetSeq`, kept in `sndMax` once CLOSED), as RFC 9293 §3.10.5
-    gives it, where smoltcp sends it at `remote_last_seq`, which a
+    (`sndMax`, which a CLOSED socket keeps), as RFC 9293 §3.10.5 gives
+    it, where smoltcp sends it at `remote_last_seq`, which a
     retransmission timeout rewinds. ACKs after a timeout are left to #98.
     No vector step changes.
 18. Merged: #99. `checkAck` lets through a segment whose ACK is below
@@ -254,6 +254,12 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
     (MUST-15), where smoltcp keeps what the socket held: a listener that
     an RST returned to LISTEN kept the last peer's. No vector step
     changes.
+22. Merged: #120. An ACK of our SYN that arrives before the SYN has gone is
+    answered with an RST in SYN-SENT and SYN-RECEIVED (`Socket.acksSyn`),
+    as RFC 9293 §3.5.2 asks for an ACK of "something not yet sent", where
+    smoltcp takes it. SND.NXT is the ISS until our SYN goes, in the engine
+    and the spec, so an abort before then sends its RST at the ISS. No
+    vector step changes.
 
 M4 (refinement against RFC 9293, ADR 0017, #94) is under way on the
 `m4` branch, in six slices, each its own PR into `m4`; `m4` merges to

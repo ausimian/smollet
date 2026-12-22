@@ -400,6 +400,19 @@ Two more of the spec's readings changed:
 asked for: nothing is received before ESTABLISHED, and a close is queued
 only in SYN-RECEIVED.
 
+The fourth slice changed one more reading. The RFC sets SND.NXT to
+ISS + 1 at an OPEN, and at a SYN in LISTEN, as it sends our SYN. The spec
+sends the SYN in a step of its own, and had set SND.NXT before it, so that
+an ACK of a SYN not yet sent was acceptable. The TCB then took the peer's
+window scale with none of its own, and the engine, with `sndMax` still the
+ISS, put SND.UNA above SND.NXT. SND.NXT is now the ISS until our SYN goes,
+so it is `sndMax` in every state, and such an ACK draws the reset §3.5.2
+asks for one that "acknowledges something not yet sent" (#120). The
+acceptance tests of SYN-RECEIVED compare with `slt` alone, since with
+SND.UNA = SND.NXT an ACK exactly 2³¹ away passes one that mixes it with
+`sle`. An abort before our SYN goes sends its RST at the ISS, where #107
+had sent it at ISS + 1.
+
 **Slices**, each its own PR, as in M3:
 
 1. This ADR. The spec module, with the TCB, segments, events,
