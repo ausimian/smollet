@@ -294,6 +294,94 @@ def textAfterFin : TestM Unit := do
   checkEq "text after FIN: data after a FIN mid-window is not queued"
     (mid.state, mid.rxBuffer.len, mid.assembler.ranges, mid.broken) (.closeWait, 4, [], [])
 
+/-- A connection to test the peer's FIN on: 64 bytes of receive buffer, all of
+it offered, and the peer's text from 1001 on. -/
+def finSocket : TCP.Socket :=
+  let l := ((Socket.new 64 64).listen { port := 80 }).toOption.getD (Socket.new 64 64)
+  let (s, _) := l.process cx0 peer here (seg .syn 1000 none .empty)
+  let (s, _) := s.dispatch cx0
+  (s.process cx0 peer here (seg .none 1001 (some 10001) .empty)).1
+
+/-- The peer's text, the bytes 0, 1, 2 and so on, from its byte `first`. -/
+def finText (first n : Nat) : ByteArray := ⟨(Array.range n).map fun i => (first + i).toUInt8⟩
+
+/-- A segment of `n` bytes of that text at `seq`. -/
+def finSend (s : TCP.Socket) (control : Wire.Control) (seq n : Nat) (ack := 10001) (cx := cx0) :
+    TCP.Socket × Option Packet :=
+  s.process cx peer here (seg control seq (some ack) (finText (seq - 1001) n))
+
+def finHolds (s : TCP.Socket) : TCP.State × Nat × Nat × List String :=
+  (s.state, s.rcvNxt.val.toNat, s.rxBuffer.len, s.broken)
+
+/-- What an ACK acknowledges, and its window. -/
+def finAcks (p : Option Packet) : Option (Wire.Control × Option Nat × UInt16) :=
+  p.map fun p => (p.segment.control, p.segment.ackNumber.map (·.val.toNat), p.segment.windowLen)
+
+/-- After the delayed ACK's 10 ms. -/
+def finSoon : TCP.Context := { cx0 with now := ⟨20000⟩ }
+
+/-- A FIN is taken only once all the text before it is received, and not when
+that text was cut to the window (#115). RFC 9293 §3.10.7.4 trims "off any
+portions that lie outside the window (including SYN and FIN)". smoltcp takes
+the FIN, and the reader is given a short stream and its end. -/
+def finAfterCutText : TestM Unit := do
+  let s := finSocket
+  -- Text past the window, by one byte and by many.
+  for n in [65, 100, 1000] do
+    let (c, _) := finSend s .fin 1001 n
+    checkEq s!"FIN: after {n} bytes in a window of 64, not taken" (finHolds c)
+      (.established, 1065, 64, [])
+    let (c, p) := c.dispatch finSoon
+    checkEq s!"FIN: after {n} bytes, the 64 are acknowledged" (finAcks p)
+      (some (.none, some 1065, 0))
+    -- The first bytes are read, and the window opens again.
+    let .ok (c, got) := c.recvSlice 64 | check "FIN: read" false
+    let (c, _) := c.dispatch finSoon
+    if n ≤ 128 then
+      -- The peer sends the rest and the FIN, alone or with all the text.
+      for from_ in [1065, 1001] do
+        let (c, _) := finSend c .fin from_ (1001 + n - from_) (cx := finSoon)
+        let .ok (c, rest) := c.recvSlice 64 | check "FIN: read the rest" false
+        checkEq s!"FIN: after {n} bytes, sent again from {from_}: all the text, then the FIN"
+          (c.state, c.rcvNxt.val.toNat, got ++ rest == finText 0 n, c.broken)
+          (.closeWait, 1002 + n, true, [])
+  -- Text ending at the edge, new or with old text before it: none is cut.
+  let (four, _) := finSend s .psh 1001 4
+  checkEq "FIN: after text ending at the edge" (finHolds (finSend s .fin 1001 64).1)
+    (.closeWait, 1066, 64, [])
+  checkEq "FIN: after old text and new ending at the edge"
+    (finHolds (finSend four .fin 1003 62).1) (.closeWait, 1066, 64, [])
+  checkEq "FIN: after old text and new past the edge"
+    (finHolds (finSend four .fin 1003 63).1) (.established, 1005, 4, [])
+  let (full, _) := finSend s .psh 1001 64
+  let (full, _) := full.dispatch finSoon
+  checkEq "FIN: alone at a zero window, taken" (finHolds (finSend full .fin 1065 0).1)
+    (.closeWait, 1066, 64, [])
+  -- After a hole.
+  let (h, _) := finSend s .fin 1005 2
+  checkEq "FIN: after a hole, not taken" (finHolds h, h.assembler.ranges)
+    ((.established, 1001, 0, []), [(4, 6)])
+  checkEq "FIN: with the text that fills the hole" (finHolds (finSend h .fin 1001 6).1)
+    (.closeWait, 1008, 6, [])
+  checkEq "FIN: the hole filled, not taken until sent again"
+    (finHolds (finSend h .psh 1001 4).1) (.established, 1007, 6, [])
+  -- A peer that sent text past its FIN: held already, it puts RCV.NXT past it.
+  let (o, _) := finSend s .psh 1005 2
+  checkEq "FIN: before text already held, not taken" (finHolds (finSend o .fin 1001 4).1)
+    (.established, 1007, 6, [])
+  -- After the FIN text is ignored, whatever comes with it (ADR 0011). A second
+  -- FIN there drops its segment, the ACK included, as before (#94, slice 5).
+  let (a, _) := finSend four .fin 1005 0
+  let .ok (a, _) := a.sendSlice "abc".toUTF8 | check "FIN: send" false
+  let (a, _) := a.dispatch cx0
+  let (t, r) := finSend a .fin 1006 2 10004
+  checkEq "FIN: another, after text past the first"
+    (finHolds t, t.localSeqNo.val, t.txBuffer.len, r.isNone)
+    ((.closeWait, 1006, 4, []), 10001, 3, true)
+  let (t, _) := finSend a .fin 1008 2 10004
+  checkEq "FIN: another, after a hole past the first" (finHolds t, t.localSeqNo.val, t.txBuffer.len)
+    ((.closeWait, 1006, 4, []), 10004, 0)
+
 /-- What a segment `dispatch` sent carries: its control, sequence number
 and ACK number. -/
 def sentSeg (p : Option Packet) : Option (Wire.Control × Nat × Option Nat) :=
@@ -659,6 +747,7 @@ def suite : TestM Unit := do
   relisten
   edgeStays
   textAfterFin
+  finAfterCutText
   closeInSynReceived
   windowScaleClamped
   ackOfUnsentData

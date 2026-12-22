@@ -626,6 +626,24 @@ def witnesses : List Witness := [
     actions := timeWait ++ [seg 5000 .fin 1002 (some 10002)]
     rejects := some (7, "SEGMENT ARRIVES FIN,ACK in TIME-WAIT: not related by RCV.NXT, RCV.WND, \
       TIME-WAIT") },
+  { name := "a FIN whose text is cut to the window waits for the rest (#115)"
+    actions := accepted ++ [seg 0 .fin 1001 (some 10001) ("".pushn 'a' 64 ++ "b"), dispatch 20,
+      recvSlice 20 64, dispatch 20, seg 20 .fin 1001 (some 10001) ("".pushn 'a' 64 ++ "b"),
+      dispatch 40, recvSlice 40 64]
+    rejects := none },
+  { name := "a FIN before text already held is not taken"
+    actions := accepted ++ [seg 0 .psh 1005 (some 10001) "ef", seg 0 .fin 1001 (some 10001) "abcd",
+      dispatch 20]
+    rejects := none },
+  { name := "a second FIN after more text in CLOSE-WAIT is dropped, with its ACK"
+    actions := accepted ++ [seg 0 .fin 1001 (some 10001), sendText 0 "abc", dispatch 0,
+      seg 0 .fin 1002 (some 10004) "xy"]
+    rejects := some (7, "SEGMENT ARRIVES FIN,ACK+text in CLOSE-WAIT: not related by SND.UNA, \
+      SND.WND, SND.WL1, SND.WL2, send queue") },
+  { name := "a FIN just past a full window, none of its text cut, is taken"
+    actions := accepted ++ [seg 0 .fin 1001 (some 10001) ("".pushn 'a' 64)]
+    rejects := some (4, "SEGMENT ARRIVES FIN,ACK+text in ESTABLISHED: not related by state, RCV.NXT, \
+      RCV.WND") },
   { name := "an RST before RCV.NXT, its text in the window, resets the connection"
     actions := accepted ++ [seg 0 .rst 999 none "abcd"]
     rejects := some (4, "SEGMENT ARRIVES RST+text in ESTABLISHED: not related by state") },
