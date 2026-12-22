@@ -270,15 +270,18 @@ def ackedBy (s : Socket) (repr : TcpRepr) : Acked :=
       ⟨len, ofFin, SeqNum.sle s.remoteLastSeq a⟩
     else ⟨0, false, false⟩
 
-/-- Take the peer's MSS option. A zero MSS counts as absent, as Linux does. -/
+/-- Take the peer's MSS option. A zero MSS counts as absent, as Linux does.
+Without one the MSS is `defaultMss` (RFC 9293 §3.7.1, MUST-15), where smoltcp
+keeps what the socket held: a listener's last peer may have sent one before its
+RST (#119). The congestion controller keeps its own MSS, as in smoltcp. -/
 def takeMss (s : Socket) (repr : TcpRepr) : Socket :=
   match repr.maxSegSize with
   | some m =>
-    if m == 0 then s
+    if m == 0 then { s with remoteMss := defaultMss }
     else
       let mss := max m.toNat minRemoteMss
       { s with remoteMss := mss, congestion := s.congestion.setMss mss }
-  | none => s
+  | none => { s with remoteMss := defaultMss }
 
 /-- Take the peer's SYN options: SACK, window scaling and timestamps. Without
 window scaling from the peer we scale nothing, and without timestamps from

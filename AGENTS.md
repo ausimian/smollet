@@ -249,6 +249,11 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
     it; with a zero window it is still refused, and answered with an ACK.
     A FIN just past the window's edge, with no text cut, is taken as before
     (#94, slice 5). No vector step changes.
+21. Merged: #119. A SYN with no MSS option, or an MSS of 0, sets the
+    peer's MSS to the default (`takeMss`), as RFC 9293 §3.7.1 requires
+    (MUST-15), where smoltcp keeps what the socket held: a listener that
+    an RST returned to LISTEN kept the last peer's. No vector step
+    changes.
 
 M4 (refinement against RFC 9293, ADR 0017, #94) is under way on the
 `m4` branch, in six slices, each its own PR into `m4`; `m4` merges to
