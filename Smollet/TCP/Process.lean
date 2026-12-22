@@ -14,7 +14,8 @@ that ends processing keeps every change made before it.
 Two flags are read in two forms, as smoltcp does. The checks on the ACK and
 the window scale see the segment's control as it arrived, so PSH is distinct
 from none there. The state transitions see it with PSH removed, and with a
-FIN that follows a hole in the received data removed too.
+FIN removed too unless it lies at RCV.NXT once the segment's text is queued
+(`finInOrder`).
 -/
 
 namespace Smollet.TCP
@@ -473,6 +474,33 @@ def receive (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr)
       if !s.assembler.isEmpty || !assemblerWasEmpty then s.ackReply cx src dst repr
       else (s, none)
 
+/-- Whether a FIN in `repr` lies at RCV.NXT once the segment's text is
+queued: the part of it kept by `trimToWindow`, `payload`, `offset` past
+RCV.NXT. RFC 9293 takes a FIN only once all the text before it is received
+(§3.10.7.4). It does not lie there
+
+- after a hole, until the hole is filled;
+- if text before it was cut, as past the receive window: the RFC trims off
+  "any portions that lie outside the window (including SYN and FIN)".
+  smoltcp takes the FIN, and the text cut is lost (#115);
+- if text past it was held already, which no peer that keeps to the RFC
+  sends.
+
+The rest of the segment is processed, and the peer sends the FIN again. One
+just past the window's edge, with none of its text cut, is taken, as
+smoltcp takes it.
+
+After the peer's FIN there is no other to take. One there is held to
+smoltcp's rule, that it follows no hole, and `transition` then drops the
+segment (#94, slice 5). -/
+def finInOrder (s : Socket) (repr : TcpRepr) (payload : ByteArray) (offset : Nat) : Bool :=
+  let next := s.remoteSeqNo.add s.rxBuffer.len
+  if s.rxFinReceived then !SeqNum.slt next repr.seqNumber else
+  let queued := match s.assembler.addThenRemoveFront offset payload.size with
+    | .ok (_, contigLen) => contigLen
+    | .error _ => 0
+  repr.seqNumber.add repr.payload.size == next.add queued
+
 /-- The phases of `process` in order. A phase that ends processing early
 throws its outcome. -/
 def processPhases (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr) :
@@ -480,11 +508,10 @@ def processPhases (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr
   s.checkAck cx src dst repr
   let (s, payload, offset) ← s.trimToWindow cx src dst repr
   let acked := s.ackedBy repr
-  let (winStart, _) := s.receiveWindow
-  -- PSH is not acted on, and a FIN after a hole is ignored until the hole
-  -- is filled.
+  -- PSH is not acted on, and a FIN is ignored until all the text before it
+  -- is received.
   let control := repr.control.quashPsh
-  let control := if control == .fin && SeqNum.slt winStart repr.seqNumber then .none
+  let control := if control == .fin && !s.finInOrder repr payload offset then .none
     else control
   let s ← s.transition cx src dst repr control acked.len acked.ofFin
   let s := (s.takeAck cx repr acked.len).updateTimers cx repr acked.len acked.all
