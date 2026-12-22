@@ -29,7 +29,7 @@ structure RelatedParts (s : Socket) (t : Spec.Tcb) : Prop where
     t.closeQueued = s.closeQueued ∧ (s.closeQueued = true → s.state = .synReceived)
   endpoints : s.state ≠ .closed → t.localSocket = s.localSocket ∧
     t.remote = if s.state = .listen then none else s.tuple.map (·.remoteEp.toSpec)
-  origin : s.state = .listen ∨ s.state = .synReceived → t.origin = s.origin
+  origin : s.state = .listen ∨ s.state = .synSent ∨ s.state = .synReceived → t.origin = s.origin
   synAcked : s.state ≠ .closed → s.state ≠ .listen → t.synAcked = s.synAcked
   iss : s.state ≠ .closed → s.synAcked = false → t.iss = s.localSeqNo
   sndUna : s.state ≠ .closed → s.state ≠ .listen → t.sndUna = s.localSeqNo
@@ -45,6 +45,7 @@ structure RelatedParts (s : Socket) (t : Spec.Tcb) : Prop where
   rcvNxt : s.state ≠ .closed → s.state ≠ .listen → t.rcvNxt = s.rcvNxt
   rcvWnd : s.state ≠ .closed → s.state ≠ .listen → t.rcvWnd = s.rcvWnd ∧
     (s.state = .synSent ∨ s.remoteLastAck = none ∨ SeqNum.sle s.rcvNxt s.advertisedEdge = true)
+  rcvWndListen : s.state = .listen → t.rcvWnd = 0
   received : t.received = s.rxBuffer.contents.bytes
   receivedEarly : s.state = .listen ∨ s.state = .synReceived → s.rxBuffer.len = 0
   held : s.state ≠ .closed → t.held = s.heldOctets
@@ -52,6 +53,13 @@ structure RelatedParts (s : Socket) (t : Spec.Tcb) : Prop where
   sndMss : s.synReceived = true → s.remoteMss ≤ t.sndMss
   scales : s.synReceived = true → s.synAcked = true →
     t.sndShift = (s.remoteWinScale.getD 0).toNat ∧ t.rcvShift = s.remoteWinShift.toNat
+  scaleOffered : s.state = .synSent → s.sndMax ≠ s.localSeqNo →
+    t.ourScale = some s.remoteWinShift.toNat
+  scalesOffered : s.state = .synReceived →
+    t.peerScale = s.remoteWinScale.map (·.toNat) ∧
+      (s.remoteWinScale = none → s.remoteWinShift = 0) ∧
+      (s.remoteWinScale.isSome = true → s.sndMax ≠ s.localSeqNo →
+        t.ourScale = some s.remoteWinShift.toNat)
   timeWait : s.state = .timeWait → match s.timer with
     | .close e => t.timeWaitFrom + Spec.msl * 2 ≤ e
     | _ => False
@@ -66,13 +74,14 @@ theorem refines_iff {s : Socket} {t : Spec.Tcb} : s.Refines t ↔ RelatedParts s
     Bool.and_eq_true, Bool.or_eq_true]
   constructor
   · rintro ⟨⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19,
-      h20, h21⟩, h22⟩
+      h20, h21, h22⟩, h23⟩
     constructor <;>
       simp_all [ByteArray.toList_eq_bytes, RingBuffer.isEmpty] <;> grind
   · intro ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19,
-      h20, h21, h22⟩
-    refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩,
-      h22⟩ <;> simp_all [ByteArray.toList_eq_bytes, RingBuffer.isEmpty] <;> grind
+      h20, h21, h22, h23, h24, h25⟩
+    refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩,
+      h25⟩ <;> simp_all [ByteArray.toList_eq_bytes, RingBuffer.isEmpty] <;>
+      first | grind | (cases hw : s.remoteWinScale <;> simp_all <;> grind)
 
 /-! ## The invariants -/
 

@@ -763,6 +763,24 @@ def relationBites : TestM Unit := do
   inState "after an ABORT" (accepted ++ [call 0 "abort"]) "RST owed" fun _ t => { t with owed := [] }
   inState "after an ABORT, its SEQ" (accepted ++ [call 0 "abort"]) "RST owed" fun _ t =>
     { t with owed := t.owed.map fun p => { p with seg := { p.seg with seq := p.seg.seq.add 1 } } }
+  -- What the next segment in LISTEN and SYN-SENT reads.
+  inState "in LISTEN" [listen] "RCV.WND" fun _ t => { t with rcvWnd := 1 }
+  inState "in SYN-SENT" [connect, dispatch 0] "passive or active" fun _ t =>
+    { t with origin := .passive t.localSocket }
+  inState "in SYN-SENT" [connect, dispatch 0] "window scales offered" fun _ t =>
+    { t with ourScale := none }
+  let scaled := [listen, seg 0 .syn 1000 none (wscale := some 3), dispatch 0]
+  inState "our scale, in SYN-RECEIVED" scaled "window scales offered" fun _ t =>
+    { t with ourScale := none }
+  inState "the peer's scale, in SYN-RECEIVED" scaled "window scales offered" fun _ t =>
+    { t with peerScale := none }
+  inState "a peer's scale it did not send, in SYN-RECEIVED" synRcvd "window scales offered"
+    fun _ t => { t with peerScale := some 3 }
+  match followTrace engine synRcvd with
+  | .ok (s, t) =>
+    checkEq "relation: a scale of ours that the peer's SYN ruled out is flagged"
+      ({ s with remoteWinShift := 2 }.unrelated t) ["window scales offered"]
+  | .error err => check "relation: the trace to SYN-RECEIVED is followed" false err
   inState "in SYN-SENT" [connect, dispatch 0] "RCV.NXT" fun _ t => { t with rcvNxt := ⟨1⟩ }
   inState "after an ABORT with octets unread"
     (accepted ++ [seg 0 .psh 1001 (some 10001) "abc", call 0 "abort"]) "received" fun _ t =>

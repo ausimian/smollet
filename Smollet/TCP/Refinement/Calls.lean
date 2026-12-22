@@ -108,12 +108,15 @@ theorem finQueued (h : RelatedParts s t) (hs : s.state = .established ∨ s.stat
       rcases this.2 with hx | hx
       · rcases hs with hs | hs <;> simp [hs] at hx
       · exact hx
+    rcvWndListen := fun hx => by rcases hst with rfl | rfl <;> simp at hx
     received := h.received
     receivedEarly := fun hx => by rcases hst with rfl | rfl <;> simp at hx
     held := fun _ => h.held hc
     sendQueue := fun _ => h.sendQueue hc
     sndMss := fun hx => h.sndMss (hsr ▸ hx)
     scales := fun hx hy => h.scales (hsr ▸ hx) (hsa ▸ hy)
+    scaleOffered := fun hx => by rcases hst with rfl | rfl <;> simp at hx
+    scalesOffered := fun hx => by rcases hst with rfl | rfl <;> simp at hx
     timeWait := fun hx => by rcases hst with rfl | rfl <;> simp at hx
     owed := by
       have : ({ s with state := st } : Socket).abortReset = [] := by
@@ -190,7 +193,7 @@ theorem refines_connect {cx : Context} {remote : Endpoint} {localEp : ListenEndp
   simp only [connectLabel, hu, localEndpoint, Option.map_some, Option.getD_some]
   refine .of_step ?_ (Spec.step_openActive (by rw [hr.state, hc]; rfl))
   constructor <;>
-    simp_all [State.toSpec, Socket.reset, synAcked, synReceived, localSocket, rcvNxt, rcvWnd,
+    simp_all [State.toSpec, Socket.reset, synAcked, synReceived, localSocket, origin, rcvNxt, rcvWnd,
       abortReset, heldOctets_of_empty, Assembler.clear, RingBuffer.len_clear, SeqNum.sle_refl,
       SeqNum.add_zero, Endpoint.toSpec]
 
