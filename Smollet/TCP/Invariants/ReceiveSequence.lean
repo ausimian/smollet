@@ -77,6 +77,27 @@ theorem trim_empty (a ss : SeqNum) {n : Nat} (hn : n ≤ 0xFFFF)
     omega
   · simp at h
 
+/-- A segment whose text ends where the window starts has none to keep, in a
+window from `ws` to `we`, no further on, measured from `a`. -/
+theorem trim_old (a ws we ss : SeqNum) {n : Nat} (he : dist a we ≤ 2 ^ 30)
+    (hr : dist a ws ≤ dist a we) (hn : n ≤ 0xFFFF) (h : ss.add n = ws) :
+    dist ss (we.min (ss.add n)) - dist ss (ws.max ss) = 0 := by
+  have hmin : we.min ws = ws := by
+    have hd : dist ws we = (dist a we + 2 ^ 32 - dist a ws) % 2 ^ 32 := by
+      have := dist_add_add a (dist a ws) (dist a we)
+      rwa [add_dist, add_dist, Nat.mod_eq_of_lt (dist_lt _ _), Nat.mod_eq_of_lt (dist_lt _ _)]
+        at this
+    simp only [SeqNum.min, slt_eq, decide_eq_true_eq]
+    split
+    · omega
+    · rfl
+  have hd : dist ss ws = n := by rw [← h, dist_add ss (by omega)]
+  rw [h, hmin]
+  simp only [SeqNum.max, sgt_eq, decide_eq_true_eq]
+  split
+  · omega
+  · rw [dist_self]; omega
+
 /-! ## Data that fits the window -/
 
 /-- `n` bytes `off` bytes into the receive window may be received: there
@@ -280,7 +301,7 @@ theorem trimToWindow_keeps {s : Socket} {cx : Context} {src dst : IPAddr} {repr 
     cases hla : s.remoteLastAck with
     | none =>
       intro hin _
-      have := trim_empty _ _ hn hin
+      have := trim_empty _ _ hn (by simpa [finAlone] using hin)
       exact Or.inl (by simp [this])
     | some a =>
       simp only [Bool.and_eq_true, decide_eq_true_eq, and_imp, SeqNum.diff,
@@ -288,6 +309,14 @@ theorem trimToWindow_keeps {s : Socket} {cx : Context} {src dst : IPAddr} {repr 
       intro hin he hr
       replace hr := of_decide_eq_true hr
       unfold RecvFits rcvNxt
+      rcases Bool.or_eq_true_iff.mp hin with hin | hin
+      case inr =>
+        -- Only the FIN is new: no text is kept.
+        simp only [finAlone, Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq] at hin
+        obtain ⟨⟨⟨-, hfin⟩, -⟩, hend⟩ := hin
+        simp only [hfin, Bool.false_eq_true, ite_false, Nat.add_zero] at hr
+        have := trim_old a _ _ _ he hr hn hend
+        exact Or.inl (by omega)
       by_cases hoff : dist (s.remoteSeqNo.add s.rxBuffer.len)
           ((s.remoteSeqNo.add s.rxBuffer.len).max repr.seqNumber) = 0
       · refine Or.inr ⟨hs, hl, Or.inr ⟨a, hla, ?_⟩⟩

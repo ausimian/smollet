@@ -382,6 +382,55 @@ def finAfterCutText : TestM Unit := do
   checkEq "FIN: another, after a hole past the first" (finHolds t, t.localSeqNo.val, t.txBuffer.len)
     ((.closeWait, 1006, 4, []), 10004, 0)
 
+/-- A FIN is taken after text already received (#112). RFC 9293 §3.4 counts
+the FIN in the segment's length, so the segment's last sequence number is in
+the window. smoltcp measures the segment by its text, and drops it. -/
+def finAfterOldText : TestM Unit := do
+  let s := finSocket
+  let (four, _) := finSend s .psh 1001 4
+  let (a, r) := finSend four .fin 1003 2
+  checkEq "FIN: after old text, taken" (finHolds a, r.isNone) ((.closeWait, 1006, 4, []), true)
+  checkEq "FIN: after old text, acknowledged" (finAcks (a.dispatch finSoon).2)
+    (some (.none, some 1006, 60))
+  checkEq "FIN: the whole segment sent again with a FIN" (finHolds (finSend four .fin 1001 4).1)
+    (.closeWait, 1006, 4, [])
+  let (b, _) := finSend four .fin 1003 6
+  checkEq "FIN: after old text and new" (finHolds b, b.rxBuffer.contents == finText 0 8)
+    ((.closeWait, 1010, 8, []), true)
+  checkEq "FIN: before RCV.NXT, not taken" (finHolds (finSend four .fin 1001 2).1)
+    (.established, 1005, 4, [])
+  -- Text alone, already received, is still answered with an ACK.
+  let (t, r) := finSend four .psh 1003 2
+  checkEq "FIN: old text without one" (finHolds t, finAcks r)
+    ((.established, 1005, 4, []), some (.none, some 1005, 60))
+  let (h, _) := finSend s .fin 1005 2
+  let (h, _) := finSend h .psh 1001 4
+  checkEq "FIN: sent again after a hole is filled" (finHolds (finSend h .fin 1005 2).1)
+    (.closeWait, 1008, 6, [])
+  -- At a zero window the segment is not acceptable: it is answered with an
+  -- ACK, and the peer then sends its FIN alone.
+  let (full, _) := finSend s .psh 1001 64
+  let (full, _) := full.dispatch finSoon
+  let (z, r) := finSend full .fin 1063 2
+  checkEq "FIN: after old text at a zero window, not taken" (finHolds z, finAcks r)
+    ((.established, 1065, 64, []), some (.none, some 1065, 0))
+  checkEq "FIN: then alone, taken" (finHolds (finSend z .fin 1065 0).1) (.closeWait, 1066, 64, [])
+  -- After our close.
+  let (fw1, _) := four.close.dispatch cx0
+  checkEq "FIN: after old text, in FIN-WAIT-1" (finHolds (finSend fw1 .fin 1003 2).1)
+    (.closing, 1006, 4, [])
+  let (tw, _) := finSend fw1 .fin 1003 2 10002
+  checkEq "FIN: after old text, with the ACK of ours" (finHolds tw) (.timeWait, 1006, 4, [])
+  -- TIME-WAIT: the FIN again is acknowledged, and restarts it.
+  let late := { cx0 with now := ⟨5000000⟩ }
+  for (what, seq, n) in [("alone", 1005, 0), ("with its text", 1003, 2),
+      -- No peer sends this: another FIN, after what was the first.
+      ("one past it", 1004, 2)] do
+    let (t, r) := finSend tw .fin seq n 10002 late
+    checkEq s!"FIN: again in TIME-WAIT, {what}"
+      (finHolds t, t.timer == Timer.setForClose late.now, finAcks r)
+      ((.timeWait, 1006, 4, []), true, some (.none, some 1006, 60))
+
 /-- What a segment `dispatch` sent carries: its control, sequence number
 and ACK number. -/
 def sentSeg (p : Option Packet) : Option (Wire.Control × Nat × Option Nat) :=
@@ -748,6 +797,7 @@ def suite : TestM Unit := do
   edgeStays
   textAfterFin
   finAfterCutText
+  finAfterOldText
   closeInSynReceived
   windowScaleClamped
   ackOfUnsentData

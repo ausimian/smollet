@@ -174,7 +174,8 @@ def receiveWindow (s : Socket) : SeqNum × SeqNum :=
   | some _ => (start, s.advertisedEdge)
   | none => (start, start)
 
-/-- RFC 9293's segment acceptability test, as smoltcp orders its cases. The
+/-- RFC 9293's segment acceptability test, as smoltcp orders its cases, for a
+segment measured by its text alone: `finAlone` counts the FIN. The
 first case, an empty segment just before the window (a keep-alive), answers
 false as the later cases would; smoltcp has it only to log the keep-alive. -/
 def segmentInWindow (segStart segEnd winStart winEnd : SeqNum) : Bool :=
@@ -185,6 +186,23 @@ def segmentInWindow (segStart segEnd winStart winEnd : SeqNum) : Bool :=
   else if winStart == winEnd then false
   else (SeqNum.sle winStart segStart && SeqNum.slt segStart winEnd) ||
     (SeqNum.slt winStart segEnd && SeqNum.sle segEnd winEnd)
+
+/-- Whether a segment's FIN is all of it that is new: its text ends at
+RCV.NXT, where the FIN lies, in a window with room.
+
+`segmentInWindow` measures the segment by its text, as smoltcp does, and so
+puts such a segment before the window: smoltcp ignores a FIN sent again with
+text already received (#112). RFC 9293 counts the FIN in SEG.LEN (§3.4), and
+so accepts the segment for its last sequence number, the FIN's (§3.10.7.4,
+Table 6). With a zero window Table 6 accepts no segment that has a length:
+this one is answered with an ACK, after which the peer has only its FIN to
+send.
+
+Once the peer's FIN is received there is no other to take, wherever it
+lies. -/
+def finAlone (s : Socket) (repr : TcpRepr) (winStart winEnd : SeqNum) : Bool :=
+  repr.control == .fin && !s.rxFinReceived && winStart != winEnd &&
+    repr.seqNumber.add repr.payload.size == winStart
 
 /-- Trim the payload to the receive window. Returns the part to keep and its
 offset from the window's start. Out-of-window segments end processing,
@@ -206,7 +224,8 @@ def trimToWindow (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr)
     let (winStart, winEnd) := s.receiveWindow
     let segStart := repr.seqNumber
     let segEnd := repr.seqNumber.add repr.payload.size
-    if segmentInWindow segStart segEnd winStart winEnd then
+    if segmentInWindow segStart segEnd winStart winEnd ||
+        s.finAlone repr winStart winEnd then
       let overlapStart := winStart.max segStart
       let overlapEnd := winEnd.min segEnd
       let s := { s with localRxLastSeq := some repr.seqNumber }
