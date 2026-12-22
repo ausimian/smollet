@@ -206,6 +206,11 @@
   a later ACK's window ends a few bytes sooner. A scaled window is rounded
   down, so with a receive buffer of 64 KiB or more smoltcp 0.14.0 can
   refuse the last bytes of the window it offered.
+- The peer's FIN is taken only once all the text before it is received, as
+  RFC 9293 asks. When a segment's text ran past the receive window, smoltcp
+  0.14.0 cut the text and still took the FIN, so the reader was given a
+  short stream and then its end, with no error. The FIN now waits for the
+  peer to send the rest.
 - The TCP engine answers a CLOSE that changes nothing with RFC 9293's
   error (`Socket.closeErrorCheck`): "connection does not exist" in
   CLOSED, and "connection closing" in CLOSING, LAST-ACK and TIME-WAIT.
