@@ -645,6 +645,15 @@ def witnesses : List Witness := [
     actions := accepted ++ [seg 0 .fin 1005 (some 10001) "ef", seg 0 .psh 1001 (some 10001) "abcd",
       seg 0 .fin 1005 (some 10001) "ef", dispatch 20]
     rejects := none },
+  { name := "a listener forgets the MSS of a peer that sent an RST (#119)"
+    actions := [listen, seg 0 .syn 1000 none (mss := some 1400), dispatch 0,
+      seg 0 .rst 1001 (some 10001), seg 0 .syn 5000 none, dispatch 0, seg 0 .none 5001 (some 10001)]
+    rejects := none },
+  { name := "a listener forgets that MSS on an MSS of 0 too"
+    actions := [listen, seg 0 .syn 1000 none (mss := some 1400), dispatch 0,
+      seg 0 .rst 1001 (some 10001), seg 0 .syn 5000 none (mss := some 0), dispatch 0,
+      seg 0 .none 5001 (some 10001)]
+    rejects := none },
   { name := "a FIN before text already held is not taken"
     actions := accepted ++ [seg 0 .psh 1005 (some 10001) "ef", seg 0 .fin 1001 (some 10001) "abcd",
       dispatch 20]

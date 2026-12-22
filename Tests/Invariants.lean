@@ -787,6 +787,27 @@ def resetAtSndNxt : TestM Unit := do
   checkEq "RST SEQ: SYN-SENT" ([a.abort, a.close, b.abort, b.close].map (rst · cx0))
     (List.replicate 4 (some (.rst, 10001)))
 
+/-- A SYN with no MSS option, or one of 0, gives the default MSS, whatever an
+earlier peer of the listener sent (#119). RFC 9293 §3.7.1: "If an MSS Option
+is not received at connection setup, TCP implementations MUST assume a default
+send MSS of 536" (MUST-15). -/
+def mssForgottenByListener : TestM Unit := do
+  let .ok l := (Socket.new 64 2048).listen { port := 80 } | check "relisten MSS: listen" false
+  let syn (mss : Option UInt16) := { seg .syn 1000 none .empty with maxSegSize := mss }
+  let (l, _) := l.process cx0 peer here (syn (some 1400))
+  let (l, _) := l.dispatch cx0
+  checkEq "relisten MSS: the first peer's" (l.state, l.remoteMss) (.synReceived, 1400)
+  let (l, _) := l.process cx0 peer here (seg .rst 1001 (some 10001) .empty)
+  checkEq "relisten MSS: back in LISTEN" l.state .listen
+  for (what, mss) in [("no option", none), ("an MSS of 0", some 0)] do
+    let (s, _) := l.process cx0 peer here (syn mss)
+    checkEq s!"relisten MSS: {what}" (s.state, s.remoteMss) (.synReceived, 536)
+    let (s, _) := s.dispatch cx0
+    let (s, _) := s.process cx0 peer here (seg .none 1001 (some 10001) .empty)
+    let .ok (s, _) := s.sendSlice ("".pushn 'a' 700).toUTF8 | check "relisten MSS: send" false
+    checkEq s!"relisten MSS: {what}, the text sent"
+      ((s.dispatch cx0).2.map (·.segment.payload.size)) (some 536)
+
 def suite : TestM Unit := do
   check "a new socket satisfies the invariants" (Socket.new 64 64).broken.isEmpty
     s!"breaks {(Socket.new 64 64).broken}"
@@ -806,6 +827,7 @@ def suite : TestM Unit := do
   abortInClosed
   openInTimeWait
   resetAtSndNxt
+  mssForgottenByListener
   for set in featureSets do checkSet set
 
 end Smollet.Tests.Invariants

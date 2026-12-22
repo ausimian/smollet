@@ -82,8 +82,8 @@ theorem takeMss_frame :
       (s.takeMss repr).remoteWinScale = s.remoteWinScale ∧
       (s.takeMss repr).remoteMss =
         (match repr.maxSegSize with
-         | some m => if m == 0 then s.remoteMss else max m.toNat minRemoteMss
-         | none => s.remoteMss) := by
+         | some m => if m == 0 then defaultMss else max m.toNat minRemoteMss
+         | none => defaultMss) := by
   unfold takeMss
   split <;> (try split) <;> simp_all
 
@@ -102,8 +102,8 @@ theorem takeMss_frame :
 theorem takeMss_remoteMss :
     (s.takeMss repr).remoteMss =
       (match repr.maxSegSize with
-       | some m => if m == 0 then s.remoteMss else max m.toNat minRemoteMss
-       | none => s.remoteMss) :=
+       | some m => if m == 0 then defaultMss else max m.toNat minRemoteMss
+       | none => defaultMss) :=
   (s.takeMss_frame repr).2.2.2.2
 
 /-! ## `takeAck` -/
