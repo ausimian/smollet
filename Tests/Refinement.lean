@@ -479,12 +479,30 @@ def witnesses : List Witness := [
       [sendText 0 "abcdef", dispatch 0, seg 0 .none 1001 (some 10001) (wnd := 2),
        dispatch 2000, seg 2000 .none 5000 (some 10001)]
     rejects := some (8, "refuses send ACK in ESTABLISHED") },
-  { name := "MAY-12: an ACK just below SND.UNA drops the segment's text"
+  { name := "MAY-12: an ACK just below SND.UNA is ignored, and the segment's text taken"
     actions := accepted ++
       [sendText 0 "abc", dispatch 0, seg 0 .none 1001 (some 10004),
-       seg 0 .psh 1001 (some 10001) "xy"]
-    rejects := some (7, "SEGMENT ARRIVES ACK+text in ESTABLISHED: not related by RCV.NXT, RCV.WND, \
-      received") },
+       seg 0 .psh 1001 (some 10001) "xy", seg 0 .psh 1003 (some 10001) "z" (wnd := 5),
+       dispatch 0]
+    rejects := none },
+  { name := "MAY-12: an ACK more than MAX.SND.WND below SND.UNA drops the segment, answered with an ACK"
+    actions := accepted ++
+      [sendText 0 "abc", dispatch 0, seg 0 .none 1001 (some 10004) (wnd := 10),
+       seg 0 .psh 1001 (some 9003) "xy", seg 0 .psh 1001 (some 9004) "xy", dispatch 0]
+    rejects := none },
+  { name := "an old ACK in each state after our close is ignored"
+    actions := accepted ++ [call 0 "close", dispatch 0, seg 0 .psh 1001 (some 10000) "ab",
+      seg 0 .none 1003 (some 10002), seg 0 .psh 1003 (some 10001) "cd",
+      seg 0 .fin 1005 (some 10001), seg 0 .none 1006 (some 10001)]
+    rejects := none },
+  { name := "an old ACK in CLOSING and in LAST-ACK is ignored"
+    actions := closing ++ [seg 0 .none 1002 (some 10000), seg 0 .none 1002 (some 10002), call 0 "reset"] ++
+      lastAck ++ [dispatch 0, seg 0 .none 1002 (some 10000), seg 0 .none 1002 (some 10002)]
+    rejects := none },
+  { name := "a segment out of the window with an old ACK draws an ACK"
+    actions := accepted ++
+      [sendText 0 "abc", dispatch 0, seg 0 .none 1001 (some 10004), seg 0 .psh 900 (some 10001) "xy"]
+    rejects := none },
   { name := "the receive window is the last edge advertised, not the furthest"
     engine := engine 131072 64
     actions := accepted (some 0) ++ [dispatch 0, seg 0 .psh 1001 (some 10001) "a", dispatch 20]
@@ -515,9 +533,12 @@ def witnesses : List Witness := [
   { name := "check order: in ESTABLISHED, an ACK past SND.NXT out of the window draws an ACK"
     actions := accepted ++ [seg 0 .none 900000 (some 20000)]
     rejects := none },
-  { name := "check order: in TIME-WAIT, the peer's FIN again with an old ACK leaves the timer"
+  { name := "check order: in TIME-WAIT, the peer's FIN again with an old ACK restarts the timer"
     actions := timeWait ++ [seg 5000 .fin 1001 (some 10001)]
-    rejects := some (7, "SEGMENT ARRIVES FIN,ACK in TIME-WAIT: not related by TIME-WAIT") },
+    rejects := none },
+  { name := "check order: in TIME-WAIT, the peer's FIN again with an ACK below MAY-12's leaves the timer"
+    actions := timeWait ++ [seg 5000 .fin 1001 (some 9001)]
+    rejects := some (7, "SEGMENT ARRIVES FIN,ACK, then send ACK in TIME-WAIT: not related by TIME-WAIT") },
   { name := "check order: in TIME-WAIT, the peer's FIN again with no ACK leaves the timer"
     actions := timeWait ++ [seg 5000 .fin 1001 none]
     rejects := some (7, "SEGMENT ARRIVES FIN in TIME-WAIT: not related by TIME-WAIT") },
@@ -639,7 +660,7 @@ def relationBites : TestM Unit := do
     ("SND.UNA", { t with sndUna := t.sndUna.add 1 }),
     ("SND.NXT", { t with sndNxt := t.sndNxt.add 1 }),
     ("SND.WND, SND.WL1, SND.WL2", { t with sndWnd := some 7 }),
-    ("MAX.SND.WND", { t with maxSndWnd := 0 }),
+    ("MAX.SND.WND", { t with maxSndWnd := t.maxSndWnd + 1 }),
     ("RCV.NXT", { t with rcvNxt := t.rcvNxt.add 1 }),
     ("RCV.WND", { t with rcvWnd := t.rcvWnd + 1 }),
     ("received", { t with received := t.received ++ [0] }),
@@ -663,6 +684,9 @@ def relationBites : TestM Unit := do
     | .error err => check s!"relation: the trace to {what} is followed" false err
   let synRcvd := [listen, seg 0 .syn 1000 none, dispatch 0]
   inState "in SYN-RECEIVED" synRcvd "passive or active" fun _ t => { t with origin := .active }
+  -- Before the spec has taken a window, the next step still reads it.
+  inState "in SYN-RECEIVED" synRcvd "MAX.SND.WND" fun _ t => { t with maxSndWnd := 0 }
+  inState "in SYN-SENT" [connect, dispatch 0] "MAX.SND.WND" fun _ t => { t with maxSndWnd := 7 }
   inState "in SYN-RECEIVED" synRcvd "ISS" fun _ t => { t with iss := t.iss.add 1 }
   inState "in TIME-WAIT" timeWait "TIME-WAIT" fun _ t =>
     { t with timeWaitFrom := t.timeWaitFrom + Duration.ofMillis 1 }

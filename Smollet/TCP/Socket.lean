@@ -45,6 +45,9 @@ generator) is an explicit `Context` input here.
   the peer's window only from a segment no older than the one it last
   took it from, as RFC 9293 §3.10.7.4 asks, where smoltcp takes it from
   every acceptable segment (#86).
+- The socket records MAX.SND.WND (`maxSndWnd`), the largest window taken
+  from the peer. It ignores an ACK up to that far below SND.UNA and takes
+  the segment's text, where smoltcp drops the segment (#99).
 -/
 
 namespace Smollet.TCP
@@ -299,6 +302,11 @@ to SND.UNA, so it can be below what has been sent (`sndMax`). -/
   sndWl1 : SeqNum
   /-- SND.WL2: the acknowledgement number of that segment (#86). -/
   sndWl2 : SeqNum
+  /-- MAX.SND.WND: the largest window taken from the peer on this
+  connection, scaled. An ACK further than this below SND.UNA is
+  unacceptable. Not in smoltcp, which drops a segment with any ACK below
+  SND.UNA (#99, `checkAck`). -/
+  maxSndWnd : Nat
   /-- The peer's window scale, if it offered one. -/
   remoteWinScale : Option UInt8
   remoteHasSack : Bool
@@ -364,6 +372,7 @@ def new (rxCapacity txCapacity : Nat) : Socket where
   remoteWinLen := 0
   sndWl1 := ⟨0⟩
   sndWl2 := ⟨0⟩
+  maxSndWnd := 0
   remoteWinScale := none
   remoteHasSack := false
   remoteMss := defaultMss
@@ -488,6 +497,7 @@ def reset (s : Socket) : Socket :=
     remoteWinLen := 0
     sndWl1 := ⟨0⟩
     sndWl2 := ⟨0⟩
+    maxSndWnd := 0
     remoteWinScale := none
     remoteWinShift := winShiftFor s.rxBuffer.capacity
     remoteMss := defaultMss

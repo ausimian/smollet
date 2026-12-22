@@ -139,10 +139,9 @@ TCB. The other 162 start from a socket a test broke, which `Refines`, as
 it includes the invariants, relates to no TCB; they are skipped, as the
 invariant check counts them. Engine traces from `Socket.new` witness the
 departures no vector shows. Seven are kept as relaxations (ADR 0019 to
-ADR 0025), three are engine bugs filed (#98, #99, #100), and five are
-fixed in `m4` (#102, #103, #105, #106, #107). The rest of
-the departures the test lists are neither relaxations nor fixed until #94
-settles them.
+ADR 0025), two are engine bugs filed (#98, #100), and six are fixed in
+`m4` (#99, #102, #103, #105, #106, #107). The rest of the departures
+the test lists are neither relaxations nor fixed until #94 settles them.
 
 The check is weaker than a proof. Of the steps followed, 242
 in each set show no label, and most runs between seeds are a step or
