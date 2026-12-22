@@ -626,10 +626,24 @@ def witnesses : List Witness := [
     actions := timeWait ++ [seg 5000 .fin 1002 (some 10002)]
     rejects := some (7, "SEGMENT ARRIVES FIN,ACK in TIME-WAIT: not related by RCV.NXT, RCV.WND, \
       TIME-WAIT") },
+  { name := "a FIN after text already received is taken (#112)"
+    actions := accepted ++ [seg 0 .psh 1001 (some 10001) "abcd", seg 0 .fin 1003 (some 10001) "cd",
+      dispatch 20, recvSlice 20 8]
+    rejects := none },
+  { name := "a FIN after text already received, in FIN-WAIT-1 and FIN-WAIT-2"
+    actions := accepted ++ [seg 0 .psh 1001 (some 10001) "abcd", call 0 "close", dispatch 0,
+      seg 0 .fin 1003 (some 10001) "cd", call 0 "reset"] ++ accepted ++
+      [seg 0 .psh 1001 (some 10001) "abcd", call 0 "close", dispatch 0, seg 0 .none 1005 (some 10002),
+       seg 0 .fin 1003 (some 10002) "cd", seg 5000 .fin 1003 (some 10002) "cd", dispatch 245000]
+    rejects := none },
   { name := "a FIN whose text is cut to the window waits for the rest (#115)"
     actions := accepted ++ [seg 0 .fin 1001 (some 10001) ("".pushn 'a' 64 ++ "b"), dispatch 20,
       recvSlice 20 64, dispatch 20, seg 20 .fin 1001 (some 10001) ("".pushn 'a' 64 ++ "b"),
       dispatch 40, recvSlice 40 64]
+    rejects := none },
+  { name := "a FIN after a hole is taken sent again, its text received"
+    actions := accepted ++ [seg 0 .fin 1005 (some 10001) "ef", seg 0 .psh 1001 (some 10001) "abcd",
+      seg 0 .fin 1005 (some 10001) "ef", dispatch 20]
     rejects := none },
   { name := "a FIN before text already held is not taken"
     actions := accepted ++ [seg 0 .psh 1005 (some 10001) "ef", seg 0 .fin 1001 (some 10001) "abcd",
@@ -640,6 +654,10 @@ def witnesses : List Witness := [
       seg 0 .fin 1002 (some 10004) "xy"]
     rejects := some (7, "SEGMENT ARRIVES FIN,ACK+text in CLOSE-WAIT: not related by SND.UNA, \
       SND.WND, SND.WL1, SND.WL2, send queue") },
+  { name := "a FIN after text already received, at a zero window, is dropped"
+    actions := accepted ++ [seg 0 .psh 1001 (some 10001) ("".pushn 'a' 64), dispatch 20,
+      seg 20 .fin 1063 (some 10001) "aa"]
+    rejects := none },
   { name := "a FIN just past a full window, none of its text cut, is taken"
     actions := accepted ++ [seg 0 .fin 1001 (some 10001) ("".pushn 'a' 64)]
     rejects := some (4, "SEGMENT ARRIVES FIN,ACK+text in ESTABLISHED: not related by state, RCV.NXT, \

@@ -241,11 +241,14 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
     (RFC 7323 §2.4, a MUST), where smoltcp takes the last ACK's edge,
     which a scaled window's rounding can put a few bytes back. ADR 0010
     is amended. No vector step changes.
-20. Merged: #115. The peer's FIN is taken only if it lies at
+20. Merged: #112 and #115. The peer's FIN is taken only if it lies at
     RCV.NXT once its segment's text is queued (`Socket.finInOrder`), so not
     when that text was cut to the window, where smoltcp takes it and the
-    data cut is lost. A FIN just past the window's edge, with no text cut,
-    is taken as before (#94, slice 5). No vector step changes.
+    data cut is lost. A segment whose FIN alone is new is accepted
+    (`Socket.finAlone`), where smoltcp measures it by its text and drops
+    it; with a zero window it is still refused, and answered with an ACK.
+    A FIN just past the window's edge, with no text cut, is taken as before
+    (#94, slice 5). No vector step changes.
 
 M4 (refinement against RFC 9293, ADR 0017, #94) is under way on the
 `m4` branch, in six slices, each its own PR into `m4`; `m4` merges to
