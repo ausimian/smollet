@@ -36,7 +36,7 @@ theorem step_openActive {le r : Endpoint} {iss : SeqNum} (h : t.state = .closed)
     Step rs t ⟨now, .openActive le (some r) iss (.ok ())⟩
       { state := .synSent, origin := .active,
         localSocket := { addr := some le.addr, port := le.port }, remote := some r,
-        iss, sndUna := iss, sndNxt := iss.add 1, sndMss := defaultSendMss r.addr,
+        iss, sndUna := iss, sndNxt := iss, sndMss := defaultSendMss r.addr,
         owed := t.owed } := by
   simp [Step, next, Tcb.openActive, h]
 

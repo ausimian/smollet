@@ -113,31 +113,39 @@ def sentFlags : State → Bool × Bool
   | .finWait1 | .lastAck | .closing => (false, true)
   | _ => (false, false)
 
+/-- Whether `a` acknowledges our SYN, in SYN-SENT and SYN-RECEIVED: it is
+ISS + 1, and the SYN has gone (`sndMax`). smoltcp does not ask the second, and
+takes an ACK that arrives before our SYN has gone, which a peer can only
+have guessed (#120). RFC 9293 §3.5.2: if "the incoming segment acknowledges something
+not yet sent (the segment carries an unacceptable ACK) ... a reset is sent". -/
+def acksSyn (s : Socket) (a : SeqNum) : Bool :=
+  a == s.localSeqNo.add 1 && s.sndMax != s.localSeqNo
+
 /-- Reject unacceptable acknowledgements. -/
 def checkAck (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr) :
     Except Outcome Unit :=
   let (sentSyn, sentFin) := sentFlags s.state
-  let synAck := s.localSeqNo.add 1
   match s.state, repr.control, repr.ackNumber with
   -- An RST answering our SYN must acknowledge it.
   | .synSent, .rst, none => throw (s, none)
-  | .synSent, .rst, some a => if a != synAck then throw (s, none) else pure ()
+  | .synSent, .rst, some a => if !s.acksSyn a then throw (s, none) else pure ()
   -- Any other RST need only be in the window.
   | _, .rst, _ => pure ()
   | .listen, _, none => pure ()
   -- `accepts` rules this out; smoltcp has `unreachable!()` here.
   | .listen, _, some _ => throw (s, none)
-  | .synSent, .syn, some a => if a != synAck then throw (s, some (rstReply src dst repr)) else pure ()
+  | .synSent, .syn, some a =>
+    if !s.acksSyn a then throw (s, some (rstReply src dst repr)) else pure ()
   -- Simultaneous open.
   | .synSent, .syn, none => pure ()
   -- A bare ACK of our SYN is ignored, as Linux does; any other ACK is reset.
   | .synSent, .none, some a =>
-    if a == synAck then throw (s, none) else throw (s, some (rstReply src dst repr))
+    if s.acksSyn a then throw (s, none) else throw (s, some (rstReply src dst repr))
   | .synSent, _, _ => throw (s, none)
   -- Everything after the first SYN must carry an ACK.
   | _, _, none => throw (s, none)
   | .synReceived, _, some a =>
-    if a != synAck then throw (s, some (rstReply src dst repr)) else pure ()
+    if !s.acksSyn a then throw (s, some (rstReply src dst repr)) else pure ()
   -- An ACK must be for something sent: no more than SND.UNA plus everything
   -- queued and our FIN. One below SND.UNA is an old duplicate, as a segment
   -- that was overtaken by a later one carries: `takeAck` ignores it, and the
@@ -293,6 +301,13 @@ def takeSynOptions (s : Socket) (repr : TcpRepr) : Socket :=
     remoteWinShift := if repr.windowScale.isNone then 0 else s.remoteWinShift
     timestampsEnabled := if repr.timestamp.isNone then false else s.timestampsEnabled }
 
+/-- Where sending resumes once the peer's SYN is taken in SYN-SENT: after our
+SYN, unless the peer's is a simultaneous open's and ours has not gone. smoltcp
+resumes after our SYN whether it has gone or not. -/
+def resumeAfterSyn (s : Socket) (repr : TcpRepr) : SeqNum :=
+  if repr.ackNumber.isNone && s.sndMax == s.localSeqNo then s.localSeqNo
+  else s.localSeqNo.add 1
+
 /-- Validate the segment against the state and make the transition. -/
 def transition (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr)
     (control : Control) (ackLen : Nat) (ackOfFin : Bool) : Except Outcome Socket :=
@@ -339,14 +354,14 @@ def transition (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr)
   -- SYN|ACK completes our open; a bare SYN is a simultaneous open.
   -- smoltcp records the peer's SYN as the last ACK sent, so that an ACK is
   -- owed (`ackToTransmit`). Our SYN's window, unscaled, runs from the byte
-  -- after the peer's SYN; our SYN may not have gone yet, and then the window
-  -- is the 0 that `reset` left (ADR 0010).
+  -- after the peer's SYN. In a simultaneous open our SYN may not have gone
+  -- yet: then the window is the 0 that `reset` left (ADR 0010), and our
+  -- SYN|ACK is still to go from the ISS.
   | .synSent, .syn =>
     let s := (s.takeMss repr).takeSynOptions repr
     pure { s with
       remoteSeqNo := repr.seqNumber.add 1
-      remoteLastSeq := s.localSeqNo.add 1
-      sndMax := s.localSeqNo.add 1
+      remoteLastSeq := s.resumeAfterSyn repr
       remoteLastAck := some repr.seqNumber
       advertisedEdge := (repr.seqNumber.add 1).add s.remoteLastWin.toNat
       state := if repr.ackNumber.isSome then .established else .synReceived }

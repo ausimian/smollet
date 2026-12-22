@@ -22,8 +22,8 @@ The map, by the field comments of `Socket`:
   on, which tells a passive open from an active one (MUST-11);
 - SND.UNA is `localSeqNo`, and SND.NXT is `sndMax`, with `remoteLastSeq`,
   where sending resumes, between them. While our SYN is unacknowledged,
-  SND.UNA is the ISS and SND.NXT the ISS + 1, which the RFC sets at OPEN:
-  `sndMax` is the ISS until the SYN has gone;
+  SND.UNA is the ISS, and SND.NXT the ISS until the SYN has gone and then
+  the ISS + 1;
 - SND.WND is `remoteWinLen`, and SND.WL1 and SND.WL2 are `sndWl1` and
   `sndWl2`, once the spec has taken a window; MAX.SND.WND is `maxSndWnd`,
   before then too, as taking the first window reads it;
@@ -124,9 +124,8 @@ def related (s : Socket) (t : Spec.Tcb) : List (String × Bool) :=
    ("SND.UNA", !conn || s.state == .listen || t.sndUna == s.localSeqNo),
    ("SND.NXT",
      !conn || s.state == .listen ||
-       if s.synAcked then t.sndNxt == s.sndMax
-       else t.sndNxt == s.localSeqNo.add 1 &&
-         (s.sndMax == s.localSeqNo || s.sndMax == s.localSeqNo.add 1)),
+       t.sndNxt == s.sndMax &&
+         (s.synAcked || s.sndMax == s.localSeqNo || s.sndMax == s.localSeqNo.add 1)),
    ("SND.UNA ≤ remoteLastSeq ≤ SND.NXT",
      !conn || s.state == .listen ||
        SeqNum.sle s.localSeqNo s.remoteLastSeq && SeqNum.sle s.remoteLastSeq s.sndMax),
@@ -190,7 +189,7 @@ def seed (s : Socket) : Tcb :=
     iss := s.localSeqNo
     irs := s.remoteSeqNo.sub 1
     sndUna := s.localSeqNo
-    sndNxt := if s.synAcked then s.sndMax else s.localSeqNo.add 1
+    sndNxt := s.sndMax
     sndWnd :=
       if s.synAcked && s.state != .listen then some s.remoteWinLen
       else if s.state == .synReceived && s.origin == .active then some s.remoteWinLen

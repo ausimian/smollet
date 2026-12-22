@@ -152,7 +152,7 @@ theorem checkAck_ok {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpRe
   repeat' split at h
   all_goals try simp only [throw, throwThe, MonadExceptOf.throw, reduceCtorEq] at h
   all_goals unfold CheckOk
-  all_goals first | (simp_all; done) | skip
+  all_goals first | (simp_all [acksSyn]; done) | skip
   all_goals
     rename_i a ha hlis hss hsr _ _ _ _ _ hfst hfin hmax _
     have hd := dist_lt s.localSeqNo a
@@ -248,6 +248,12 @@ theorem takeMss_send (s : Socket) (repr : TcpRepr) :
     (s.takeMss repr).localSeqNo = s.localSeqNo ∧ (s.takeMss repr).remoteLastSeq = s.remoteLastSeq := by
   unfold takeMss
   split <;> (try split) <;> exact ⟨rfl, rfl⟩
+
+/-- After the peer's SYN in SYN-SENT, at most our SYN is in flight. -/
+theorem resumeAfterSyn_dist (s : Socket) (repr : TcpRepr) :
+    dist s.localSeqNo (s.resumeAfterSyn repr) ≤ 1 := by
+  unfold resumeAfterSyn
+  split <;> simp [dist_self, dist_self_add]
 
 /-- Once synchronized, taking an acceptable ACK keeps the bound, in any state
 whose allowance for our FIN is no smaller, or once the peer is forgotten. -/
@@ -360,10 +366,14 @@ theorem transition_send {s : Socket} {cx : Context} {src dst : IPAddr} {repr : T
     rcases ha with ha | ha
     · obtain ⟨hu', hn'⟩ := takeAck_none _ cx repr 0 (currentAck_none ha)
       rw [hu', hn']
-      simp [ha, takeSynOptions, hu, controlAllowance, mayHaveSynInFlight, mayHaveFinSent,
-        dist_self_add]
+      have hd := resumeAfterSyn_dist ((s.takeMss repr).takeSynOptions repr) repr
+      generalize ((s.takeMss repr).takeSynOptions repr).resumeAfterSyn repr = q at hd ⊢
+      simp only [takeSynOptions, hu] at hd
+      simp only [takeSynOptions, hu]
+      refine Nat.le_trans hd ?_
+      simp [ha, controlAllowance, mayHaveSynInFlight, mayHaveFinSent]
     · rw [(takeAck_syn cx 0 ha _ ?_).1, (takeAck_syn cx 0 ha _ ?_).2]
-      · simp [takeSynOptions, hu, slt_irrefl, dist_self]
+      · simp [takeSynOptions, resumeAfterSyn, ha, hu, slt_irrefl, dist_self]
       · exact hu
       · exact hu
   -- SYN-RECEIVED: the ACK of our SYN, which frees nothing.

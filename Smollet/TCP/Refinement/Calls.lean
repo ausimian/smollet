@@ -62,13 +62,6 @@ theorem oweReset_owed (h : RelatedParts s t) {tp : Tuple} (htp : s.tuple = some 
 theorem oweReset_received (seq : SeqNum) : (t.oweReset seq).received = t.received := by
   simp only [Tcb.oweReset]; split <;> rfl
 
-/-- The spec's SND.NXT is the sequence number an abandoned connection's RST
-goes at. -/
-theorem sndNxt_eq_resetSeq (h : RelatedParts s t) (hc : s.state ≠ .closed)
-    (hl : s.state ≠ .listen) : t.sndNxt = s.resetSeq := by
-  have hn := h.sndNxt hc hl
-  cases hs : s.state <;> simp_all [resetSeq, Socket.synAcked]
-
 /-- CLOSE in ESTABLISHED and CLOSE-WAIT changes the state alone. -/
 theorem finQueued (h : RelatedParts s t) (hs : s.state = .established ∨ s.state = .closeWait)
     {st : State} (hst : st = .finWait1 ∨ st = .lastAck)
@@ -397,8 +390,7 @@ theorem refines_close (hcap : s.txBuffer.capacity ≤ 2 ^ 30) (h : s.Refines t)
   simp only [closeErrorCheck] at hl
   cases hs : s.state <;> simp only [hs, State.toSpec] at hts <;> simp only [hs, reduceCtorEq] at hl
   case listen =>
-    have hcl : s.close = { s with state := .closed, sndMax := s.resetSeq } := by
-      simp only [close, hs]
+    have hcl : s.close = { s with state := .closed } := by simp only [close, hs]
     rw [hcl] at hi ⊢
     have ht : s.tuple = none := by
       have := hr.tupleMatches
@@ -408,8 +400,7 @@ theorem refines_close (hcap : s.txBuffer.capacity ≤ 2 ^ 30) (h : s.Refines t)
     · exact (hnil.mpr (hr.received_nil (.inl hs))).symm
     · simp [abortReset, ht]
   case synSent =>
-    have hcl : s.close = { s with state := .closed, sndMax := s.resetSeq } := by
-      simp only [close, hs]
+    have hcl : s.close = { s with state := .closed } := by simp only [close, hs]
     rw [hcl] at hi ⊢
     have hc : s.state ≠ .closed := by simp [hs]
     have hlis : s.state ≠ .listen := by simp [hs]
@@ -418,7 +409,7 @@ theorem refines_close (hcap : s.txBuffer.capacity ≤ 2 ^ 30) (h : s.Refines t)
       (Spec.step_close_synSent (by decide) hts)
     · exact (hnil.mpr (hr.received_nil (.inr (.inl hs)))).symm
     · simp [abortReset, htp, Tcb.deleted, hr.oweReset_owed htp hc hlis,
-        hr.sndNxt_eq_resetSeq hc hlis, rcvNxt]
+        (hr.sndNxt hc hlis).1, rcvNxt]
   case synReceived =>
     have hcl : s.close = { s with closeQueued := true } := by simp only [close, hs]
     rw [hcl] at hi ⊢
@@ -470,7 +461,7 @@ theorem refines_abort (hcap : s.txBuffer.capacity ≤ 2 ^ 30) (h : s.Refines t)
         (by rw [hr.state]; cases hs : s.state <;> simp_all [State.toSpec]))
     · simp only [Tcb.deletedKeepingUnread, RelatedParts.oweReset_received, hr.received, abort]
     · simp [abortReset, abort, htp, Tcb.deletedKeepingUnread, hr.oweReset_owed htp hc hlis,
-        hr.sndNxt_eq_resetSeq hc hlis, rcvNxt]
+        (hr.sndNxt hc hlis).1, rcvNxt]
 
 theorem refines_abortError {e : AbortError} (h : s.Refines t)
     (hl : s.abortErrorCheck = .error e) :

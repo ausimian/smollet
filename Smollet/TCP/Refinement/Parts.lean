@@ -34,9 +34,8 @@ structure RelatedParts (s : Socket) (t : Spec.Tcb) : Prop where
   iss : s.state ≠ .closed → s.synAcked = false → t.iss = s.localSeqNo
   sndUna : s.state ≠ .closed → s.state ≠ .listen → t.sndUna = s.localSeqNo
   sndNxt : s.state ≠ .closed → s.state ≠ .listen →
-    if s.synAcked = true then t.sndNxt = s.sndMax
-    else t.sndNxt = s.localSeqNo.add 1 ∧
-      (s.sndMax = s.localSeqNo ∨ s.sndMax = s.localSeqNo.add 1)
+    t.sndNxt = s.sndMax ∧
+      (s.synAcked = true ∨ s.sndMax = s.localSeqNo ∨ s.sndMax = s.localSeqNo.add 1)
   sending : s.state ≠ .closed → s.state ≠ .listen →
     SeqNum.sle s.localSeqNo s.remoteLastSeq = true ∧ SeqNum.sle s.remoteLastSeq s.sndMax = true
   sndWnd : match t.sndWnd with
@@ -60,18 +59,11 @@ structure RelatedParts (s : Socket) (t : Spec.Tcb) : Prop where
   invariants : s.invariants.all (·.2) = true
 
 theorem refines_iff {s : Socket} {t : Spec.Tcb} : s.Refines t ↔ RelatedParts s t := by
-  have hx : (if s.synAcked then t.sndNxt == s.sndMax
-      else t.sndNxt == s.localSeqNo.add 1 &&
-        (s.sndMax == s.localSeqNo || s.sndMax == s.localSeqNo.add 1)) = true ↔
-      (if s.synAcked = true then t.sndNxt = s.sndMax
-      else t.sndNxt = s.localSeqNo.add 1 ∧
-        (s.sndMax = s.localSeqNo ∨ s.sndMax = s.localSeqNo.add 1)) := by
-    split <;> simp
   have hi : (s.invariants.map fun (name, ok) => (s!"invariant: {name}", ok)).all (·.2) =
       s.invariants.all (·.2) := by
     simp [List.all_map, Function.comp_def]
   simp only [Refines, related, List.all_append, hi, List.all_cons, List.all_nil, Bool.and_true,
-    Bool.and_eq_true, Bool.or_eq_true, hx]
+    Bool.and_eq_true, Bool.or_eq_true]
   constructor
   · rintro ⟨⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19,
       h20, h21⟩, h22⟩
