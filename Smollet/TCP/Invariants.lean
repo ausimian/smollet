@@ -81,7 +81,7 @@ def sendSequence (s : Socket) : Bool :=
 def rcvNxt (s : Socket) : SeqNum := s.remoteSeqNo.add s.rxBuffer.len
 
 /-- No ACK sent is beyond what has been received, and RCV.NXT is not past
-the right edge last advertised, but for the peer's FIN taken at it.
+the furthest right edge advertised, but for the peer's FIN taken at it.
 Measured from the last ACK sent: RCV.NXT is no further than the edge, or
 one further after the FIN, and the edge is under 2³⁰ bytes on, as a window
 scale of at most 14 keeps it. In SYN-SENT nothing has been received yet.
@@ -94,9 +94,10 @@ def receiveSequence (s : Socket) : Bool :=
     lastAck.dist s.advertisedEdge ≤ 2 ^ 30 &&
       lastAck.dist s.rcvNxt ≤ lastAck.dist s.advertisedEdge + (if s.rxFinReceived then 1 else 0)
 
-/-- The window last advertised fits the receive buffer's free space, so data
-accepted inside it can always be written. smoltcp asserts as much when it
-writes a segment's payload (`len_written == payload_len`).
+/-- The window advertised, up to its furthest right edge, fits the receive
+buffer's free space, so data accepted inside it can always be written.
+smoltcp asserts as much when it writes a segment's payload
+(`len_written == payload_len`).
 
 smoltcp breaks this. A SYN's window goes unscaled (RFC 7323), but smoltcp
 scales it to find the window's right edge, so until its next ACK a socket

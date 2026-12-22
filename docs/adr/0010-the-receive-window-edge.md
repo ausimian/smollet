@@ -6,6 +6,9 @@ Accepted. Departs from smoltcp 0.14.0, which ADR 0002 makes the
 behavioural reference, where its behaviour is wrong: the first such
 departure. ADR 0002 stands everywhere else.
 
+Amended 2026-12-22 (#100): the edge recorded is the furthest advertised on
+the connection, not the last ACK's. See "The furthest edge" below.
+
 ## Context
 
 The receive window runs from RCV.NXT to the right edge last advertised:
@@ -75,6 +78,21 @@ believes the peer already knows the larger window, and the peer stays at
 edges differ in what is accepted or sent, so all 242 sockets still replay
 exactly. The tests that pinned smoltcp's behaviour now pin the fix, the
 window update included (`Tests/Invariants.lean`).
+
+**The furthest edge (#100).** A scaled window rounds down, so an ACK
+sent after data arrives can put the edge up to `2ⁿ − 1` bytes before the
+one before it. Recording the last ACK's edge, as smoltcp works it out,
+refused those bytes, though an earlier ACK allowed them. RFC 7323 §2.4:
+"The receiver MUST honor, as in window, any segment that would have been
+in window for any <ACK> sent by the receiver." So an ACK moves the edge
+right only (`Socket.edgeAfter`), within one connection. The edge is
+still inside the buffer's free space, as every edge ends there or
+before. The windows sent are worked out as before. What is left of the
+last window can read one unit of the scale larger, so a window update,
+which waits for the window to double, can go slightly later. No vector
+step changes. The ACKs that zero-window probes and keep-alives carry do
+not set the edge, as in smoltcp, though the same sentence covers them;
+that is not settled here.
 
 ## Consequences
 

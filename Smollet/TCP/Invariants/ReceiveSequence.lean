@@ -4,8 +4,8 @@ import Smollet.Storage.AssemblerWellFormed
 /-!
 # Receive sequence numbers stay consistent
 
-Every step keeps RCV.NXT between the last ACK sent and the right edge last
-advertised, but for the peer's FIN (`receiveSequence`), given that the
+Every step keeps RCV.NXT between the last ACK sent and the furthest right
+edge advertised, but for the peer's FIN (`receiveSequence`), given that the
 window scales are in range and the peer's FIN is received in exactly the
 states after it.
 
@@ -86,6 +86,29 @@ def RecvFits (s : Socket) (off n : Nat) : Prop :=
   n = 0 ∨ s.state ≠ .synSent ∧ s.state ≠ .listen ∧ (off ≠ 0 ∨ ∃ a, s.remoteLastAck = some a ∧
     a.dist s.rcvNxt + n ≤ a.dist s.advertisedEdge + (if s.rxFinReceived then 1 else 0))
 
+/-! ## The edge after an ACK -/
+
+/-- Measured from the ACK, the edge is the window's end or an earlier edge
+further on, within 2³⁰ bytes and the buffer's free space. -/
+theorem edgeAfter_eq (s : Socket) (ack : SeqNum) (win : Nat) :
+    ∃ k, s.edgeAfter ack win = ack.add k ∧ win ≤ k ∧
+      (k = win ∨ k ≤ 2 ^ 30 ∧ k ≤ s.rxBuffer.window) := by
+  unfold edgeAfter
+  dsimp only
+  split
+  · rename_i h
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+    exact ⟨_, eq_add_dist .., by omega, Or.inr (by omega)⟩
+  · exact ⟨win, rfl, Nat.le_refl _, Or.inl rfl⟩
+
+/-- The edge after an ACK is under 2³⁰ bytes past it, if the window is. -/
+theorem dist_edgeAfter (s : Socket) (ack : SeqNum) {win : Nat} (h : win ≤ 2 ^ 30) :
+    ack.dist (s.edgeAfter ack win) ≤ 2 ^ 30 := by
+  obtain ⟨k, he, -, hk⟩ := s.edgeAfter_eq ack win
+  have : k ≤ 2 ^ 30 := by omega
+  rw [he, dist_self_add, Nat.mod_eq_of_lt (by omega)]
+  exact this
+
 /-! ## Replies -/
 
 section
@@ -97,9 +120,8 @@ theorem ackReply_receiveSequence (s : Socket) (cx : Context) (src dst : IPAddr)
       (s.state != .synSent || s.rxBuffer.len == 0) := by
   have := scaled_lt s.scaledWindow (k := s.remoteWinShift.toNat)
     (by simpa [UInt8.le_iff_toNat_le] using hw)
-  simp only [ackReply_fst, receiveSequence, rcvNxt, dist_self, dist_self_add,
-    Nat.mod_eq_of_lt (show s.scaledWindow.toNat <<< s.remoteWinShift.toNat < 2 ^ 32 by omega)]
-  simp only [Nat.le_of_lt this, decide_true, Bool.and_true, Nat.zero_le]
+  simp only [ackReply_fst, receiveSequence, rcvNxt, dist_self,
+    s.dist_edgeAfter _ (Nat.le_of_lt this), decide_true, Bool.and_true, Nat.zero_le]
 
 theorem challengeAckReply_receiveSequence (hw : s.remoteWinShift ≤ 14) (h : s.receiveSequence) :
     (s.challengeAckReply cx src dst repr).1.receiveSequence := by
@@ -538,13 +560,11 @@ theorem afterSend_receiveSequence {s : Socket} {cx : Context} {sent : Sent}
   rcases hack with hk | hk
   all_goals simp only [hk]
   all_goals (repeat' split)
-  all_goals simp only [receiveSequence, rcvNxt, h₁, Bool.true_and, dist_self, dist_self_add]
+  all_goals simp only [receiveSequence, rcvNxt, h₁, Bool.true_and, dist_self]
   all_goals first
     | exact h.2
-    | (simp only [Nat.zero_le, decide_true, Bool.and_true, decide_eq_true_eq,
-        Nat.mod_eq_of_lt (show _ < 2 ^ 32 from Nat.lt_trans hscaled (by decide)),
-        Nat.mod_eq_of_lt (show _ < 2 ^ 32 from Nat.lt_trans hwin (by decide))]
-       omega)
+    | (simp only [Nat.zero_le, decide_true, Bool.and_true, decide_eq_true_eq]
+       exact dist_edgeAfter _ _ (by first | exact Nat.le_of_lt hscaled | omega))
 
 theorem prepare_receiveSequence {s : Socket} {cx : Context} (h : s.receiveSequence) :
     (s.prepare cx).1.receiveSequence := by
@@ -592,8 +612,8 @@ theorem receiveSequence_of_dequeue {s t : Socket} {k : Nat} (h : s.receiveSequen
 theorem new_receiveSequence (rx tx : Nat) : (new rx tx).receiveSequence := by
   simp [new, receiveSequence]
 
-/-- Every step keeps RCV.NXT between the last ACK sent and the right edge
-last advertised, but for the peer's FIN, given that the window scales are in
+/-- Every step keeps RCV.NXT between the last ACK sent and the furthest right
+edge advertised, but for the peer's FIN, given that the window scales are in
 range and the peer's FIN is received in exactly the states after it. -/
 theorem Step.receiveSequence {s s' : Socket} (h : Step s s') (hw : s.windowScalesInRange)
     (hf : s.finMatchesState) (hs : s.receiveSequence) : s'.receiveSequence := by

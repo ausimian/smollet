@@ -503,10 +503,16 @@ def witnesses : List Witness := [
     actions := accepted ++
       [sendText 0 "abc", dispatch 0, seg 0 .none 1001 (some 10004), seg 0 .psh 900 (some 10001) "xy"]
     rejects := none },
-  { name := "the receive window is the last edge advertised, not the furthest"
+  { name := "the receive window runs to the furthest edge advertised, not the last"
     engine := engine 131072 64
-    actions := accepted (some 0) ++ [dispatch 0, seg 0 .psh 1001 (some 10001) "a", dispatch 20]
-    rejects := some (6, "send ACK in ESTABLISHED: not related by RCV.WND") },
+    actions := accepted (some 0) ++ [dispatch 0, seg 0 .psh 1001 (some 10001) "a", dispatch 20,
+      seg 20 .psh 132070 (some 10001) "xyz", seg 20 .psh 132073 (some 10001) "w"]
+    rejects := none },
+  { name := "a hole filled leaves the furthest edge advertised"
+    engine := engine 131072 64
+    actions := accepted (some 0) ++ [dispatch 0, seg 0 .psh 1002 (some 10001) "bc",
+      seg 0 .psh 1001 (some 10001) "a", seg 0 .psh 132070 (some 10001) "xyz"]
+    rejects := none },
   { name := "text on a SYN|ACK is dropped (ADR 0020)"
     actions := [connect, dispatch 0, seg 0 .syn 1000 (some 10001) "abc"]
     rejects := some (2, "SEGMENT ARRIVES SYN,ACK+text in SYN-SENT: not related by RCV.NXT, RCV.WND, \
