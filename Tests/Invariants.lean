@@ -426,12 +426,87 @@ def oldSegmentWindow : TestM Unit := do
     { seg .none 1001 (some 10001) .empty with windowLen := 20 }
   checkEq "old window: an old ACK with another window is no duplicate"
     (s5.remoteWinLen, s5.localRxDupAcks) (50, 0)
-  -- An ACK below SND.UNA, at the same SEG.SEQ, changes nothing. `checkAck`
-  -- drops it before the window test, whose SND.WL2 clause is SND.UNA's.
+  -- An ACK below SND.UNA, at the same SEG.SEQ, changes nothing:
+  -- `windowFresh` takes a window only if SND.UNA =< SEG.ACK (#99).
   let (s3, _) := s3.process cx0 peer here
     { seg .none 1001 (some 10001) .empty with windowLen := 5 }
   checkEq "old window: an older ACK at the same SEG.SEQ is not"
     (s3.remoteWinLen, s3.localSeqNo.val) (30, 10004)
+
+/-- #99: an ACK below SND.UNA is ignored, and the segment's text taken. RFC
+9293 §3.10.7.4: "If the ACK is a duplicate (SEG.ACK =< SND.UNA), it can be
+ignored." RFC 5961's check, there, discards the segment and answers it with
+an ACK only for an ACK below SND.UNA - MAX.SND.WND. -/
+def oldAck : TestM Unit := do
+  let .ok s := (Socket.new 64 64).listen { port := 80 } | check "old ACK: listen" false
+  let (s, _) := s.process cx0 peer here (seg .syn 1000 none .empty)
+  let (s, _) := s.dispatch cx0
+  let (s, _) := s.process cx0 peer here (seg .none 1001 (some 10001) .empty)
+  let .ok (s, _) := s.sendSlice "abcdef".toUTF8 | check "old ACK: send" false
+  let (s, _) := s.dispatch cx0
+  -- Three bytes are acknowledged, with a smaller window than the largest,
+  -- and then a duplicate ACK arrives.
+  let ack := { seg .none 1001 (some 10004) .empty with windowLen := 100 }
+  let (s, _) := s.process cx0 peer here ack
+  let (s, _) := s.process cx0 peer here ack
+  checkEq "old ACK: MAX.SND.WND is the largest window, not the last"
+    (s.remoteWinLen, s.maxSndWnd) (100, 1000)
+  let sending (s : TCP.Socket) :=
+    ((s.localSeqNo.val, s.remoteLastSeq.val, s.sndMax.val, s.txBuffer.len),
+     (s.remoteWinLen, s.maxSndWnd, s.sndWl1.val, s.sndWl2.val),
+     (s.localRxDupAcks, s.localRxLastAck.map (·.val)))
+  checkEq "old ACK: one duplicate ACK is counted" (sending s)
+    ((10004, 10007, 10007, 3), (100, 1000, 1001, 10004), (1, some 10004))
+  -- Text in order with an older ACK, and another window.
+  let (t, r) := s.process cx0 peer here
+    { seg .psh 1001 (some 10001) "xy".toUTF8 with windowLen := 7 }
+  checkEq "old ACK: the text is taken" (t.rxBuffer.len, r.isNone) (2, true)
+  checkEq "old ACK: nothing of the sending side changes" (sending t) (sending s)
+  check "old ACK: nor the timers and estimators it would feed"
+    (t.timer == s.timer && t.rtte == s.rtte && t.congestion == s.congestion)
+  -- A later segment's window is not taken either, as SND.WL1 alone would.
+  let (t, _) := t.process cx0 peer here
+    { seg .psh 1003 (some 10001) "z".toUTF8 with windowLen := 7 }
+  checkEq "old ACK: a later segment's window is not taken" (t.rxBuffer.len, sending t) (3, sending s)
+  -- A pure old ACK is no duplicate ACK, and does not clear their count.
+  let (t, _) := s.process cx0 peer here { seg .none 1001 (some 10001) .empty with windowLen := 100 }
+  checkEq "old ACK: a pure one is not counted" (sending t) (sending s)
+  -- The peer's "xy" carries ACK 10001 and its "zw" ACK 10004, and "zw"
+  -- arrives first: "xy" fills the hole.
+  let .ok (h, _) := (s.sendSlice "g".toUTF8) | check "old ACK: send again" false
+  let (h, _) := h.process cx0 peer here (seg .psh 1003 (some 10007) "zw".toUTF8)
+  checkEq "old ACK: out of order, the text waits" (h.rxBuffer.len, h.localSeqNo.val) (0, 10007)
+  let (h, r) := h.process cx0 peer here (seg .psh 1001 (some 10004) "xy".toUTF8)
+  checkEq "old ACK: the hole is filled, and acknowledged at once"
+    (h.rxBuffer.len, h.localSeqNo.val, r.bind (·.segment.ackNumber.map (·.val)))
+    (4, 10007, some 1005)
+  -- MAX.SND.WND, 1000, below SND.UNA is still taken, and one further not.
+  let (t, r) := s.process cx0 peer here (seg .psh 1001 (some 9004) "xy".toUTF8)
+  checkEq "old ACK: MAX.SND.WND below SND.UNA" (t.rxBuffer.len, r.isNone) (2, true)
+  let (t, r) := s.process cx0 peer here (seg .psh 1001 (some 9003) "xy".toUTF8)
+  checkEq "old ACK: further below, the segment is dropped and answered with an ACK"
+    (t.rxBuffer.len, sending t, r.map fun p => (p.segment.control, p.segment.ackNumber.map (·.val)))
+    (0, sending s, some (.none, some 1001))
+  let (_, r) := t.process cx0 peer here (seg .psh 1001 (some 9003) "xy".toUTF8)
+  check "old ACK: one such ACK a second" r.isNone
+  -- Out of the window, a segment is answered with an ACK whatever its ACK.
+  let (t, r) := s.process cx0 peer here (seg .psh 900 (some 10001) "xy".toUTF8)
+  checkEq "old ACK: out of the window, answered with an ACK"
+    (t.rxBuffer.len, r.bind (·.segment.ackNumber.map (·.val))) (0, some 1001)
+  -- In LAST-ACK an old ACK does not acknowledge our FIN.
+  let (l, _) := s.process cx0 peer here (seg .fin 1001 (some 10007) .empty)
+  let (l, _) := l.close.dispatch cx0
+  let (t, r) := l.process cx0 peer here (seg .none 1002 (some 10004) .empty)
+  checkEq "old ACK: in LAST-ACK, answered with an ACK"
+    (t.state, t.localSeqNo.val, r.isSome) (.lastAck, 10007, true)
+  let (t, _) := t.process cx0 peer here (seg .none 1002 (some 10008) .empty)
+  checkEq "old ACK: LAST-ACK then ends" t.state .closed
+  -- A connection that ends in SYN-RECEIVED leaves no window to the next.
+  let .ok n := (Socket.new 64 64).listen { port := 80 } | check "old ACK: relisten" false
+  let (n, _) := n.process cx0 peer here (seg .syn 1000 none .empty)
+  let (n, _) := n.process cx0 peer here (seg .rst 1001 none .empty)
+  let (n, _) := n.process cx0 peer here { seg .syn 2000 none .empty with windowLen := 10 }
+  checkEq "old ACK: MAX.SND.WND is the new connection's" (n.state, n.maxSndWnd) (.synReceived, 10)
 
 /-- ABORT in CLOSED answers an error and changes nothing (#105). RFC
 9293 §3.10.5, CLOSED STATE: "Otherwise, return "error: connection does not
@@ -530,6 +605,7 @@ def suite : TestM Unit := do
   windowScaleClamped
   ackOfUnsentData
   oldSegmentWindow
+  oldAck
   abortInClosed
   openInTimeWait
   resetAtSndNxt

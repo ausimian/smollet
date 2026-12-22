@@ -65,13 +65,13 @@ which this ADR does not keep:
   of one (`checkAck`), where the fourth step returns the connection to
   LISTEN. The same SYN with our SYN's ACK is dropped too, by
   `transition`.
-- A segment out of the window whose ACK is below SND.UNA, or that has
-  none, is dropped with no ACK, where the first step sends one. The ACK
-  below SND.UNA is #99.
-- In TIME-WAIT, the peer's FIN sent again with such an ACK, or with one
-  past SND.NXT, is dropped by `checkAck` and does not restart the
-  time-wait timer, where the first step drops it and the spec restarts
-  the timer.
+- A segment out of the window that has no ACK is dropped with no ACK,
+  where the first step sends one. So was one whose ACK is below SND.UNA,
+  until #99.
+- In TIME-WAIT, the peer's FIN sent again with no ACK, with one past
+  SND.NXT, or with one more than MAX.SND.WND below SND.UNA, is dropped by
+  `checkAck` and does not restart the time-wait timer, where the first
+  step drops it and the spec restarts the timer.
 
 `Tests/Refinement.lean` witnesses each case, and #94 is to settle them.
 

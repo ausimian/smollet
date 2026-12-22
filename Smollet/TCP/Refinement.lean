@@ -8,7 +8,7 @@ import Smollet.TCP.Invariants
 (`Smollet.Spec.Rfc9293`), as ADR 0017 maps the one onto the other. It is a
 relation, not a function of the socket: the spec keeps what the engine does
 not, the RSTs it owes above all, and leaves free what no step of it reads
-(`maxSndWnd`, the ISS once our SYN is acknowledged, the IRS). No ghost
+(the ISS once our SYN is acknowledged, the IRS). No ghost
 field is added to `Socket`.
 
 `Spec.seed` gives a TCB related to a socket, and the refinement check
@@ -25,7 +25,8 @@ The map, by the field comments of `Socket`:
   SND.UNA is the ISS and SND.NXT the ISS + 1, which the RFC sets at OPEN:
   `sndMax` is the ISS until the SYN has gone;
 - SND.WND is `remoteWinLen`, and SND.WL1 and SND.WL2 are `sndWl1` and
-  `sndWl2`, once the spec has taken a window;
+  `sndWl2`, once the spec has taken a window; MAX.SND.WND is `maxSndWnd`,
+  before then too, as taking the first window reads it;
 - RCV.NXT is `remoteSeqNo` plus the octets queued, which are the octets
   received and not yet read; the octets held out of order are the
   assembler's, in the receive buffer's free space;
@@ -132,7 +133,7 @@ def related (s : Socket) (t : Spec.Tcb) : List (String × Bool) :=
      match t.sndWnd with
      | some w => w == s.remoteWinLen && t.sndWl1 == s.sndWl1 && t.sndWl2 == s.sndWl2
      | none => !conn || s.state == .listen || !s.synAcked),
-   ("MAX.SND.WND", t.sndWnd.all (· ≤ t.maxSndWnd)),
+   ("MAX.SND.WND", !conn || s.state == .listen || t.maxSndWnd == s.maxSndWnd),
    ("RCV.NXT", !conn || s.state == .listen || t.rcvNxt == s.rcvNxt),
    ("RCV.WND",
      !conn || s.state == .listen ||
@@ -175,9 +176,7 @@ open Smollet.TCP
 
 /-- A TCB related to `s`, if any is (`Socket.Refines`): what the socket
 holds, and for what it does not, the choice the relation leaves open that
-narrows the spec least. MAX.SND.WND is SND.WND, so that RFC 5961's check
-(MAY-12) lets an ACK below SND.UNA be discarded only beyond the window. An
-aborted socket owes `<SEQ=SND.NXT><CTL=RST>`, as ABORT does, and a closed one
+narrows the spec least. An aborted socket owes `<SEQ=SND.NXT><CTL=RST>`, as ABORT does, and a closed one
 keeps its unread octets. -/
 def seed (s : Socket) : Tcb :=
   if s.state == .closed then
@@ -197,7 +196,7 @@ def seed (s : Socket) : Tcb :=
       else none
     sndWl1 := s.sndWl1
     sndWl2 := s.sndWl2
-    maxSndWnd := s.remoteWinLen
+    maxSndWnd := s.maxSndWnd
     rcvNxt := if s.state == .listen then ⟨0⟩ else s.rcvNxt
     rcvWnd := if s.state == .listen then 0 else s.rcvWnd
     synAcked := s.synAcked && s.state != .listen

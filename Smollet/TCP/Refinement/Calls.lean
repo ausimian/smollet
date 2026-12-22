@@ -106,7 +106,7 @@ theorem finQueued (h : RelatedParts s t) (hs : s.state = .established ∨ s.stat
       split at this
       · simp_all
       · simp_all
-    maxSndWnd := h.maxSndWnd
+    maxSndWnd := fun _ _ => h.maxSndWnd hc hl
     rcvNxt := fun _ _ => h.rcvNxt hc hl
     rcvWnd := fun _ _ => by
       have := h.rcvWnd hc hl

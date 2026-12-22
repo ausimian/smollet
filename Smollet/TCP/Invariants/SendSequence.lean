@@ -79,23 +79,45 @@ end
 
 /-! ## Taking an ACK -/
 
+/-- `takeAck` first records when the peer was heard from. -/
+theorem currentAck_lastTs (s : Socket) (repr : TcpRepr) (t : Option Instant) :
+    { s with remoteLastTs := t }.currentAck repr = s.currentAck repr := rfl
+
+theorem currentAck_none {s : Socket} {repr : TcpRepr} (h : repr.ackNumber = none) :
+    s.currentAck repr = none := by simp [currentAck, h]
+
+/-- An ACK less than 2³¹ past SND.UNA is taken. -/
+theorem currentAck_some {s : Socket} {repr : TcpRepr} {a : SeqNum}
+    (h : repr.ackNumber = some a) (hd : dist s.localSeqNo a < 2 ^ 31) :
+    s.currentAck repr = some a := by
+  simp only [currentAck, h, Option.filter, slt_eq, Bool.not_eq_true', decide_eq_false_iff_not]
+  exact ite_eq_left (by omega)
+
+/-- Any other is below it, and ignored. -/
+theorem currentAck_old {s : Socket} {repr : TcpRepr} {a : SeqNum}
+    (h : repr.ackNumber = some a) (hd : 2 ^ 31 ≤ dist s.localSeqNo a) :
+    s.currentAck repr = none := by
+  simp only [currentAck, h, Option.filter, slt_eq, Bool.not_eq_true', decide_eq_false_iff_not]
+  exact ite_eq_right (by omega)
+
 section
 variable (s : Socket) (cx : Context) (repr : TcpRepr) (n : Nat)
 
-theorem takeAck_none (h : repr.ackNumber = none) :
+theorem takeAck_none (h : s.currentAck repr = none) :
     (s.takeAck cx repr n).localSeqNo = s.localSeqNo ∧
       (s.takeAck cx repr n).remoteLastSeq = s.remoteLastSeq := by
   generalize hr : s.takeAck cx repr n = r
   apply Id.of_run_eq_wp hr
-  vcgen [takeAck] <;> simp_all +zetaDelta
+  vcgen [takeAck] <;> simp_all +zetaDelta [currentAck_lastTs]
 
-theorem takeAck_some {a : SeqNum} (h : repr.ackNumber = some a) :
+theorem takeAck_some {a : SeqNum} (h : s.currentAck repr = some a) :
     (s.takeAck cx repr n).localSeqNo = a ∧
       (s.takeAck cx repr n).remoteLastSeq =
         if slt s.remoteLastSeq a then a else s.remoteLastSeq := by
   generalize hr : s.takeAck cx repr n = r
   apply Id.of_run_eq_wp hr
-  vcgen [takeAck] <;> simp_all +zetaDelta
+  vcgen [takeAck] <;> simp_all +zetaDelta [currentAck_lastTs] <;>
+    (rename_i hne heq; exact absurd heq.symm (hne _))
 
 theorem takeAck_len : (s.takeAck cx repr n).txBuffer.len = s.txBuffer.len - n := by
   rw [takeAck_txBuffer]
@@ -109,7 +131,8 @@ end
 
 /-- What `checkAck` lets through, measured from SND.UNA: an RST, a SYN or
 nothing ACKed before we are synchronized, our SYN ACKed in SYN-RECEIVED,
-and afterwards an ACK of no more than the queued data and a FIN sent. -/
+and afterwards an ACK of no more than the queued data and a FIN sent, or
+one below SND.UNA. -/
 def CheckOk (s : Socket) (repr : TcpRepr) : Prop :=
   repr.control = .rst ∨
   (s.state = .listen ∧ repr.ackNumber = none) ∨
@@ -118,7 +141,8 @@ def CheckOk (s : Socket) (repr : TcpRepr) : Prop :=
   (s.state = .synReceived ∧ repr.ackNumber = some (s.localSeqNo.add 1)) ∨
   (s.state ≠ .listen ∧ s.state ≠ .synSent ∧ s.state ≠ .synReceived ∧ ∃ a,
     repr.ackNumber = some a ∧
-    dist s.localSeqNo a ≤ s.txBuffer.len + (if (sentFlags s.state).2 then 1 else 0))
+    (dist s.localSeqNo a ≤ s.txBuffer.len + (if (sentFlags s.state).2 then 1 else 0) ∨
+      2 ^ 31 ≤ dist s.localSeqNo a))
 
 theorem checkAck_ok {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpRepr}
     (hL : s.txBuffer.len ≤ 2 ^ 30) (h : s.checkAck cx src dst repr = .ok ()) :
@@ -130,7 +154,7 @@ theorem checkAck_ok {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpRe
   all_goals unfold CheckOk
   all_goals first | (simp_all; done) | skip
   all_goals
-    rename_i a ha hlis hss hsr _ _ _ _ hfst hmin hfin hmax _
+    rename_i a ha hlis hss hsr _ _ _ _ _ hfst hfin hmax _
     have hd := dist_lt s.localSeqNo a
     have e := add_dist s.localSeqNo a
     generalize dist s.localSeqNo a = d at hd e ⊢
@@ -146,8 +170,7 @@ theorem checkAck_ok {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpRe
     refine Or.inr (Or.inr (Or.inr (Or.inr ⟨hlis, hss, hsr, _, ha, ?_⟩)))
     simp only [hfin, ite_true, ite_false, Bool.false_eq_true, dist_self_add,
       Nat.mod_eq_of_lt hd]
-    simp only [slt_eq, sgt_eq, dist_add_add, dist_self_add, Nat.mod_eq_of_lt hd,
-      decide_eq_true_eq] at hmin hmax
+    simp only [sgt_eq, dist_add_add, Nat.mod_eq_of_lt hd, decide_eq_true_eq] at hmax
     omega
 
 /-! ## What an ACK frees -/
@@ -192,6 +215,21 @@ theorem ackedBy_some {s : Socket} {repr : TcpRepr} {a : SeqNum}
       hd, ite_true]
     split <;> simp_all
 
+/-- An ACK below SND.UNA frees nothing. -/
+theorem ackedBy_old {s : Socket} {repr : TcpRepr} {a : SeqNum}
+    (hsyn : (sentFlags s.state).1 = false) (h : repr.ackNumber = some a)
+    (hd : 2 ^ 31 ≤ dist s.localSeqNo a) : (s.ackedBy repr).len = 0 := by
+  unfold ackedBy
+  dsimp only
+  split
+  · rfl
+  · rfl
+  · rename_i a' ha _
+    simp only [h, Option.some.injEq] at ha
+    subst ha
+    simp only [hsyn, Bool.false_eq_true, ite_false, add_zero, sge_eq, decide_eq_true_eq]
+    rw [ite_eq_right (by omega)]
+
 /-! ## Transitions -/
 
 /-- SND.NXT after taking an ACK `d` past SND.UNA, from `n` past it: the ACK
@@ -217,14 +255,15 @@ theorem sendBound_takeAck {s t : Socket} {cx : Context} {repr : TcpRepr} {a : Se
     {sf : Bool} (hL : s.txBuffer.len ≤ 2 ^ 30) (hb : SendBound s)
     (ha : repr.ackNumber = some a)
     (hd : dist s.localSeqNo a ≤ s.txBuffer.len + (if sf then 1 else 0))
-    (hs : controlAllowance s.state ≤ 1)
+    (hs : controlAllowance s.state ≤ 1) (hu : t.localSeqNo = s.localSeqNo)
     (hn : t.remoteLastSeq = s.remoteLastSeq) (hl : t.txBuffer.len = s.txBuffer.len)
     (ht : t.tuple = none ∨
       t.tuple = s.tuple ∧ controlAllowance s.state ≤ controlAllowance t.state) :
     SendBound (t.takeAck cx repr
       (if (sf && s.txBuffer.len + 1 == dist s.localSeqNo a) = true then dist s.localSeqNo a - 1
         else dist s.localSeqNo a)) := by
-  obtain ⟨hu', hn'⟩ := takeAck_some t cx repr _ ha
+  obtain ⟨hu', hn'⟩ := takeAck_some t cx repr _
+    (currentAck_some ha (by rw [hu]; split at hd <;> omega))
   unfold SendBound at hb ⊢
   rw [takeAck_len, hu', hn', takeAck_tuple, takeAck_state, hn, hl]
   rcases ht with ht | ⟨ht, hst⟩
@@ -250,6 +289,32 @@ theorem sendBound_takeAck {s t : Socket} {cx : Context} {repr : TcpRepr} {a : Se
       cases sf <;> simp only [Bool.false_and, Bool.true_and, beq_iff_eq, Bool.false_eq_true,
         ite_false, ite_true] at hd hf <;> omega
 
+/-- An ACK of our SYN alone is taken, before our SYN is acknowledged. -/
+theorem takeAck_syn {s : Socket} {repr : TcpRepr} (cx : Context) (n : Nat)
+    (ha : repr.ackNumber = some (s.localSeqNo.add 1)) (t : Socket)
+    (hu : t.localSeqNo = s.localSeqNo) :
+    (t.takeAck cx repr n).localSeqNo = s.localSeqNo.add 1 ∧
+      (t.takeAck cx repr n).remoteLastSeq =
+        if slt t.remoteLastSeq (s.localSeqNo.add 1) then s.localSeqNo.add 1
+        else t.remoteLastSeq :=
+  takeAck_some t cx repr n (currentAck_some ha (by rw [hu, dist_self_add]; decide))
+
+/-- Ignoring an ACK below SND.UNA keeps the bound, in the same states. -/
+theorem sendBound_takeAck_old {s t : Socket} {cx : Context} {repr : TcpRepr} {a : SeqNum}
+    (hb : SendBound s) (ha : repr.ackNumber = some a) (hd : 2 ^ 31 ≤ dist s.localSeqNo a)
+    (hu : t.localSeqNo = s.localSeqNo) (hn : t.remoteLastSeq = s.remoteLastSeq)
+    (hl : t.txBuffer.len = s.txBuffer.len)
+    (ht : t.tuple = none ∨
+      t.tuple = s.tuple ∧ controlAllowance s.state ≤ controlAllowance t.state) :
+    SendBound (t.takeAck cx repr 0) := by
+  obtain ⟨hu', hn'⟩ := takeAck_none t cx repr 0 (currentAck_old ha (hu ▸ hd))
+  unfold SendBound at hb ⊢
+  rw [takeAck_len, hu', hn', takeAck_tuple, takeAck_state, hu, hn, hl]
+  rcases ht with ht | ⟨ht, hst⟩
+  · exact Or.inl ht
+  · rw [ht]
+    exact hb.imp id (by omega)
+
 /-- What `transition` must keep, with the ACK taken after it. -/
 def TransSend (cx : Context) (repr : TcpRepr) (n : Nat) : Except Outcome Socket → Prop
   | .ok t => SendBound (t.takeAck cx repr n)
@@ -260,7 +325,7 @@ theorem transition_send {s : Socket} {cx : Context} {src dst : IPAddr} {repr : T
     (hrst : repr.control = .rst → c = .rst) :
     TransSend cx repr (s.ackedBy repr).len
       (s.transition cx src dst repr c (s.ackedBy repr).len (s.ackedBy repr).ofFin) := by
-  rcases hc with hr | ⟨hs, ha⟩ | ⟨hs, ha⟩ | ⟨hs, ha⟩ | ⟨hs₁, hs₂, hs₃, a, ha, hd⟩
+  rcases hc with hr | ⟨hs, ha⟩ | ⟨hs, ha⟩ | ⟨hs, ha⟩ | ⟨hs₁, hs₂, hs₃, a, ha, hd | hd⟩
   -- An RST never gets past `transition`.
   · rw [hrst hr]
     unfold transition
@@ -276,7 +341,7 @@ theorem transition_send {s : Socket} {cx : Context} {src dst : IPAddr} {repr : T
       MonadExceptOf.throw]
     all_goals first | exact hb | skip
     right
-    obtain ⟨hu, hn⟩ := takeAck_none _ cx repr 0 ha
+    obtain ⟨hu, hn⟩ := takeAck_none _ cx repr 0 (currentAck_none ha)
     rw [hu, hn]
     simp [dist_self]
   -- SYN-SENT: the peer's SYN, and our SYN ACKed with it or not.
@@ -293,13 +358,14 @@ theorem transition_send {s : Socket} {cx : Context} {src dst : IPAddr} {repr : T
     obtain ⟨hu, -⟩ := takeMss_send s repr
     rw [takeAck_len]
     rcases ha with ha | ha
-    · obtain ⟨hu', hn'⟩ := takeAck_none _ cx repr 0 ha
+    · obtain ⟨hu', hn'⟩ := takeAck_none _ cx repr 0 (currentAck_none ha)
       rw [hu', hn']
       simp [ha, takeSynOptions, hu, controlAllowance, mayHaveSynInFlight, mayHaveFinSent,
         dist_self_add]
-    · obtain ⟨hu', hn'⟩ := takeAck_some _ cx repr 0 ha
-      rw [hu', hn']
-      simp [ha, takeSynOptions, hu, slt_irrefl, dist_self]
+    · rw [(takeAck_syn cx 0 ha _ ?_).1, (takeAck_syn cx 0 ha _ ?_).2]
+      · simp [takeSynOptions, hu, slt_irrefl, dist_self]
+      · exact hu
+      · exact hu
   -- SYN-RECEIVED: the ACK of our SYN, which frees nothing.
   · obtain ⟨h0, hf0⟩ := ackedBy_syn (s := s) (by simp [hs, sentFlags]) (by simp [hs, sentFlags]) ha
     rw [h0, hf0]
@@ -311,9 +377,10 @@ theorem transition_send {s : Socket} {cx : Context} {src dst : IPAddr} {repr : T
     all_goals simp only [TransSend]
     all_goals first | exact hb | exact Or.inl rfl | skip
     all_goals
-      obtain ⟨hu', hn'⟩ := takeAck_some _ cx repr 0 ha
       unfold SendBound
-      rw [takeAck_len, hu', hn', takeAck_tuple, takeAck_state]
+      rw [takeAck_len, (takeAck_syn cx 0 ha _ ?_).1, (takeAck_syn cx 0 ha _ ?_).2,
+        takeAck_tuple, takeAck_state]
+      any_goals rfl
       dsimp only
       rcases hb' with hb' | hb'
       · exact Or.inl hb'
@@ -324,6 +391,29 @@ theorem transition_send {s : Socket} {cx : Context} {src dst : IPAddr} {repr : T
         simp only [controlAllowance, mayHaveSynInFlight, mayHaveFinSent, Bool.false_eq_true,
           ite_false]
         omega
+  -- Synchronized, with an ACK below SND.UNA: nothing of it is taken.
+  rotate_left
+  · rw [ackedBy_old (by revert hs₂ hs₃; cases s.state <;> simp [sentFlags]) ha hd]
+    generalize (s.ackedBy repr).ofFin = f
+    cases hst : s.state
+    all_goals first
+      | exact absurd hst hs₁
+      | exact absurd hst hs₂
+      | exact absurd hst hs₃
+      | skip
+    all_goals cases c
+    all_goals simp only [transition, hst, pure, Except.pure, throw, throwThe, MonadExceptOf.throw]
+    all_goals (repeat' split)
+    all_goals simp only [TransSend]
+    all_goals first
+      | exact hb
+      | exact Or.inl rfl
+      | exact challengeAckReply_sendBound hb
+      | exact sendBound_takeAck_old hb ha hd rfl rfl rfl
+          (by first
+            | exact Or.inl rfl
+            | exact Or.inr ⟨rfl, by simp [hst, controlAllowance, mayHaveSynInFlight,
+                mayHaveFinSent]⟩)
   -- Synchronized: the ACK is within what may have been sent.
   · have hd' : dist s.localSeqNo a < 2 ^ 31 := by split at hd <;> omega
     have hlen : ∀ (_ : repr.control ≠ .rst), (s.ackedBy repr).len =
@@ -350,7 +440,7 @@ theorem transition_send {s : Socket} {cx : Context} {src dst : IPAddr} {repr : T
       | exact challengeAckReply_sendBound hb
       | (rw [hlen (hcr (by decide))]
          exact sendBound_takeAck hL hb ha hd
-           (by simp [hst, controlAllowance, mayHaveSynInFlight, mayHaveFinSent]) rfl rfl
+           (by simp [hst, controlAllowance, mayHaveSynInFlight, mayHaveFinSent]) rfl rfl rfl
            (by first
              | exact Or.inl rfl
              | exact Or.inr ⟨rfl, by simp [hst, controlAllowance, mayHaveSynInFlight,

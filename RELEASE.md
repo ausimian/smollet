@@ -196,6 +196,12 @@
   0.14.0 takes it from every acceptable segment, so a segment delivered
   late could replace a newer window: a larger one sent data the peer had
   no room for, and a zero one stalled sending until a zero-window probe.
+- A segment whose ACK is older than one already taken keeps its data: the
+  ACK is ignored and the data received, as RFC 9293 asks. smoltcp 0.14.0
+  drops the segment, so when both ends were sending and segments were
+  reordered, the peer had to send the data again. An ACK older by more
+  than the largest window the peer has offered is refused, and answered
+  with an ACK (RFC 5961).
 - The TCP engine answers a CLOSE that changes nothing with RFC 9293's
   error (`Socket.closeErrorCheck`): "connection does not exist" in
   CLOSED, and "connection closing" in CLOSING, LAST-ACK and TIME-WAIT.
