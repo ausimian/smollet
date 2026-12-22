@@ -63,6 +63,14 @@ our FIN in LAST-ACK, after a user timeout and after an ABORT. With none
 left, the RFC's error stands. `reset`, a new OPEN and the end of TIME-WAIT
 drop them.
 
+After a user timeout and an ABORT this goes against the RFC's plain text,
+not an oversight in it. The octets are kept there too because they were
+received in order and acknowledged before the connection ended, so
+returning them is safer than dropping them unseen: a user timeout is not
+the user's choice, and after an ABORT a user who has given up on the data
+need not read it. The user still learns how the connection ended: the
+socket API returns the octets first, then raises the timeout.
+
 **After an RST it is a reading, not a relaxation.** §3.10.7.4 says "All
 segment queues should be flushed", with a lowercase "should" and no
 requirement ID, so the spec allows the octets to be flushed or kept. Its
