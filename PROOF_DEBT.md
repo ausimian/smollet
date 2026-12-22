@@ -132,11 +132,23 @@ follows the step's labels to a TCB the next socket refines. They assume a
 transmit buffer of at most 2³⁰ bytes, as `Step.sendSequence` does (above).
 `refines_status` says that a socket's state is what STATUS answers.
 
-**Not yet proved: the segments and the timers**, that is `process`,
-`prepare` and `dispatch`, and so `Socket.refines` itself. The user calls'
-theorems start from a socket that refines a TCB, and until these three are
-proved to keep `Refines`, only the check says that a connection's sockets
-do. One case is ADR 0025's: that nothing is received before ESTABLISHED.
+**Proved: SEGMENT ARRIVES in LISTEN and SYN-SENT** (§3.10.7.2, §3.10.7.3).
+`Smollet.TCP.Refinement.ArriveOpen` has `refines_process_listen` and
+`refines_process_synSent`: from a socket in that state that refines a TCB,
+the spec follows an accepted segment's arrival, and the reply if there is
+one, to a TCB the next socket refines. They assume the same bound on the
+transmit buffer, and what `LStep.process` asks of a segment: that the socket
+`accepts` it, and that its window scale and size are ones an IP packet
+carries (`TcpRepr.received`). As the spec is about safety alone, they do not
+say that a segment owed is sent. One was not, the reset an unacceptable ACK
+with PSH or FIN draws in SYN-SENT (#123), and only reading the proof showed
+it.
+
+**Not yet proved: segments in the other states, and the timers**, that is
+the rest of `process`, `prepare` and `dispatch`, and so `Socket.refines`
+itself. The theorems above start from a socket that refines a TCB, and
+until these are proved to keep `Refines`, only the check says that a
+connection's sockets do. One case is ADR 0025's: that nothing is received before ESTABLISHED.
 
 `lake test` checks the refinement over both vector sets
 (`Tests/Refinement.lean`). Every engine
