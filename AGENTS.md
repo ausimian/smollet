@@ -260,6 +260,11 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
     smoltcp takes it. SND.NXT is the ISS until our SYN goes, in the engine
     and the spec, so an abort before then sends its RST at the ISS. No
     vector step changes.
+23. Merged: #123. In SYN-SENT `checkAck` answers an unacceptable ACK with
+    an RST whatever else the segment carries, but for an RST, as RFC 9293
+    §3.10.7.3 asks, where smoltcp drops one with PSH or FIN without an
+    answer. The refinement check cannot see this: the spec is about
+    safety, so an RST owed need never go. No vector step changes.
 
 M4 (refinement against RFC 9293, ADR 0017, #94) is under way on the
 `m4` branch, in six slices, each its own PR into `m4`; `m4` merges to

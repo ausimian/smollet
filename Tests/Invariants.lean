@@ -831,6 +831,32 @@ def ackOfUnsentSyn : TestM Unit := do
     let (s, _) := s.process cx0 peer here (seg .none 1001 (some 10001) "abc".toUTF8)
     checkEq s!"unsent SYN: SYN-RECEIVED from {what}, then text" s.rxBuffer.len 3
 
+/-- In SYN-SENT an unacceptable ACK draws an RST whatever else the segment
+carries, but for an RST (RFC 9293 §3.10.7.3, #123). smoltcp sends none for
+one with PSH or FIN. An acceptable ACK without a SYN is dropped. -/
+def badAckInSynSent : TestM Unit := do
+  let .ok a := (Socket.new 64 64).connect cx0 { addr := peer, port := 49500 } { port := 80 }
+    | check "bad ACK in SYN-SENT: connect" false
+  let (s, _) := a.dispatch cx0
+  for control in [Wire.Control.none, .psh, .fin, .syn, .rst] do
+    for text in ["", "abc"] do
+      let what := s!"bad ACK in SYN-SENT: {reprStr control}, {text.length} octets"
+      -- The ISS, and one past SND.NXT.
+      for ack in [10000, 10002] do
+        let (s', r) := s.process cx0 peer here (seg control 1001 (some ack) text.toUTF8)
+        checkEq s!"{what}, ACK {ack}"
+          (s'.state, s'.rxBuffer.len, r.map fun p =>
+            (p.segment.control, p.segment.seqNumber.val, p.segment.ackNumber.isSome))
+          (.synSent, 0,
+            if control == .rst then none else some (.rst, ack.toUInt32, false))
+      if control != .syn && control != .rst then
+        let (s', r) := s.process cx0 peer here (seg control 1001 (some 10001) text.toUTF8)
+        checkEq s!"{what}, a good ACK is dropped" (s'.state, s'.rxBuffer.len, r.isSome)
+          (.synSent, 0, false)
+        let (s', r) := s.process cx0 peer here (seg control 1001 none text.toUTF8)
+        checkEq s!"{what}, no ACK is dropped" (s'.state, s'.rxBuffer.len, r.isSome)
+          (.synSent, 0, false)
+
 /-- A SYN with no MSS option, or one of 0, gives the default MSS, whatever an
 earlier peer of the listener sent (#119). RFC 9293 §3.7.1: "If an MSS Option
 is not received at connection setup, TCP implementations MUST assume a default
@@ -873,6 +899,7 @@ def suite : TestM Unit := do
   resetAtSndNxt
   mssForgottenByListener
   ackOfUnsentSyn
+  badAckInSynSent
   for set in featureSets do checkSet set
 
 end Smollet.Tests.Invariants
