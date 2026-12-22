@@ -211,6 +211,11 @@
   0.14.0 cut the text and still took the FIN, so the reader was given a
   short stream and then its end, with no error. The FIN now waits for the
   peer to send the rest.
+- A FIN sent again with text already received is taken, as RFC 9293 asks.
+  smoltcp 0.14.0 ignores it and answers with an ACK, so a peer that resent
+  its last data together with its FIN had to send the FIN once more before
+  the connection saw the close. With a zero receive window such a segment
+  is still answered with an ACK, and the FIN is taken when it comes alone.
 - The TCP engine answers a CLOSE that changes nothing with RFC 9293's
   error (`Socket.closeErrorCheck`): "connection does not exist" in
   CLOSED, and "connection closing" in CLOSING, LAST-ACK and TIME-WAIT.

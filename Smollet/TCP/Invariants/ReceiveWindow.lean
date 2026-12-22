@@ -265,16 +265,23 @@ theorem trimToWindow_fits {s : Socket} {cx : Context} {src dst : IPAddr} {repr :
     cases hla : s.remoteLastAck with
     | none =>
       intro hin
-      have := trim_empty _ _ hn hin
+      have := trim_empty _ _ hn (by simpa [finAlone] using hin)
       exact Or.inl (by simp [ByteArray.size_extract, this])
     | some a =>
       intro hin
-      right
       rw [room_measured h hla] at hroom
       simp only [receiveSequence, hla, Bool.and_eq_true, decide_eq_true_eq] at h
       obtain ⟨-, he, hr⟩ := h
       simp only [hfin, Bool.false_eq_true, ite_false, Nat.add_zero] at hr
       simp only [rcvNxt] at he hr hroom
+      rcases Bool.or_eq_true_iff.mp hin with hin | hin
+      case inr =>
+        -- Only the FIN is new: no text is kept.
+        simp only [finAlone, Bool.and_eq_true, beq_iff_eq] at hin
+        have := trim_old a _ _ _ he hr hn hin.2
+        simp only [SeqNum.diff, ByteArray.size_extract]
+        exact Or.inl (by omega)
+      right
       generalize s.remoteSeqNo.add s.rxBuffer.len = w at *
       have hd : dist w s.advertisedEdge = a.dist s.advertisedEdge - a.dist w := by
         rw [← add_dist a w, ← add_dist a s.advertisedEdge, dist_at a (dist_lt _ _) (dist_lt _ _)]
