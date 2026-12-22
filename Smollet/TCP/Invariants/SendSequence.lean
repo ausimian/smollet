@@ -154,7 +154,7 @@ theorem checkAck_ok {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpRe
   all_goals unfold CheckOk
   all_goals first | (simp_all [acksSyn]; done) | skip
   all_goals
-    rename_i a ha hlis hss hsr _ _ _ _ _ hfst hfin hmax _
+    rename_i a ha hlis hss hsr _ _ _ _ hfst hfin hmax _
     have hd := dist_lt s.localSeqNo a
     have e := add_dist s.localSeqNo a
     generalize dist s.localSeqNo a = d at hd e ⊢

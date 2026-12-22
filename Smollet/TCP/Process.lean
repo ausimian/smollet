@@ -138,10 +138,13 @@ def checkAck (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr) :
     if !s.acksSyn a then throw (s, some (rstReply src dst repr)) else pure ()
   -- Simultaneous open.
   | .synSent, .syn, none => pure ()
-  -- A bare ACK of our SYN is ignored, as Linux does; any other ACK is reset.
-  | .synSent, .none, some a =>
+  -- An ACK of our SYN without a SYN is ignored, as Linux does; any other ACK
+  -- is reset. RFC 9293 (3.10.7.3): "If SEG.ACK =< ISS or SEG.ACK > SND.NXT,
+  -- send a reset (unless the RST bit is set ...)". smoltcp does so for a bare
+  -- ACK alone, and drops one with PSH or FIN without an answer (#123).
+  | .synSent, _, some a =>
     if s.acksSyn a then throw (s, none) else throw (s, some (rstReply src dst repr))
-  | .synSent, _, _ => throw (s, none)
+  | .synSent, _, none => throw (s, none)
   -- Everything after the first SYN must carry an ACK.
   | _, _, none => throw (s, none)
   | .synReceived, _, some a =>

@@ -221,6 +221,11 @@
   peer that guessed our initial sequence number could send. A connection
   being accepted then refused the peer's data, and one being opened never
   sent its SYN.
+- While a connection is being opened, a segment that acknowledges something
+  we have not sent is answered with an RST even if it carries PSH or FIN, as
+  RFC 9293 asks, so a peer that still holds an old connection on the same
+  ports learns that it is gone. smoltcp 0.14.0 drops such a segment without
+  an answer.
 - The TCP engine takes a peer's MSS as 536 when its SYN has no MSS option,
   as RFC 9293 requires, even on a listening socket that an RST returned to
   LISTEN. smoltcp 0.14.0 keeps the MSS of the peer that sent the RST, so
