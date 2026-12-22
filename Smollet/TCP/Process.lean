@@ -71,7 +71,7 @@ def ackReply (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr) : O
     if s.timestampsEnabled then some { tsval := cx.tsval, tsecr := t.tsval } else none
   let sack := if s.remoteHasSack then s.sackBlock ack else []
   ({ s with remoteLastAck := some ack, remoteLastWin := win,
-             advertisedEdge := ack.add (win.toNat <<< s.remoteWinShift.toNat) },
+             advertisedEdge := s.edgeAfter ack (win.toNat <<< s.remoteWinShift.toNat) },
    some { p with segment.seqNumber := s.remoteLastSeq, segment.ackNumber := some ack,
                  segment.windowLen := win, segment.sackRanges := sack, segment.timestamp := ts })
 
@@ -158,7 +158,7 @@ def checkAck (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr) :
     else if SeqNum.sgt a s.sndMax then throw (s.challengeAckReply cx src dst repr)
     else pure ()
 
-/-- The receive window: from what has been queued to the right edge last
+/-- The receive window: from what has been queued to the furthest right edge
 advertised (`advertisedEdge`).
 
 smoltcp works the edge out as `remote_last_ack + (remote_last_win <<

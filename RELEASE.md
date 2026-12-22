@@ -54,7 +54,7 @@
   MSS stays at least 48, a listening socket has an endpoint and no peer
   while a connection has a peer, the peer's FIN is received in exactly
   the states after it, and RCV.NXT stays between the last ACK sent and the
-  right edge of the window last advertised (with window scales within 14,
+  furthest right edge of the window advertised (with window scales within 14,
   and the peer's FIN received in exactly the states after it), and SND.NXT
   stays at or after SND.UNA with no more in flight than the queued data
   and the SYN and FIN the state allows (for transmit buffers of at most
@@ -202,6 +202,10 @@
   reordered, the peer had to send the data again. An ACK older by more
   than the largest window the peer has offered is refused, and answered
   with an ACK (RFC 5961).
+- Data that an earlier ACK allowed is accepted, as RFC 7323 requires, when
+  a later ACK's window ends a few bytes sooner. A scaled window is rounded
+  down, so with a receive buffer of 64 KiB or more smoltcp 0.14.0 can
+  refuse the last bytes of the window it offered.
 - The TCP engine answers a CLOSE that changes nothing with RFC 9293's
   error (`Socket.closeErrorCheck`): "connection does not exist" in
   CLOSED, and "connection closing" in CLOSING, LAST-ACK and TIME-WAIT.

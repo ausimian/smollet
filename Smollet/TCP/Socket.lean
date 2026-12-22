@@ -33,9 +33,11 @@ generator) is an explicit `Context` input here.
 
 ## Departures from smoltcp
 
-- The socket records the right edge of the receive window last advertised
-  (`advertisedEdge`), which smoltcp works out, wrongly after a SYN, from
-  `remote_last_ack` and `remote_last_win` (ADR 0010).
+- The socket records the furthest right edge of the receive window it has
+  advertised (`advertisedEdge`). smoltcp works out the last ACK's, wrongly
+  after a SYN, from `remote_last_ack` and `remote_last_win` (ADR 0010), and
+  so refuses a few bytes that an earlier ACK allowed, when a scaled window
+  rounds down (#100).
 - Our window scale is clamped to RFC 7323's 14 (`winShiftFor`), where
   smoltcp gives a receive buffer of exactly 2³⁰ bytes scale 15 (#27).
 - The socket records one past the highest sequence number sent
@@ -247,7 +249,7 @@ the family (`ipHeaderLen`). -/
 def tcpHeaderLen : Nat := 20
 
 /-- A TCP socket: smoltcp's `socket::tcp::Socket`, field for field, with
-the edge of the receive window last advertised (ADR 0010), a close queued
+the furthest edge of the receive window advertised (ADR 0010), a close queued
 in SYN-RECEIVED (ADR 0014) and the highest sequence number sent (#85). -/
 structure Socket where
   state : State
@@ -286,9 +288,9 @@ to SND.UNA, so it can be below what has been sent (`sndMax`). -/
   remoteLastAck : Option SeqNum
   /-- The last window sent, as it went on the wire. -/
   remoteLastWin : UInt16
-  /-- The right edge of the receive window last advertised: the ACK number
-  sent plus the window, as the peer reads it. Meaningful while
-  `remoteLastAck` is set. Not in smoltcp, which works the edge out from
+  /-- The furthest right edge of the receive window advertised on this
+  connection: an ACK number sent plus its window, as the peer reads it
+  (`edgeAfter`). Meaningful while `remoteLastAck` is set. Not in smoltcp, which works the edge out from
   `remoteLastAck` and `remoteLastWin` and so gets it wrong after a SYN
   (ADR 0010). -/
   advertisedEdge : SeqNum
@@ -440,8 +442,29 @@ def sat16 (n : Nat) : UInt16 := (min n 0xFFFF).toUInt16
 /-- The receive window to advertise, scaled. -/
 def scaledWindow (s : Socket) : UInt16 := sat16 (s.rxBuffer.window >>> s.remoteWinShift.toNat)
 
-/-- The window last advertised, as it stands now that `RCV.NXT` may have
-moved: smoltcp's `last_scaled_window`, measured from the edge recorded
+/-- The right edge of the receive window once an ACK of `ack` with a window
+of `win` bytes goes: the furthest advertised on the connection. A scaled
+window rounds down, so an ACK can put the edge up to `2 ^ remoteWinShift - 1`
+bytes before an earlier one's. RFC 7323 §2.4: "The receiver MUST honor, as
+in window, any segment that would have been in window for any <ACK> sent by
+the receiver." smoltcp takes the last ACK's edge, and refuses those bytes
+(#100). Until an ACK has gone there is no earlier edge: `advertisedEdge` may
+be a previous connection's.
+
+An earlier edge further on is within 2³⁰ bytes, as a window scale of at most
+14 keeps every window, and within the buffer's free space, as the invariants
+`receiveSequence` and `advertisedFitsBuffer` say. Both are checked here all
+the same: so an edge behind `ack`, as the peer's FIN leaves it, is never
+taken for one far ahead, and no edge lets in data the buffer has no room
+for. -/
+def edgeAfter (s : Socket) (ack : SeqNum) (win : Nat) : SeqNum :=
+  let earlier := ack.dist s.advertisedEdge
+  if s.remoteLastAck.isSome && win < earlier && earlier ≤ min (2 ^ 30) s.rxBuffer.window then
+    s.advertisedEdge
+  else ack.add win
+
+/-- What is left of the window advertised, up to its furthest edge, now that
+`RCV.NXT` may have moved: smoltcp's `last_scaled_window`, measured from the edge recorded
 (ADR 0010). smoltcp works the edge out as `remote_last_ack + (remote_last_win
 << remote_win_shift)` and subtracts `RCV.NXT` from it unguarded, which panics
 after a SYN|ACK in SYN-SENT when our SYN advertised a zero window or never

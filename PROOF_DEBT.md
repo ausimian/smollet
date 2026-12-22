@@ -103,6 +103,16 @@ not an invariant of smoltcp: the peer may shrink its window below what has
 been sent. `sendsQueuedData` states the part that holds, that new data is
 sent inside the window.
 
+**The receive window's edge moves right only, proved of an ACK alone.**
+RFC 7323 §2.4 asks that data an earlier ACK allowed still be taken (#100).
+`Socket.edgeAfter_rcvNxt` proves that an ACK of RCV.NXT leaves the furthest
+edge advertised, from a socket that keeps the invariants. When data fills a
+hole, `receive` answers with an ACK in the middle of the step, and there it
+also needs the data held to lie before the edge, which `trimToWindow` sees
+to but no invariant states. If it did not, `edgeAfter` would fall back to
+the ACK's own edge. M4's refinement check compares the edge with the spec's
+after every step, and slice 5 is to prove it.
+
 **What the invariants do not cover.** They are about the engine's arithmetic
 and bookkeeping, not a functional specification. Rewinding SND.NXT on a fast
 retransmission, or queuing a byte that never arrived, breaks none of them;
@@ -139,9 +149,9 @@ TCB. The other 162 start from a socket a test broke, which `Refines`, as
 it includes the invariants, relates to no TCB; they are skipped, as the
 invariant check counts them. Engine traces from `Socket.new` witness the
 departures no vector shows. Seven are kept as relaxations (ADR 0019 to
-ADR 0025), two are engine bugs filed (#98, #100), and six are fixed in
-`m4` (#99, #102, #103, #105, #106, #107). The rest of the departures
-the test lists are neither relaxations nor fixed until #94 settles them.
+ADR 0025), one is an engine bug filed (#98), and seven are fixed in `m4`
+(#99, #100, #102, #103, #105, #106, #107). The rest of the departures the
+test lists are neither relaxations nor fixed until #94 settles them.
 
 The check is weaker than a proof. Of the steps followed, 242
 in each set show no label, and most runs between seeds are a step or
