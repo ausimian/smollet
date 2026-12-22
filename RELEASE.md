@@ -216,6 +216,11 @@
   its last data together with its FIN had to send the FIN once more before
   the connection saw the close. With a zero receive window such a segment
   is still answered with an ACK, and the FIN is taken when it comes alone.
+- An ACK of our SYN that arrives before the SYN has been sent is answered
+  with an RST, as RFC 9293 asks. smoltcp 0.14.0 accepts it, which only a
+  peer that guessed our initial sequence number could send. A connection
+  being accepted then refused the peer's data, and one being opened never
+  sent its SYN.
 - The TCP engine takes a peer's MSS as 536 when its SYN has no MSS option,
   as RFC 9293 requires, even on a listening socket that an RST returned to
   LISTEN. smoltcp 0.14.0 keeps the MSS of the peer that sent the RST, so

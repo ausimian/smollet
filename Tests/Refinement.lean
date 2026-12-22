@@ -654,6 +654,25 @@ def witnesses : List Witness := [
       seg 0 .rst 1001 (some 10001), seg 0 .syn 5000 none (mss := some 0), dispatch 0,
       seg 0 .none 5001 (some 10001)]
     rejects := none },
+  { name := "a SYN,ACK before our SYN has gone is reset (#120)"
+    actions := [connect, seg 0 .syn 1000 (some 10001) (wscale := some 3), dispatch 0,
+      seg 0 .syn 1000 (some 10001) (wscale := some 3), dispatch 0]
+    rejects := none },
+  { name := "an ACK of our SYN,ACK before it has gone is reset (#120)"
+    actions := [listen, seg 0 .syn 1000 none (wscale := some 3), seg 0 .none 1001 (some 10001),
+      dispatch 0, seg 0 .none 1001 (some 10001), seg 0 .none 1001 (some 10001) "abc", dispatch 20]
+    rejects := none },
+  { name := "a simultaneous open before our SYN has gone, and an ACK of it"
+    actions := [connect, seg 0 .syn 1000 none (wscale := some 3), seg 0 .none 1001 (some 10001),
+      dispatch 0, seg 0 .none 1001 (some 10001), seg 0 .none 1001 (some 10001) "abc", dispatch 20]
+    rejects := none },
+  -- With nothing sent, no ACK is acceptable, one 2^31 from the ISS among them.
+  { name := "an ACK half the sequence space from an ISS not yet sent is reset"
+    actions := [listen, seg 0 .syn 1000 none, seg 0 .none 1001 (some (10000 + 2 ^ 31)), dispatch 0]
+    rejects := none },
+  { name := "a connection aborted before our SYN has gone"
+    actions := [connect, call 0 "abort", dispatch 0]
+    rejects := none },
   { name := "a FIN before text already held is not taken"
     actions := accepted ++ [seg 0 .psh 1005 (some 10001) "ef", seg 0 .fin 1001 (some 10001) "abcd",
       dispatch 20]

@@ -113,7 +113,7 @@ it apart. -/
   -- The socket has just started talking: count the timeout from now.
   if s.remoteLastTs.isNone then s := { s with remoteLastTs := some now }
   if s.timedOut now then
-    s := { s with state := .closed, sndMax := s.resetSeq }
+    s := { s with state := .closed }
   else if s.timer.shouldRetransmit now then
     match s.timer with
     | .retransmit _ =>
@@ -153,8 +153,7 @@ def prepare (s : Socket) (cx : Context) : Socket × Option Sent := Id.run do
   let mut isZeroWindowProbe := false
   let mut isFastRetransmit := false
   match s.state with
-  -- Aborted: send an RST, at SND.NXT, wherever sending would resume
-  -- (`resetSeq`).
+  -- Aborted: send an RST, at SND.NXT, wherever sending would resume (#107).
   | .closed => repr := { repr with control := .rst, seqNumber := s.sndMax }
   | .listen => return (s, none)
   | .synSent | .synReceived =>

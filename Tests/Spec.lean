@@ -58,7 +58,9 @@ def handshake : TestM Unit := do
   checkEq "passive: SYN-RECEIVED" (stateOf synRcvd) (some .synReceived)
   check "passive: SND.WND unset after LISTEN" (synRcvd.any (·.sndWnd.isNone))
   check "passive: RCV.NXT, SND.UNA, SND.NXT"
-    (synRcvd.any fun t => t.rcvNxt == sq 1001 && t.sndUna == sq 5000 && t.sndNxt == sq 5001)
+    (synRcvd.any fun t => t.rcvNxt == sq 1001 && t.sndUna == sq 5000 && t.sndNxt == sq 5000)
+  check "passive: our SYN,ACK advances SND.NXT"
+    ((walk [] {} (toEstablished.take 3)).any (·.sndNxt == sq 5001))
   checkEq "passive: ESTABLISHED" established.state .established
   check "passive: the handshake's ACK sets SND.WND, SND.WL1 and SND.WL2"
     (established.sndWnd == some 2000 && established.sndWl1 == sq 1001 &&

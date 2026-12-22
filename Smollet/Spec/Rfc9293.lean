@@ -84,6 +84,11 @@ the clause. The main ones:
   (§3.10.7.4, second step) carries no requirement ID. The octets received
   and not yet read may be flushed, or kept for a RECEIVE to return in
   CLOSED: they arrived in order before the RST.
+- **SND.NXT before our SYN goes.** An OPEN, and a SYN in LISTEN, "send" our
+  SYN and set SND.NXT to ISS + 1 in one breath (§3.10.1, §3.10.7.2). Here the
+  SYN goes in a step of its own, and SND.NXT is the ISS until it does. So an
+  ACK of ISS + 1 that arrives first is above SND.NXT, and draws the reset
+  §3.5.2 asks for a segment that "acknowledges something not yet sent".
 - **The RST of an ABORT** (§3.10.5) is given as `<SEQ=SND.NXT><CTL=RST>`.
   It may also carry an ACK of RCV.NXT, or a window: §3.10.7.4 checks the
   RST bit before the ACK field, so a peer in a synchronized state reads
@@ -528,8 +533,8 @@ def openPassive (t : Tcb) (l : LocalSocket) : Except Error Unit → List Tcb
 
 /-- An active OPEN from `localEp` to `remote`, with initial send sequence
 number `iss` (§3.10.1). From CLOSED, and from LISTEN, which "change[s] the
-connection from passive to active", it sends a SYN, sets SND.UNA to ISS
-and SND.NXT to ISS + 1, and enters SYN-SENT. Relaxed
+connection from passive to active", it sets SND.UNA to ISS and enters
+SYN-SENT, where our SYN may go; SND.NXT is the ISS until it does. Relaxed
 (`activeOpenInListenRefused`), LISTEN may refuse it as "connection already
 exists". -/
 def openActive (rs : List Relaxation) (t : Tcb) (localEp : Endpoint) (remote : Option Endpoint) (iss : SeqNum) :
@@ -541,7 +546,7 @@ def openActive (rs : List Relaxation) (t : Tcb) (localEp : Endpoint) (remote : O
       let synSent : Tcb :=
         { state := .synSent, origin := .active,
           localSocket := { addr := some localEp.addr, port := localEp.port }, remote := some r,
-          iss, sndUna := iss, sndNxt := iss.add 1, sndMss := defaultSendMss r.addr,
+          iss, sndUna := iss, sndNxt := iss, sndMss := defaultSendMss r.addr,
           owed := t.owed }
       match t.state with
       | .closed => [synSent]
@@ -702,7 +707,8 @@ unscaled, before RCV.NXT is known, and is kept as RCV.WND. -/
 def emitSyn (t : Tcb) (seg : Seg) : List Tcb :=
   if seg.syn && !seg.fin && seg.ack.isNone && seg.seq == t.iss && seg.text.isEmpty &&
       seg.wscale.all (· ≤ 14) then
-    [{ t with ourScale := seg.wscale.map (·.toNat), rcvWnd := max t.rcvWnd seg.wnd.toNat }]
+    [{ t with sndNxt := t.iss.add 1, ourScale := seg.wscale.map (·.toNat),
+              rcvWnd := max t.rcvWnd seg.wnd.toNat }]
   else []
 
 /-- Our SYN,ACK, `<SEQ=ISS><ACK=RCV.NXT><CTL=SYN,ACK>`, while our SYN is
@@ -711,6 +717,7 @@ only if the peer's SYN did (RFC 7323 §1.3), and its window goes unscaled. -/
 def emitSynAck (t : Tcb) (seg : Seg) : List Tcb :=
   if !t.synAcked && !seg.fin && seg.ack == some t.rcvNxt && seg.seq == t.iss &&
       seg.text.isEmpty && seg.wscale.all (· ≤ 14) && (t.peerScale.isSome || seg.wscale.isNone) then
+    let t := { t with sndNxt := t.iss.add 1 }
     let t := if t.peerScale.isSome then { t with ourScale := seg.wscale.map (·.toNat) } else t
     (t.advertise seg.wnd.toNat 1).toList
   else []
@@ -789,9 +796,9 @@ def sendMssOf (rs : List Relaxation) (seg : Seg) (src : IPAddr) : Nat :=
 - An RST is ignored.
 - An ACK is answered with `<SEQ=SEG.ACK><CTL=RST>`.
 - A SYN sets RCV.NXT to SEG.SEQ + 1 and IRS to SEG.SEQ, selects the ISS
-  the label gives, sets SND.NXT to ISS + 1 and SND.UNA to ISS, fills in
-  the remote socket and the local address, and enters SYN-RECEIVED, where
-  the SYN,ACK may be sent. The SYN's other control and text "will be
+  the label gives, sets SND.UNA to ISS, fills in the remote socket and the
+  local address, and enters SYN-RECEIVED, where the SYN,ACK may be sent;
+  SND.NXT is the ISS until it is. The SYN's other control and text "will be
   processed in the SYN-RECEIVED state", where a segment without an ACK is
   dropped at the fifth step: they are dropped here. SND.WND, SND.WL1 and
   SND.WL2 stay unset: no RFC sets them from the SYN.
@@ -805,7 +812,7 @@ def arriveListen (rs : List Relaxation) (t : Tcb) (p : Packet) (iss : SeqNum) : 
     [{ t with
         state := .synReceived, localSocket := { t.localSocket with addr := some p.dst.addr },
         remote := some p.src, irs := seg.seq, rcvNxt := seg.seq.add 1,
-        iss, sndUna := iss, sndNxt := iss.add 1, synAcked := false, sndWnd := none,
+        iss, sndUna := iss, sndNxt := iss, synAcked := false, sndWnd := none,
         maxSndWnd := seg.wnd.toNat,
         sndMss := sendMssOf rs seg p.src.addr, peerScale := seg.scale }]
   else [t]
@@ -992,7 +999,7 @@ def checkAck (rs : List Relaxation) (now : Instant) (p : Packet) (t : Tcb) : Lis
     let old := if SeqNum.slt ack (t.sndUna.sub t.maxSndWnd) then [Phase.done t] else []
     old ++ match t.state with
       | .synReceived =>
-        if SeqNum.slt t.sndUna ack && SeqNum.sle ack t.sndNxt then
+        if SeqNum.slt t.sndUna ack && !SeqNum.slt t.sndNxt ack then
           let est :=
             if t.closeQueued && !rs.contains .closeAfterSynAcked then
               { t with state := .finWait1, closeQueued := false }
@@ -1077,7 +1084,7 @@ def arriveOther (rs : List Relaxation) (now : Instant) (t : Tcb) (p : Packet) : 
   let seg := p.seg
   -- Relaxed (`resetBadAckInSynReceived`): §3.5.2's reset, before the first step.
   let badAck := match seg.ack with
-    | some ack => !(SeqNum.slt t.sndUna ack && SeqNum.sle ack t.sndNxt)
+    | some ack => !(SeqNum.slt t.sndUna ack && !SeqNum.slt t.sndNxt ack)
     | none => false
   if rs.contains .resetBadAckInSynReceived && t.state == .synReceived && !seg.rst && badAck then
     [t.owe (p.resetFor (seg.ack.getD ⟨0⟩))] else
