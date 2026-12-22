@@ -3,7 +3,7 @@ import Smollet.TCP.Invariants.ReceiveSequence
 /-!
 # The receive window fits the buffer
 
-Every step keeps the window last advertised within the receive buffer's free
+Every step keeps the window advertised within the receive buffer's free
 space (`advertisedFitsBuffer`), and the out-of-order data the assembler holds
 within it too (`assemblerFitsWindow`).
 
@@ -25,7 +25,7 @@ open Std.Net (IPAddr)
 
 /-! ## What is left of the window -/
 
-/-- What is left of the window last advertised: from RCV.NXT to the right
+/-- What is left of the window advertised: from RCV.NXT to its furthest right
 edge, while the edge is ahead. -/
 def room (s : Socket) : Nat :=
   let (start, edge) := s.receiveWindow
@@ -209,9 +209,12 @@ variable {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpRepr}
 /-- An ACK sets the room to the window it advertises, which fits. -/
 theorem ackReply_advertisedFits (s : Socket) (cx : Context) (src dst : IPAddr)
     (repr : TcpRepr) : (s.ackReply cx src dst repr).1.advertisedFitsBuffer := by
+  obtain ⟨k, hk, -, hle⟩ := s.edgeAfter_eq (s.remoteSeqNo.add s.rxBuffer.len)
+    (s.scaledWindow.toNat <<< s.remoteWinShift.toNat)
+  have hwin := scaledWindow_shift_le s
   rw [advertisedFitsBuffer_iff, ackReply_fst]
-  exact ⟨fun _ => scaledWindow_le s,
-    Nat.le_trans (room_le_of_ack rfl rfl) (scaledWindow_shift_le s)⟩
+  exact ⟨fun _ => scaledWindow_le s, Nat.le_trans (room_le_of_ack rfl hk)
+    (show k ≤ s.rxBuffer.window by omega)⟩
 
 theorem challengeAckReply_advertisedFits (h : s.advertisedFitsBuffer) :
     (s.challengeAckReply cx src dst repr).1.advertisedFitsBuffer := by
@@ -653,14 +656,44 @@ theorem prepare_window (s : Socket) (cx : Context) :
     | with_reducible exact ⟨scaledWindow_le _, fun _ => scaledWindow_shift_le _⟩
     | with_reducible exact ⟨sat16_le _, fun h => absurd rfl h⟩
 
+/-- An ACK of RCV.NXT never moves the edge left: it leaves as much room as
+there was, or the window it advertises if that is more (RFC 7323 §2.4). -/
+theorem edgeAfter_rcvNxt {s : Socket} (h : s.receiveSequence) (hadv : s.advertisedFitsBuffer)
+    (win : Nat) : s.edgeAfter s.rcvNxt win = s.rcvNxt.add (max s.room win) := by
+  rw [advertisedFitsBuffer_iff] at hadv
+  cases hla : s.remoteLastAck with
+  | none => simp [edgeAfter, hla, room_none hla]
+  | some a =>
+    have hroom := room_measured h hla
+    simp only [receiveSequence, hla, Bool.and_eq_true, decide_eq_true_eq] at h
+    obtain ⟨-, he, hr⟩ := h
+    have hr' : a.dist s.rcvNxt ≤ a.dist s.advertisedEdge + 1 := by split at hr <;> omega
+    have hd : s.rcvNxt.dist s.advertisedEdge =
+        if a.dist s.rcvNxt ≤ a.dist s.advertisedEdge then s.room else 2 ^ 32 - 1 := by
+      have := dist_at a (dist_lt a s.rcvNxt) (dist_lt a s.advertisedEdge)
+      rw [add_dist, add_dist] at this
+      rw [this]
+      split <;> omega
+    have hedge := eq_add_dist s.rcvNxt s.advertisedEdge
+    unfold edgeAfter
+    simp only [hla, Option.isSome_some, Bool.true_and, Bool.and_eq_true, decide_eq_true_eq]
+    split <;> rename_i hc
+    · have hle : a.dist s.rcvNxt ≤ a.dist s.advertisedEdge := by split at hd <;> omega
+      rw [ite_eq_left hle] at hd
+      rw [hd] at hc hedge
+      rw [hedge, Nat.max_eq_left (by omega)]
+    · rw [Nat.max_eq_right (by split at hd <;> omega)]
+
 /-- After an ACK of RCV.NXT with a window of `k` that fits, the invariant
 holds, given the SYN window fits too. -/
-theorem advertisedFits_of_ack {t : Socket} {a : SeqNum} {k : Nat}
+theorem advertisedFits_of_ack {s t : Socket} {a : SeqNum} {k : Nat}
     (hw : t.remoteLastWin.toNat ≤ t.rxBuffer.window) (ha : t.remoteLastAck = some a)
-    (he : t.advertisedEdge = t.rcvNxt.add k) (hk : k ≤ t.rxBuffer.window) :
-    t.advertisedFitsBuffer := by
+    (he : t.advertisedEdge = s.edgeAfter t.rcvNxt k) (hr : s.rxBuffer = t.rxBuffer)
+    (hk : k ≤ t.rxBuffer.window) : t.advertisedFitsBuffer := by
+  obtain ⟨j, hj, -, hjk⟩ := s.edgeAfter_eq t.rcvNxt k
+  rw [hr] at hjk
   rw [advertisedFitsBuffer_iff]
-  exact ⟨fun _ => hw, Nat.le_trans (room_le_of_ack ha he) hk⟩
+  exact ⟨fun _ => hw, Nat.le_trans (room_le_of_ack ha (he.trans hj)) (by omega)⟩
 
 theorem advertisedFits_of_none' {t : Socket} (hw : t.remoteLastWin.toNat ≤ t.rxBuffer.window)
     (ha : t.remoteLastAck = none) : t.advertisedFitsBuffer := by
@@ -683,8 +716,8 @@ theorem afterSend_fits {s : Socket} {cx : Context} {sent : Sent} (hadv : s.adver
       | exact advertisedFits_congr hadv (Or.inr ⟨rfl, rfl⟩) (by with_reducible rfl)
           (by with_reducible rfl) (by with_reducible rfl) (by with_reducible rfl)
       | exact advertisedFits_of_none' hwin.1 (by with_reducible rfl)
-      | exact advertisedFits_of_ack hwin.1 (by with_reducible rfl) rfl hwin.1
-      | exact advertisedFits_of_ack hwin.1 (by with_reducible rfl) rfl
+      | exact advertisedFits_of_ack hwin.1 (by with_reducible rfl) rfl rfl hwin.1
+      | exact advertisedFits_of_ack hwin.1 (by with_reducible rfl) rfl rfl
           (hwin.2 (by simpa using ‹¬(sent.packet.segment.control == Control.syn) = true›))
   · unfold assemblerFitsWindow at h ⊢
     rw [afterSend_assembler, afterSend_rxBuffer]
@@ -742,7 +775,7 @@ theorem new_advertisedFitsBuffer (rx tx : Nat) : (new rx tx).advertisedFitsBuffe
 theorem new_assemblerFitsWindow (rx tx : Nat) : (new rx tx).assemblerFitsWindow := by
   simp [new, assemblerFitsWindow, Assembler.new]
 
-/-- Every step keeps the window last advertised within the receive buffer's
+/-- Every step keeps the window advertised within the receive buffer's
 free space, and the assembler's data within it too, given that the window
 scales are in range, the peer's FIN is received in exactly the states after
 it, and RCV.NXT lies between the last ACK and the edge. -/
@@ -790,7 +823,7 @@ theorem Step.fits {s s' : Socket} (h : Step s s') (hw : s.windowScalesInRange)
   | bind => exact ⟨ha, id⟩
   | _ => exact ⟨ha, id⟩
 
-/-- Every step keeps the window last advertised within the receive buffer's
+/-- Every step keeps the window advertised within the receive buffer's
 free space, given that the window scales are in range, the peer's FIN is
 received in exactly the states after it, and RCV.NXT lies between the last
 ACK and the edge. -/

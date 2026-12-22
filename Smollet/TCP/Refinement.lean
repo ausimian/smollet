@@ -30,7 +30,8 @@ The map, by the field comments of `Socket`:
 - RCV.NXT is `remoteSeqNo` plus the octets queued, which are the octets
   received and not yet read; the octets held out of order are the
   assembler's, in the receive buffer's free space;
-- RCV.NXT + RCV.WND is `advertisedEdge`, once an ACK has gone; in SYN-SENT
+- RCV.NXT + RCV.WND is `advertisedEdge`, the furthest edge advertised, once
+  an ACK has gone; in SYN-SENT
   RCV.WND is the window our SYN advertised, and before any ACK it is 0;
 - the octets queued to send are the transmit buffer's;
 - the send MSS is at most the spec's, and once synchronized the window

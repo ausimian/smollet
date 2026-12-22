@@ -59,7 +59,7 @@ def delayedAckExpired (s : Socket) (now : Instant) : Bool :=
   | .waiting t => t ≤ now
 
 /-- Whether the receive window has opened enough to be worth announcing:
-to at least twice what was last advertised.
+to at least twice what is left of the window advertised.
 
 smoltcp asks in SYN-SENT and SYN-RECEIVED too, where the only segment to
 send is a SYN, whose window goes unscaled and so stays at most 65535. With
@@ -225,14 +225,15 @@ def afterSend (s : Socket) (cx : Context) (sent : Sent) : Socket := Id.run do
   if sent.isZeroWindowProbe then
     return { s with timer := s.timer.rewindZeroWindowProbe now }
   if sent.isKeepAlive then return s
-  -- `max`, so a fast retransmission does not rewind SND.NXT.
-  s := { s with remoteLastSeq := s.remoteLastSeq.max (repr.seqNumber.add repr.segmentLen),
-                remoteLastAck := repr.ackNumber, remoteLastWin := repr.windowLen }
-  -- A SYN's window goes unscaled (ADR 0010).
+  -- Before `remoteLastAck` is set, which says whether there is an earlier
+  -- edge. A SYN's window goes unscaled (ADR 0010).
   if let some ack := repr.ackNumber then
     let win := if repr.control == .syn then repr.windowLen.toNat
       else repr.windowLen.toNat <<< s.remoteWinShift.toNat
-    s := { s with advertisedEdge := ack.add win }
+    s := { s with advertisedEdge := s.edgeAfter ack win }
+  -- `max`, so a fast retransmission does not rewind SND.NXT.
+  s := { s with remoteLastSeq := s.remoteLastSeq.max (repr.seqNumber.add repr.segmentLen),
+                remoteLastAck := repr.ackNumber, remoteLastWin := repr.windowLen }
   if repr.segmentLen > 0 then
     s := { s with rtte := s.rtte.onSend now (repr.seqNumber.add repr.segmentLen) }
     -- RFC 6298 (5.1).

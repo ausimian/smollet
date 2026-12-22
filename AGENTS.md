@@ -236,6 +236,11 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
     below is answered with a challenge ACK (RFC 5961, MAY-12). smoltcp
     drops both without an answer. `Tests/Departures.lean` lists
     `test_established_bad_ack` step 1 in each set.
+19. Merged: #100. An ACK moves the receive window's right edge right only
+    (`Socket.edgeAfter`), so that data an earlier ACK allowed is taken
+    (RFC 7323 §2.4, a MUST), where smoltcp takes the last ACK's edge,
+    which a scaled window's rounding can put a few bytes back. ADR 0010
+    is amended. No vector step changes.
 
 M4 (refinement against RFC 9293, ADR 0017, #94) is under way on the
 `m4` branch, in six slices, each its own PR into `m4`; `m4` merges to
@@ -275,10 +280,10 @@ into `m4` by merge, not rebase.
    engine does not make, now allowed: RFC 793's RST check, and TIME-WAIT
    restarting on the retransmitted FIN. Three departures are kept as
    relaxations, with engine traces as their necessity witnesses (ADR
-   0019, ADR 0020, ADR 0021), three engine bugs were filed (#98, #99,
-   since fixed, and #100), and two are fixed in `m4` (#102, #103: CLOSE and `listen`
-   answer RFC 9293's errors; `LStep.closeError`). `bind` is a step only
-   in CLOSED. No simulation proofs yet.
+   0019, ADR 0020, ADR 0021), three engine bugs were filed (#98, and
+   #99 and #100, since fixed), and two are fixed in `m4` (#102, #103:
+   CLOSE and `listen` answer RFC 9293's errors; `LStep.closeError`).
+   `bind` is a step only in CLOSED. No simulation proofs yet.
 
 3. Merged into `m4`: the user calls. The departures they meet were
    settled first: four relaxations (ADR 0022 to ADR 0025), two readings
@@ -320,7 +325,8 @@ the old one.
 - 0009: the socket API's errors and behaviour where 0004 and 0007 are
   silent: errors raised once, the user timeout, `close`, selectors
 - 0010: the receive window's right edge, recorded rather than worked out
-  as smoltcp does: the first departure from smoltcp
+  as smoltcp does: the first departure from smoltcp; amended to keep the
+  furthest edge advertised (#100)
 - 0011: text after the peer's FIN, ignored as RFC 9293 asks rather than
   queued as smoltcp does
 - 0012 (#42): TCP over IPv6 before M4, after a change that makes

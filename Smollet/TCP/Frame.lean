@@ -63,7 +63,7 @@ theorem ackReply_fst :
     (s.ackReply cx src dst repr).1 =
       { s with remoteLastAck := some (s.remoteSeqNo.add s.rxBuffer.len),
                remoteLastWin := s.scaledWindow,
-               advertisedEdge := (s.remoteSeqNo.add s.rxBuffer.len).add
+               advertisedEdge := s.edgeAfter (s.remoteSeqNo.add s.rxBuffer.len)
                  (s.scaledWindow.toNat <<< s.remoteWinShift.toNat) } := rfl
 
 theorem challengeAckReply_fst :

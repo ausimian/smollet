@@ -210,6 +210,63 @@ def relisten : TestM Unit := do
   checkEq "relisten: a new peer has been advertised nothing"
     (s.state, s.remoteLastAck, s.broken) (.synReceived, none, [])
 
+/-- The right edge of the receive window never moves left (#100). RFC 7323
+§2.4: "The receiver MUST honor, as in window, any segment that would have been
+in window for any <ACK> sent by the receiver." A scaled window rounds down, so
+an ACK after data can advertise an edge a few bytes before the last one. -/
+def edgeStays : TestM Unit := do
+  -- A buffer of 131,072 bytes, whose window is scaled by 2.
+  let syn := { seg .syn 1000 none .empty with windowScale := some 0 }
+  let .ok l := (Socket.new 131072 64).listen { port := 80 } | check "edge: listen" false
+  let (s, _) := l.process cx0 peer here syn
+  let (r, _) := s.dispatch cx0
+  let (s, _) := r.process cx0 peer here (seg .none 1001 (some 10001) .empty)
+  let win (p : Option Packet) := p.map fun p =>
+    (p.segment.ackNumber.map (·.val), p.segment.windowLen)
+  let (s, p) := s.dispatch cx0
+  checkEq "edge: the whole buffer is advertised"
+    (s.remoteWinShift, win p, s.advertisedEdge.val) (2, some (some 1001, 32768), 132073)
+  -- One byte, and the ACK `dispatch` sends for it.
+  let (a, _) := s.process cx0 peer here (seg .psh 1001 (some 10001) "a".toUTF8)
+  let (a, p) := a.dispatch { cx0 with now := ⟨20000⟩ }
+  checkEq "edge: an ACK sent later advertises three bytes less, and the edge stays"
+    (win p, a.advertisedEdge.val) (some (some 1002, 32767), 132073)
+  let (b, _) := a.process cx0 peer here (seg .psh 132070 (some 10001) "xyz".toUTF8)
+  checkEq "edge: those three bytes are taken" (b.assembler.ranges, b.broken)
+    ([(131068, 131071)], [])
+  let (b, _) := a.process cx0 peer here (seg .psh 132073 (some 10001) "w".toUTF8)
+  checkEq "edge: a byte past the edge is not" b.assembler.ranges []
+  -- Three bytes out of order, and the ACK `process` answers at once.
+  let (c, _) := s.process cx0 peer here (seg .psh 1002 (some 10001) "bc".toUTF8)
+  let (c, p) := c.process cx0 peer here (seg .psh 1001 (some 10001) "a".toUTF8)
+  checkEq "edge: an ACK sent at once does the same"
+    (win p, c.advertisedEdge.val, c.broken) (some (some 1004, 32767), 132073, [])
+  -- The window the peer sees is filled and then read: an update goes.
+  let fill (s : TCP.Socket) (n : Nat) := (s.process cx0 peer here
+    (seg .psh s.rcvNxt.val.toNat (some 10001) ⟨Array.replicate n 65⟩)).1
+  let f := fill (fill (fill a 60000) 60000) 11068
+  let (f, p) := f.dispatch { cx0 with now := ⟨40000⟩ }
+  checkEq "edge: the window is full but for the bytes rounded away"
+    (win p, f.advertisedEdge.val, f.rxBuffer.window) (some (some 132070, 0), 132073, 3)
+  let .ok (f, _) := f.recvSlice 131072 | check "edge: read" false
+  let (f, p) := f.dispatch { cx0 with now := ⟨40000⟩ }
+  checkEq "edge: read, the window is announced again"
+    (win p, f.advertisedEdge.val) (some (some 132070, 32768), 263142)
+  -- A FIN at the edge puts RCV.NXT one past it: that edge is not kept.
+  let g := fill (fill a 60000) 60000
+  let (g, _) := g.process cx0 peer here
+    (seg .fin 121002 (some 10001) ⟨Array.replicate 11071 65⟩)
+  let (g, _) := g.dispatch { cx0 with now := ⟨40000⟩ }
+  checkEq "edge: after a FIN at the edge" (g.state, g.rcvNxt.val, g.advertisedEdge.val, g.broken)
+    (.closeWait, 132074, 132074, [])
+  -- A connection that ends in SYN-RECEIVED leaves no edge to the next, whose
+  -- peer starts a little lower.
+  let (n, _) := r.process cx0 peer here (seg .rst 1001 none .empty)
+  let (n, _) := n.process cx0 peer here { syn with seqNumber := ⟨500⟩ }
+  let (n, _) := n.dispatch cx0
+  checkEq "edge: a new connection's edge is its own" (r.advertisedEdge.val, n.advertisedEdge.val)
+    (66536, 66036)
+
 /-- smoltcp queues text that follows the peer's FIN. After a FIN at the
 window's edge RCV.NXT is one past it, and smoltcp's window test then accepts a
 segment about 2³¹ on, which its assembler records and its buffer has no room
@@ -600,6 +657,7 @@ def suite : TestM Unit := do
   synWindowUnscaled
   synAckWindow
   relisten
+  edgeStays
   textAfterFin
   closeInSynReceived
   windowScaleClamped
