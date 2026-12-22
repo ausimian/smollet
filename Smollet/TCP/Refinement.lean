@@ -18,8 +18,9 @@ simulation over `Socket.LStep`, is M4's later slices.
 The map, by the field comments of `Socket`:
 
 - the state, one to one, and a close queued in SYN-RECEIVED (ADR 0014);
-- the endpoints, and in LISTEN and SYN-RECEIVED the local socket listened
-  on, which tells a passive open from an active one (MUST-11);
+- the endpoints, and in LISTEN, SYN-SENT and SYN-RECEIVED whether the open
+  was passive, and on what local socket (MUST-11). SYN-SENT is there so
+  that a simultaneous open enters SYN-RECEIVED as an active one;
 - SND.UNA is `localSeqNo`, and SND.NXT is `sndMax`, with `remoteLastSeq`,
   where sending resumes, between them. While our SYN is unacknowledged,
   SND.UNA is the ISS, and SND.NXT the ISS until the SYN has gone and then
@@ -32,10 +33,12 @@ The map, by the field comments of `Socket`:
   assembler's, in the receive buffer's free space;
 - RCV.NXT + RCV.WND is `advertisedEdge`, the furthest edge advertised, once
   an ACK has gone; in SYN-SENT
-  RCV.WND is the window our SYN advertised, and before any ACK it is 0;
+  RCV.WND is the window our SYN advertised, and before any ACK, LISTEN
+  included, it is 0;
 - the octets queued to send are the transmit buffer's;
 - the send MSS is at most the spec's, and once synchronized the window
-  scales are the spec's;
+  scales are the spec's. Before then the scales offered agree: ours once
+  our SYN has gone, the peer's in SYN-RECEIVED;
 - the octets received are kept in CLOSED too, until a `reset`, for a RECEIVE
   there to return, and there are none before ESTABLISHED;
 - in TIME-WAIT the close timer runs out no sooner than 2×MSL after the
@@ -118,7 +121,8 @@ def related (s : Socket) (t : Spec.Tcb) : List (String × Bool) :=
      !conn || t.localSocket == s.localSocket &&
        t.remote == (if s.state == .listen then none else s.tuple.map (·.remoteEp.toSpec))),
    ("passive or active",
-     !(s.state == .listen || s.state == .synReceived) || t.origin == s.origin),
+     !(s.state == .listen || s.state == .synSent || s.state == .synReceived) ||
+       t.origin == s.origin),
    ("SYN acknowledged", !conn || s.state == .listen || t.synAcked == s.synAcked),
    ("ISS", !conn || s.synAcked || t.iss == s.localSeqNo),
    ("SND.UNA", !conn || s.state == .listen || t.sndUna == s.localSeqNo),
@@ -136,7 +140,7 @@ def related (s : Socket) (t : Spec.Tcb) : List (String × Bool) :=
    ("MAX.SND.WND", !conn || s.state == .listen || t.maxSndWnd == s.maxSndWnd),
    ("RCV.NXT", !conn || s.state == .listen || t.rcvNxt == s.rcvNxt),
    ("RCV.WND",
-     !conn || s.state == .listen ||
+     !conn || if s.state == .listen then t.rcvWnd == 0 else
        t.rcvWnd == s.rcvWnd &&
          (s.state == .synSent || s.remoteLastAck.isNone || SeqNum.sle s.rcvNxt s.advertisedEdge)),
    ("received", t.received == s.rxBuffer.contents.toList),
@@ -148,6 +152,13 @@ def related (s : Socket) (t : Spec.Tcb) : List (String × Bool) :=
    ("window scales",
      !(s.synReceived && s.synAcked) ||
        t.sndShift == (s.remoteWinScale.getD 0).toNat && t.rcvShift == s.remoteWinShift.toNat),
+   ("window scales offered",
+     let sent := s.sndMax != s.localSeqNo
+     (s.state != .synSent || !sent || t.ourScale == some s.remoteWinShift.toNat) &&
+       (s.state != .synReceived ||
+         t.peerScale == s.remoteWinScale.map (·.toNat) &&
+           if s.remoteWinScale.isSome then !sent || t.ourScale == some s.remoteWinShift.toNat
+           else s.remoteWinShift == 0)),
    ("TIME-WAIT",
      s.state != .timeWait ||
        match s.timer with

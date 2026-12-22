@@ -21,6 +21,10 @@ ADR 0025); the spec keeps a closed connection's unread octets, and lets
 the RST of an abandoned connection carry an ACK and a window; and STATUS
 is in scope, by a theorem of its own (below).
 
+Amended in M4's fourth slice: SND.NXT is the ISS until our SYN goes, and
+`Refines` relates the open's origin in SYN-SENT, RCV.WND in LISTEN and
+the window scales before the connection is synchronized (below).
+
 Names below marked *proposed* do not exist yet: M4's slices add them.
 
 ## Context
@@ -412,6 +416,15 @@ acceptance tests of SYN-RECEIVED compare with `slt` alone, since with
 SND.UNA = SND.NXT an ACK exactly 2³¹ away passes one that mixes it with
 `sle`. An abort before our SYN goes sends its RST at the ISS, where #107
 had sent it at ISS + 1.
+
+`Refines` gained the parts that SEGMENT ARRIVES in LISTEN and SYN-SENT
+needs. The open is known to be active in SYN-SENT, as a simultaneous open
+carries it into SYN-RECEIVED. RCV.WND is 0 in LISTEN, as it is in
+SYN-RECEIVED until our SYN,ACK goes. And the window scales agree before
+the connection is synchronized: ours is the one our SYN offered, once it
+has gone, and in SYN-RECEIVED the peer's is the one its SYN offered, with
+ours 0 if it offered none. The part for SYN-RECEIVED is proved on entry
+here, and slice 5 needs it for the ACK that ends that state.
 
 **Slices**, each its own PR, as in M3:
 
