@@ -88,6 +88,8 @@
   OPEN, SEND, RECEIVE, CLOSE, ABORT and the setters do and answer is what
   the spec, with the departures smollet keeps, allows (for transmit
   buffers of at most 2³⁰ bytes).
+- A proof that what the engine does with a segment in LISTEN and SYN-SENT
+  refines the spec in the same way (`Smollet.TCP.Refinement.ArriveOpen`).
 - A proof that every data segment the engine sends is the queued data at
   its sequence number, inside the peer's window but for zero-window probes
   and fast retransmissions (for transmit buffers of at most 2³⁰ bytes,

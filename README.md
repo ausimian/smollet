@@ -26,7 +26,8 @@ now follows the RFCs (ADR 0013). Refinement against RFC 9293 (milestone
 M4, ADR 0017) is under way: RFC 9293's event processing is written as an
 executable relation (`Smollet.Spec`), the vector steps are checked
 against it, but for those from sockets a test wrote to break an
-invariant, and the user calls are proved to refine it.
+invariant, and the user calls, and segments that arrive in LISTEN and
+SYN-SENT, are proved to refine it.
 
 ## What is proved so far
 

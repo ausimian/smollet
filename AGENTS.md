@@ -326,7 +326,18 @@ into `m4` by merge, not rebase.
    relation's parts as propositions, and `LStep.invariants`) and
    `Smollet.Storage.RingBufferContents` (the queued bytes as a list).
 
-Next: slice 4, SEGMENT ARRIVES in LISTEN and SYN-SENT.
+4. Merged into `m4`: SEGMENT ARRIVES in LISTEN and SYN-SENT. Three
+   fixes came first (#119, #120, #123), the second of which made SND.NXT the
+   ISS until our SYN goes, in the spec too. `Smollet.TCP.Refinement.ArriveOpen` has
+   `refines_process_listen` and `refines_process_synSent`, each concluding
+   `Socket.Simulates` for `LStep.process`, on the successors
+   `Smollet.Spec.Arrive` computes. `Socket.Refines` asks three things more:
+   the origin of an active open in SYN-SENT, RCV.WND of 0 in LISTEN, and
+   the window scales offered before the connection is synchronized, which
+   slice 5 needs to leave SYN-RECEIVED. Slice 6 has to re-establish the
+   last when our SYN goes, which `emitSyn` and `emitSynAck` allow.
+
+Next: slice 5, SEGMENT ARRIVES in the other states.
 
 Update this section when a slice or milestone merges.
 
