@@ -216,6 +216,11 @@
   its last data together with its FIN had to send the FIN once more before
   the connection saw the close. With a zero receive window such a segment
   is still answered with an ACK, and the FIN is taken when it comes alone.
+- The TCP engine takes a peer's MSS as 536 when its SYN has no MSS option,
+  as RFC 9293 requires, even on a listening socket that an RST returned to
+  LISTEN. smoltcp 0.14.0 keeps the MSS of the peer that sent the RST, so
+  segments to the next peer could be larger than it accepts. The stack
+  drops such a socket, so only direct users of the engine saw this.
 - The TCP engine answers a CLOSE that changes nothing with RFC 9293's
   error (`Socket.closeErrorCheck`): "connection does not exist" in
   CLOSED, and "connection closing" in CLOSING, LAST-ACK and TIME-WAIT.

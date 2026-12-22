@@ -4,7 +4,8 @@ import Smollet.TCP.Invariants.Buffers
 # The peer's MSS stays in range
 
 Every step keeps the peer's MSS at least `minRemoteMss` (`remoteMssInRange`):
-`takeMss` raises a smaller one, and `reset` restores the default.
+`takeMss` raises a smaller one and gives the default for none, and `reset`
+restores the default.
 -/
 
 set_option experimental.vcgen true
@@ -14,14 +15,16 @@ namespace Smollet.TCP.Socket
 open Smollet.Storage Smollet.Wire Std.WP
 open Std.Net (IPAddr)
 
-theorem takeMss_remoteMssInRange {s : Socket} {repr : TcpRepr} (h : s.remoteMss ≥ minRemoteMss) :
+theorem defaultMss_ge : defaultMss ≥ minRemoteMss := by decide
+
+theorem takeMss_remoteMssInRange {s : Socket} {repr : TcpRepr} :
     (s.takeMss repr).remoteMss ≥ minRemoteMss := by
   rw [takeMss_remoteMss]
   split
   · split
-    · exact h
+    · exact defaultMss_ge
     · exact Nat.le_max_right _ _
-  · exact h
+  · exact defaultMss_ge
 
 theorem process_remoteMssInRange {s : Socket} {cx : Context} {src dst : IPAddr}
     {repr : TcpRepr} (h : s.remoteMssInRange) :
@@ -32,8 +35,6 @@ theorem process_remoteMssInRange {s : Socket} {cx : Context} {src dst : IPAddr}
   all_goals simp +zetaDelta only [remoteMssInRange, remoteMss_ite, ite_self, challengeAckReply_fst,
     ackReply_fst, takeSynOptions, receive_remoteMss, updateTimers_remoteMss, takeAck_remoteMss, h,
     takeMss_remoteMssInRange, decide_true]
-
-theorem defaultMss_ge : defaultMss ≥ minRemoteMss := by decide
 
 theorem prepare_remoteMssInRange {s : Socket} {cx : Context} (h : s.remoteMssInRange) :
     (s.prepare cx).1.remoteMssInRange := by
