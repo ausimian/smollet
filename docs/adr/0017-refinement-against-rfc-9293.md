@@ -369,7 +369,8 @@ that sends nothing, a setter, or a query that is no step at all. Runs
 between seeds are short, most of them a step or none, so the history a
 TCB carries (the RSTs owed, MAX.SND.WND, SND.WL1 and SND.WL2) is seldom
 checked over many steps; the engine traces carry it further. A seed
-takes MAX.SND.WND as SND.WND, the widest MAY-12 allows after it.
+took MAX.SND.WND as SND.WND, the widest MAY-12 allows after it, until #99
+gave the engine its own (`maxSndWnd`), which `Refines` now relates.
 
 The check changed two of the spec's readings. RFC 793's RST check is
 allowed beside RFC 5961's, as RFC 9293 gives RFC 5961's only to stacks

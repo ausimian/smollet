@@ -42,7 +42,7 @@ structure RelatedParts (s : Socket) (t : Spec.Tcb) : Prop where
   sndWnd : match t.sndWnd with
     | some w => w = s.remoteWinLen ∧ t.sndWl1 = s.sndWl1 ∧ t.sndWl2 = s.sndWl2
     | none => s.state = .closed ∨ s.state = .listen ∨ s.synAcked = false
-  maxSndWnd : ∀ w, t.sndWnd = some w → w ≤ t.maxSndWnd
+  maxSndWnd : s.state ≠ .closed → s.state ≠ .listen → t.maxSndWnd = s.maxSndWnd
   rcvNxt : s.state ≠ .closed → s.state ≠ .listen → t.rcvNxt = s.rcvNxt
   rcvWnd : s.state ≠ .closed → s.state ≠ .listen → t.rcvWnd = s.rcvWnd ∧
     (s.state = .synSent ∨ s.remoteLastAck = none ∨ SeqNum.sle s.rcvNxt s.advertisedEdge = true)
@@ -60,8 +60,6 @@ structure RelatedParts (s : Socket) (t : Spec.Tcb) : Prop where
   invariants : s.invariants.all (·.2) = true
 
 theorem refines_iff {s : Socket} {t : Spec.Tcb} : s.Refines t ↔ RelatedParts s t := by
-  have hm : t.sndWnd.all (· ≤ t.maxSndWnd) = true ↔ ∀ w, t.sndWnd = some w → w ≤ t.maxSndWnd := by
-    cases t.sndWnd <;> simp
   have hx : (if s.synAcked then t.sndNxt == s.sndMax
       else t.sndNxt == s.localSeqNo.add 1 &&
         (s.sndMax == s.localSeqNo || s.sndMax == s.localSeqNo.add 1)) = true ↔
@@ -73,7 +71,7 @@ theorem refines_iff {s : Socket} {t : Spec.Tcb} : s.Refines t ↔ RelatedParts s
       s.invariants.all (·.2) := by
     simp [List.all_map, Function.comp_def]
   simp only [Refines, related, List.all_append, hi, List.all_cons, List.all_nil, Bool.and_true,
-    Bool.and_eq_true, Bool.or_eq_true, hm, hx]
+    Bool.and_eq_true, Bool.or_eq_true, hx]
   constructor
   · rintro ⟨⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19,
       h20, h21⟩, h22⟩

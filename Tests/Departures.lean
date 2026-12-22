@@ -50,6 +50,14 @@ private def closeQueuedObserved : Json := Json.mkObj [
   ("may_send", false), ("may_recv", false), ("can_send", false), ("can_recv", false),
   ("send_queue", (0 : Nat)), ("recv_queue", (0 : Nat)), ("timestamp_enabled", false)]
 
+/-- What a socket with nothing queued observes in ESTABLISHED, once the peer
+has been heard from. -/
+private def establishedObserved : Json := Json.mkObj [
+  ("poll_at", Json.mkObj [("kind", "ingress")]),
+  ("is_open", true), ("is_listening", false), ("is_active", true),
+  ("may_send", true), ("may_recv", true), ("can_send", true), ("can_recv", false),
+  ("send_queue", (0 : Nat)), ("recv_queue", (0 : Nat)), ("timestamp_enabled", false)]
+
 /-- The steps that enter TIME-WAIT, or restart it, and the steps after them
 that report `poll_at` at the close timer's expiry: by test (socket 0) and
 step, with the instant TIME-WAIT began, in microseconds, and whether the
@@ -112,7 +120,13 @@ def departures : List Departure :=
        state := Json.mkObj [],
        action := some (.call 0 "listen"
          (Json.mkObj [("local", Json.mkObj [("addr", Json.null), ("port", (80 : Nat))])])
-         (Json.mkObj [("error", "invalid_state")])) }]
+         (Json.mkObj [("error", "invalid_state")])) },
+     { set := set.name, test := "test_established_bad_ack", socket := 0, step := 1, issue := 99,
+       instead := "a segment with an ACK below SND.UNA is processed without it, rather than \
+         dropped",
+       state := Json.mkObj [("local_rx_last_seq", (4294957296 : Nat)),
+         ("remote_last_ts", (0 : Nat)),
+         ("observed", establishedObserved)] }]
 
 /-- The departures in one vector socket. -/
 def of (set test : String) (socket : Nat) : List Departure :=

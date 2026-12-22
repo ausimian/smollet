@@ -229,6 +229,13 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
     gives it, where smoltcp sends it at `remote_last_seq`, which a
     retransmission timeout rewinds. ACKs after a timeout are left to #98.
     No vector step changes.
+18. Merged: #99. `checkAck` lets through a segment whose ACK is below
+    SND.UNA, by no more than the largest window taken from the peer
+    (`Socket.maxSndWnd`, MAX.SND.WND), and `takeAck` ignores the ACK
+    (`currentAck`), so that the segment's text is taken. One further
+    below is answered with a challenge ACK (RFC 5961, MAY-12). smoltcp
+    drops both without an answer. `Tests/Departures.lean` lists
+    `test_established_bad_ack` step 1 in each set.
 
 M4 (refinement against RFC 9293, ADR 0017, #94) is under way on the
 `m4` branch, in six slices, each its own PR into `m4`; `m4` merges to
@@ -268,8 +275,8 @@ into `m4` by merge, not rebase.
    engine does not make, now allowed: RFC 793's RST check, and TIME-WAIT
    restarting on the retransmitted FIN. Three departures are kept as
    relaxations, with engine traces as their necessity witnesses (ADR
-   0019, ADR 0020, ADR 0021), three engine bugs are filed (#98, #99,
-   #100), and two are fixed in `m4` (#102, #103: CLOSE and `listen`
+   0019, ADR 0020, ADR 0021), three engine bugs were filed (#98, #99,
+   since fixed, and #100), and two are fixed in `m4` (#102, #103: CLOSE and `listen`
    answer RFC 9293's errors; `LStep.closeError`). `bind` is a step only
    in CLOSED. No simulation proofs yet.
 

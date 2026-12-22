@@ -137,13 +137,19 @@ def checkAck (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr) :
   | _, _, none => throw (s, none)
   | .synReceived, _, some a =>
     if a != synAck then throw (s, some (rstReply src dst repr)) else pure ()
-  -- An ACK must be for something sent, between SND.UNA (past our SYN) and
-  -- SND.UNA plus everything queued and our FIN.
+  -- An ACK must be for something sent: no more than SND.UNA plus everything
+  -- queued and our FIN. One below SND.UNA is an old duplicate, as a segment
+  -- that was overtaken by a later one carries: `takeAck` ignores it, and the
+  -- segment's text is taken.
   | _, _, some a =>
     let controlLen := (if sentSyn then 1 else 0) + (if sentFin then 1 else 0)
-    let ackMin := if sentSyn then s.localSeqNo.add 1 else s.localSeqNo
     let ackMax := s.localSeqNo.add (s.txBuffer.len + controlLen)
-    if SeqNum.slt a ackMin then throw (s, none)
+    -- smoltcp drops the segment, text and all, for any ACK below SND.UNA
+    -- (#99). RFC 9293 (3.10.7.4): "If the ACK is a duplicate (SEG.ACK =<
+    -- SND.UNA), it can be ignored." RFC 5961's check (MAY-12) drops only
+    -- one below SND.UNA - MAX.SND.WND, with "an ACK sent back".
+    if SeqNum.slt a (s.localSeqNo.sub s.maxSndWnd) then
+      throw (s.challengeAckReply cx src dst repr)
     else if SeqNum.sgt a ackMax then throw (s.challengeAckReply cx src dst repr)
     -- smoltcp stops at `ackMax`, everything queued, sent or not, and so
     -- takes an ACK for data never sent as delivered (#85). RFC 9293
@@ -294,6 +300,7 @@ def transition (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr)
       remoteSeqNo := repr.seqNumber.add 1
       remoteLastSeq := cx.isn
       sndMax := cx.isn
+      maxSndWnd := 0
       remoteLastAck := none
       state := .synReceived
       timer := Timer.setForIdle cx.now s.keepAlive }
@@ -339,10 +346,16 @@ def transition (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr)
     else pure s
   | _, _ => throw (s, none)
 
+/-- The segment's ACK, unless it lies below SND.UNA: an old duplicate, which
+is ignored (#99, `checkAck`). -/
+def currentAck (s : Socket) (repr : TcpRepr) : Option SeqNum :=
+  repr.ackNumber.filter fun a => !SeqNum.slt a s.localSeqNo
+
 /-- Whether a segment's window may be taken: RFC 9293 §3.10.7.4 takes it
 "If (SND.WL1 < SEG.SEQ or (SND.WL1 = SEG.SEQ and SND.WL2 =< SEG.ACK))",
-so that an old segment does not replace a newer window. smoltcp takes every
-acceptable segment's window (#86).
+so that an old segment does not replace a newer window, and only if
+SND.UNA =< SEG.ACK, so that a segment with an old ACK does not either (#99).
+smoltcp takes every acceptable segment's window (#86).
 
 A SYN's window is always taken. In SYN-SENT that is the RFC's: RFC 1122
 §4.2.2.20 (c) sets SND.WND, SND.WL1 and SND.WL2 from a SYN|ACK, which RFC
@@ -351,33 +364,37 @@ them, and taking the SYN's window there is smoltcp's, kept. The ACK that
 completes SYN-RECEIVED comes after the peer's SYN, so it passes and sets
 all three, as RFC 9293 and RFC 1122 §4.2.2.20 (f) ask.
 
-`checkAck` drops an ACK below SND.UNA, and SND.WL2 is never above SND.UNA,
-so the SND.WL2 test always passes here; it is kept as the RFC states it. -/
+SND.WL2 is never above SND.UNA, so the SND.WL2 test passes whenever
+SND.UNA =< SEG.ACK does; it is kept as the RFC states it. -/
 def windowFresh (s : Socket) (repr : TcpRepr) : Bool :=
-  repr.control == .syn || SeqNum.slt s.sndWl1 repr.seqNumber ||
-    (s.sndWl1 == repr.seqNumber &&
-      match repr.ackNumber with
-      | some a => SeqNum.sle s.sndWl2 a
-      | none => false)
+  repr.control == .syn ||
+    match s.currentAck repr with
+    | some a => SeqNum.slt s.sndWl1 repr.seqNumber ||
+        (s.sndWl1 == repr.seqNumber && SeqNum.sle s.sndWl2 a)
+    | none => false
 
 /-- Take the peer's window and acknowledgement: free acknowledged data, count
 duplicate ACKs, feed the RTT estimator and congestion control, and advance
-SND.UNA. The window is taken only from a segment `windowFresh` allows. -/
+SND.UNA. The window is taken only from a segment `windowFresh` allows, and
+an ACK below SND.UNA is ignored (`currentAck`): it neither moves SND.UNA back
+nor counts among the duplicate ACKs, which it does not interrupt either. -/
 def takeAck (s : Socket) (cx : Context) (repr : TcpRepr) (ackLen : Nat) : Socket := Id.run do
   let mut s := { s with remoteLastTs := some cx.now }
   -- RFC 1323: every window but a SYN's is scaled.
   let scale := if repr.control == .syn then 0 else (s.remoteWinScale.getD 0).toNat
   let newWin := repr.windowLen.toNat <<< scale
   let fresh := s.windowFresh repr
+  let ack := s.currentAck repr
   -- RFC 5681 §2 (e): an ACK with another window is no duplicate, taken or
   -- not.
   let isWindowUpdate := newWin != s.remoteWinLen
   if fresh then
     s := { s with remoteWinLen := newWin, congestion := s.congestion.setRemoteWindow newWin,
-                  sndWl1 := repr.seqNumber, sndWl2 := repr.ackNumber.getD s.localSeqNo }
+                  sndWl1 := repr.seqNumber, sndWl2 := repr.ackNumber.getD s.localSeqNo,
+                  maxSndWnd := max s.maxSndWnd newWin }
   if ackLen > 0 then
     s := { s with txBuffer := s.txBuffer.dequeueAllocated ackLen }
-  if let some a := repr.ackNumber then
+  if let some a := ack then
     let duplicate := match s.localRxLastAck with
       | some last => repr.payload.isEmpty && last == a && SeqNum.slt a s.remoteLastSeq &&
           !isWindowUpdate

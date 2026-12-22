@@ -175,6 +175,7 @@ def decodeEngine (cx : Vectors.Context) (now : Instant) (tsval : UInt32) (j : Ve
     remoteWinLen := ← natF j "remote_win_len"
     sndWl1 := ⟨0⟩
     sndWl2 := ⟨0⟩
+    maxSndWnd := 0
     remoteWinScale := ← optField j "remote_win_scale" u8
     remoteHasSack := ← boolF j "remote_has_sack"
     remoteMss := ← natF j "remote_mss"
@@ -203,7 +204,9 @@ def decodeEngine (cx : Vectors.Context) (now : Instant) (tsval : UInt32) (j : Ve
     -- taken the window from a segment older than any in its receive window,
     -- so that the next segment's window is taken, as smoltcp takes it.
     sndWl1 := socket.remoteSeqNo.add (2 ^ 32 - 2 ^ 30)
-    sndWl2 := socket.localSeqNo }
+    sndWl2 := socket.localSeqNo
+    -- Nor MAX.SND.WND (#99): the window it holds is the largest known.
+    maxSndWnd := socket.remoteWinLen }
   let addresses ← (← arrF j "interface_addresses").toList.mapM fun a => do parseCidr (← a.getStr?)
   pure { socket, now, ipMtu := cx.ipMtu, addresses, isn := cx.initialSeqNo,
          tsval := ts.getD tsval }
