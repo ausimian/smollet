@@ -266,14 +266,12 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
     answer. The refinement check cannot see this: the spec is about
     safety, so an RST owed need never go. No vector step changes.
 
-M4 (refinement against RFC 9293, ADR 0017, #94) is under way on the
-`m4` branch, in six slices, each its own PR into `m4`; `m4` merges to
-`main` when M4 is done. Fixes M4 finds in the engine go into `m4` too,
-each with its issue and in a PR of its own (ADR 0013), and close their
-issues when `m4` reaches `main`. Anything that does land on `main` comes
-into `m4` by merge, not rebase.
+M4 (refinement against RFC 9293, ADR 0017, #94) is under way, in six
+slices, each its own PR into `main`. Fixes M4 finds in the engine have an
+issue and a PR of their own (ADR 0013). The first four slices were built
+on an `m4` branch, merged in #126 and since deleted.
 
-1. Merged into `m4`: the spec, `Smollet.Spec.Rfc9293`: RFC 9293 §3.10 as an
+1. Merged: the spec, `Smollet.Spec.Rfc9293`: RFC 9293 §3.10 as an
    executable relation, `Spec.next rs t l` listing every TCB reachable
    on a label with the relaxations `rs`, and `Spec.Step` membership in
    it. It imports `Smollet.Seq` and `Smollet.Time` alone;
@@ -284,7 +282,7 @@ into `m4` by merge, not rebase.
    `Tests/Spec.lean` runs short traces through it, the relaxation's
    witnesses among them. No proofs.
 
-2. Merged into `m4`: labelled steps and the refinement checked over both
+2. Merged: labelled steps and the refinement checked over both
    vector sets. `Socket.LStep s ls s'` (`Smollet.TCP.LStep`) is
    `Socket.Step` with the `Spec.Label`s the step shows, a list: none for a
    setter, a segment's arrival and the reply `process` sends, a timeout
@@ -305,15 +303,15 @@ into `m4` by merge, not rebase.
    restarting on the retransmitted FIN. Three departures are kept as
    relaxations, with engine traces as their necessity witnesses (ADR
    0019, ADR 0020, ADR 0021), three engine bugs were filed (#98, and
-   #99 and #100, since fixed), and two are fixed in `m4` (#102, #103:
+   #99 and #100, since fixed), and two are fixed (#102, #103:
    CLOSE and `listen` answer RFC 9293's errors; `LStep.closeError`).
    `bind` is a step only in CLOSED. No simulation proofs yet.
 
-3. Merged into `m4`: the user calls. The departures they meet were
+3. Merged: the user calls. The departures they meet were
    settled first: four relaxations (ADR 0022 to ADR 0025), two readings
    (after an RST the unread octets may be kept, and an abandoned
    connection's RST may carry an ACK and a window), and three fixes in
-   `m4` (#105, #106, #107; `LStep.abortError`). A deleted
+   the engine (#105, #106, #107; `LStep.abortError`). A deleted
    TCB may keep its unread octets, so `Socket.Refines` relates them in
    CLOSED, and it asks two things more: nothing is received before
    ESTABLISHED, and a close is queued only in SYN-RECEIVED. In each set
@@ -326,7 +324,7 @@ into `m4` by merge, not rebase.
    relation's parts as propositions, and `LStep.invariants`) and
    `Smollet.Storage.RingBufferContents` (the queued bytes as a list).
 
-4. Merged into `m4`: SEGMENT ARRIVES in LISTEN and SYN-SENT. Three
+4. Merged: SEGMENT ARRIVES in LISTEN and SYN-SENT. Three
    fixes came first (#119, #120, #123), the second of which made SND.NXT the
    ISS until our SYN goes, in the spec too. `Smollet.TCP.Refinement.ArriveOpen` has
    `refines_process_listen` and `refines_process_synSent`, each concluding
