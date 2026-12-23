@@ -198,6 +198,12 @@
   0.14.0 takes it from every acceptable segment, so a segment delivered
   late could replace a newer window: a larger one sent data the peer had
   no room for, and a zero one stalled sending until a zero-window probe.
+- When the peer shrinks its window to zero with data in flight, and the
+  retransmission timer then runs out, the window is probed, as RFC 9293
+  requires (MUST-35). smoltcp 0.14.0 sends nothing more until a segment
+  arrives or more data is queued, so if the peer's window update is lost
+  the connection hangs. With keep-alive on it sends keep-alives with data
+  outstanding, which RFC 9293 forbids (MUST-26); those no longer go here.
 - A segment whose ACK is older than one already taken keeps its data: the
   ACK is ignored and the data received, as RFC 9293 asks. smoltcp 0.14.0
   drops the segment, so when both ends were sending and segments were

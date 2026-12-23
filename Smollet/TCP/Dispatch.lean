@@ -124,9 +124,16 @@ it apart. -/
       -- Resend the first unacknowledged segment, entering fast recovery.
       s := { s with congestion := s.congestion.onLoss s.flightSize,
                     pendingFastRetransmit := true }
-    -- Clear the timer even if nothing can be sent, or `poll_at` would keep
-    -- answering now.
-    s := { s with timer := Timer.setForIdle now s.keepAlive, rtte := s.rtte.onRetransmit }
+    s := { s with rtte := s.rtte.onRetransmit }
+    -- Change the timer even if nothing can be sent, or `poll_at` would keep
+    -- answering now. At a zero window nothing can: probe it, as RFC 9293
+    -- (3.8.6) requires (MUST-35). smoltcp leaves the timer idle there too, and
+    -- so sends nothing until a segment arrives, or keep-alives with data
+    -- outstanding, against MUST-26 (#129).
+    s := { s with timer :=
+      if s.remoteWinLen == 0 && !s.txBuffer.isEmpty then
+        Timer.setForZeroWindowProbe now s.rtte.retransmissionTimeout
+      else Timer.setForIdle now s.keepAlive }
   return s
 
 /-- Run the timers, decide whether to send, and build the segment. -/

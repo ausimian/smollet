@@ -485,6 +485,13 @@ def witnesses : List Witness := [
       [sendText 0 "a", dispatch 0, seg 0 .none 1001 (some 10001) (wnd := 0),
        dispatch 2000, seg 2000 .none 5000 (some 10001)]
     rejects := some (8, "refuses send ACK in ESTABLISHED") },
+  { name := "a retransmission timeout at a zero window starts probes, not keep-alives (#129)"
+    actions := accepted ++
+      [call 0 "set_keep_alive" [("interval", (1000000 : Nat))], sendText 0 "abc", dispatch 0,
+       seg 0 .none 1001 (some 10001) (wnd := 0), dispatch 2000, dispatch 5000, dispatch 9000,
+       seg 9000 .none 1001 (some 10002) (wnd := 0), dispatch 20000,
+       seg 20000 .none 1001 (some 10002), dispatch 20000]
+    rejects := none },
   { name := "a SYN and a SYN,ACK sent again offer the same window scale"
     engine := engine 131072 64
     actions := [connect, dispatch 0, dispatch 2000, call 0 "reset", listen,
