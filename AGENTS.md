@@ -270,6 +270,10 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
     window, as RFC 9293 §3.5.3 and MUST-66 ask, where smoltcp goes by the
     range its text covers. The spec had the same mistake at a zero window
     (`Tcb.rstValid`). No vector step changes.
+25. Merged: #129. When the retransmission timer expires at a zero window
+    with data queued, `runTimers` starts the zero-window probe timer
+    (MUST-35), where smoltcp leaves the timer idle, and so sends nothing,
+    or keep-alives with data outstanding. No vector step changes.
 
 M4 (refinement against RFC 9293, ADR 0017, #94) is under way, in six
 slices, each its own PR into `main`. Fixes M4 finds in the engine have an

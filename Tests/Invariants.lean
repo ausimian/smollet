@@ -734,6 +734,54 @@ def oldAck : TestM Unit := do
   let (n, _) := n.process cx0 peer here { seg .syn 2000 none .empty with windowLen := 10 }
   checkEq "old ACK: MAX.SND.WND is the new connection's" (n.state, n.maxSndWnd) (.synReceived, 10)
 
+/-- When the retransmission timer expires at a zero window, the window is
+probed (#129). RFC 9293 §3.8.6: "If the window shrinks to zero, the TCP
+implementation MUST probe it in the standard way" (MUST-35), and §3.8.4 sends
+keep-alives only "when no sent data is outstanding" (MUST-26). smoltcp leaves
+its timer idle, and so sends nothing, or keep-alives if they are on. -/
+def probesAfterTimeout : TestM Unit := do
+  let at_ (ms : Nat) : TCP.Context := { cx0 with now := ⟨(ms * 1000).toUInt64⟩ }
+  let peerAck (s : TCP.Socket) (ms ack : Nat) (wnd : UInt16) :=
+    (s.process (at_ ms) peer here { seg .none 1001 (some ack) .empty with windowLen := wnd }).1
+  let sends (s : TCP.Socket) (ms : Nat) : TCP.Socket × Option (Wire.Control × Nat × String) :=
+    let (s, p) := s.dispatch (at_ ms)
+    (s, p.map fun p => (p.segment.control, p.segment.seqNumber.val.toNat,
+      String.fromUTF8! p.segment.payload))
+  for (what, interval) in [("", none), (", keep-alive on", some (Duration.ofMillis 1000))] do
+    let .ok (s, _) := (finSocket.setKeepAlive interval).sendSlice "abc".toUTF8
+      | check "probe: send" false
+    let (s, _) := s.dispatch cx0
+    let s := peerAck s 0 10001 0
+    -- The timer expires at 1 s: nothing may go, and the first probe is due
+    -- one timeout later, backed off to 2 s.
+    let (s, p) := sends s 1000
+    checkEq s!"probe: the timer expires at a zero window{what}" p none
+    checkEq s!"probe: then a probe is due{what}"
+      (s.timer, s.pollAt (at_ 1000))
+      (.zeroWindowProbe ⟨3000000⟩ (.ofMillis 2000), .time ⟨3000000⟩)
+    let (s, p) := sends s 2999
+    checkEq s!"probe: not before it is due{what}" p none
+    let (s, p) := sends s 3000
+    checkEq s!"probe: the first unacknowledged byte{what}" p (some (.none, 10001, "a"))
+    checkEq s!"probe: the next is due after twice as long{what}" (s.pollAt (at_ 3000))
+      (.time ⟨7000000⟩)
+    let (s, p) := sends s 7000
+    checkEq s!"probe: again, unanswered{what}" p (some (.none, 10001, "a"))
+    -- The probe's ACK opens the window, and the rest goes.
+    let (_, p) := sends (peerAck s 7100 10002 1000) 7100
+    checkEq s!"probe: the window opens{what}" p (some (.psh, 10002, "bc"))
+  -- With the window open, or our SYN to send again, nothing changes.
+  let .ok (s, _) := finSocket.sendSlice "abc".toUTF8 | check "probe: send" false
+  let (s, _) := s.dispatch cx0
+  checkEq "probe: the timer expires with the window open" (sends s 1000).2
+    (some (.psh, 10001, "abc"))
+  let .ok c := (Socket.new 64 64).connect cx0 { addr := peer, port := 49500 } { port := 80 }
+    | check "probe: connect" false
+  let (c, _) := c.dispatch cx0
+  let (c, p) := sends c 1000
+  checkEq "probe: a SYN is sent again, and its timer set" (p.map (·.1), c.timer.isRetransmit)
+    (some .syn, true)
+
 /-- ABORT in CLOSED answers an error and changes nothing (#105). RFC
 9293 §3.10.5, CLOSED STATE: "Otherwise, return "error: connection does not
 exist"". Every other state answers ok. -/
@@ -927,6 +975,7 @@ def suite : TestM Unit := do
   ackOfUnsentData
   oldSegmentWindow
   oldAck
+  probesAfterTimeout
   abortInClosed
   openInTimeWait
   resetAtSndNxt

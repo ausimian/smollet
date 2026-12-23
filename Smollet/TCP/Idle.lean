@@ -87,7 +87,8 @@ theorem runTimers_quiet {s : Socket} {now : Instant} (h : (s.runTimers now).stat
   unfold runTimers
   simp only [Id.run, pure]
   repeat' split
-  all_goals simp_all [timedOut, Timer.shouldRetransmit, Timer.setForIdle, Option.isSome_iff_ne_none]
+  all_goals simp_all [timedOut, Timer.shouldRetransmit, Timer.setForIdle, Timer.setForZeroWindowProbe,
+    Option.isSome_iff_ne_none]
 
 /-- Running the timers twice at one instant is running them once, unless the
 first run closed the socket: then a retransmission may still be due. -/
