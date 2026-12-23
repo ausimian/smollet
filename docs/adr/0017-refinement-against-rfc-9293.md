@@ -25,6 +25,9 @@ Amended in M4's fourth slice: SND.NXT is the ISS until our SYN goes, and
 `Refines` relates the open's origin in SYN-SENT, RCV.WND in LISTEN and
 the window scales before the connection is synchronized (below).
 
+Amended after a review of the spec: a keep-alive goes only with no data
+outstanding, and our SYN sent again offers the same window scale (below).
+
 Names below marked *proposed* do not exist yet: M4's slices add them.
 
 ## Context
@@ -425,6 +428,21 @@ the connection is synchronized: ours is the one our SYN offered, once it
 has gone, and in SYN-RECEIVED the peer's is the one its SYN offered, with
 ours 0 if it offered none. The part for SYN-RECEIVED is proved on entry
 here, and slice 5 needs it for the ACK that ends that state.
+
+A review of the spec before slice 5 found two clauses of sending that
+allowed too much. Neither was a choice the engine makes.
+
+- An empty keep-alive was allowed with data outstanding, though MUST-26
+  asks that keep-alives go "only ... when no sent data is outstanding"
+  whether or not they carry an octet. With one octet outstanding,
+  SND.NXT − 1 is SND.UNA, so an ACK that goes at SND.UNA after a
+  retransmission timeout (#98) passed as a keep-alive.
+- Our SYN or SYN,ACK sent again could offer another window scale. RFC 7323
+  §2.1 says the scale "is fixed in each direction when a connection is
+  opened", without a requirement on the copies of a SYN; the spec now reads
+  it as one, since the peer may take any copy. A SYN,ACK in a simultaneous
+  open still offers none if the peer's SYN offered none, whatever our SYN
+  offered (§2.2).
 
 **Slices**, each its own PR, as in M3:
 
