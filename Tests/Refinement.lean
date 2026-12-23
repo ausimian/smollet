@@ -479,6 +479,21 @@ def witnesses : List Witness := [
       [sendText 0 "abcdef", dispatch 0, seg 0 .none 1001 (some 10001) (wnd := 2),
        dispatch 2000, seg 2000 .none 5000 (some 10001)]
     rejects := some (8, "refuses send ACK in ESTABLISHED") },
+  -- SND.UNA is then SND.NXT - 1, a keep-alive's sequence number (MUST-26).
+  { name := "an ACK after a retransmission timeout goes at SND.UNA, with one octet outstanding"
+    actions := accepted ++
+      [sendText 0 "a", dispatch 0, seg 0 .none 1001 (some 10001) (wnd := 0),
+       dispatch 2000, seg 2000 .none 5000 (some 10001)]
+    rejects := some (8, "refuses send ACK in ESTABLISHED") },
+  { name := "a SYN and a SYN,ACK sent again offer the same window scale"
+    engine := engine 131072 64
+    actions := [connect, dispatch 0, dispatch 2000, call 0 "reset", listen,
+      seg 0 .syn 1000 none (wscale := some 3), dispatch 0, dispatch 2000]
+    rejects := none },
+  { name := "a simultaneous open whose peer offers no window scale: our SYN,ACK offers none"
+    engine := engine 131072 64
+    actions := [connect, dispatch 0, seg 0 .syn 1000 none, dispatch 2000, dispatch 9000]
+    rejects := none },
   { name := "MAY-12: an ACK just below SND.UNA is ignored, and the segment's text taken"
     actions := accepted ++
       [sendText 0 "abc", dispatch 0, seg 0 .none 1001 (some 10004),

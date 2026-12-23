@@ -106,6 +106,13 @@ the clause. The main ones:
   move the edge left; SHLD-14 allows it only when window scaling's
   granularity forces it (RFC 7323 §2.4), less than 2 ^ Rcv.Wind.Shift
   octets short of the edge.
+- **The window scale offered.** RFC 7323 §2.1: "hence the window scale is
+  fixed in each direction when a connection is opened". The peer may take
+  any copy of our SYN. So a SYN sent again offers what the first did,
+  the option left out if it was. RFC 7323 forbids no other choice in so many
+  words. A SYN,ACK that follows a SYN of ours, in a simultaneous open,
+  offers what that SYN did, but nothing if the peer's SYN carried no option
+  (§2.2): then neither side scales.
 - **SND.WND from a SYN.** In SYN-SENT a SYN,ACK sets SND.WND, SND.WL1 and
   SND.WL2, as RFC 1122 §4.2.2.20 (c) corrects RFC 793 and RFC 9293 left
   out. In LISTEN no RFC sets them: SND.WND is unset (`none`) until the
@@ -702,21 +709,27 @@ def status (t : Tcb) : Except Error State → List Tcb
 /-! ## Sending -/
 
 /-- Our SYN, `<SEQ=ISS><CTL=SYN>`, in SYN-SENT (§3.10.1). It carries no
-text, and any window-scale option within RFC 7323's 14. Its window goes
-unscaled, before RCV.NXT is known, and is kept as RCV.WND. -/
+text, and any window-scale option within RFC 7323's 14, the same each time
+it is sent (the module's note). Its window goes unscaled, before RCV.NXT is
+known, and is kept as RCV.WND. -/
 def emitSyn (t : Tcb) (seg : Seg) : List Tcb :=
+  let first := t.sndNxt == t.iss
   if seg.syn && !seg.fin && seg.ack.isNone && seg.seq == t.iss && seg.text.isEmpty &&
-      seg.wscale.all (· ≤ 14) then
+      seg.wscale.all (· ≤ 14) && (first || seg.wscale.map (·.toNat) == t.ourScale) then
     [{ t with sndNxt := t.iss.add 1, ourScale := seg.wscale.map (·.toNat),
               rcvWnd := max t.rcvWnd seg.wnd.toNat }]
   else []
 
 /-- Our SYN,ACK, `<SEQ=ISS><ACK=RCV.NXT><CTL=SYN,ACK>`, while our SYN is
 unacknowledged (§3.10.7.2, §3.10.7.3). It may carry a window-scale option
-only if the peer's SYN did (RFC 7323 §1.3), and its window goes unscaled. -/
+only if the peer's SYN did (RFC 7323 §1.3), and then the same one as every
+SYN of ours before it (the module's note). Its window goes unscaled. -/
 def emitSynAck (t : Tcb) (seg : Seg) : List Tcb :=
+  let first := t.sndNxt == t.iss
+  let scaleOk := if t.peerScale.isSome then first || seg.wscale.map (·.toNat) == t.ourScale
+    else seg.wscale.isNone
   if !t.synAcked && !seg.fin && seg.ack == some t.rcvNxt && seg.seq == t.iss &&
-      seg.text.isEmpty && seg.wscale.all (· ≤ 14) && (t.peerScale.isSome || seg.wscale.isNone) then
+      seg.text.isEmpty && seg.wscale.all (· ≤ 14) && scaleOk then
     let t := { t with sndNxt := t.iss.add 1 }
     let t := if t.peerScale.isSome then { t with ourScale := seg.wscale.map (·.toNat) } else t
     (t.advertise seg.wnd.toNat 1).toList
@@ -735,7 +748,9 @@ one of:
 - **our FIN**, after the last queued octet, once CLOSE has queued it;
 - **an ACK**, with no text, `<SEQ=SND.NXT><ACK=RCV.NXT><CTL=ACK>`;
 - **a keep-alive** (§3.8.4), once synchronized, at SND.NXT − 1, with one
-  garbage octet if nothing is outstanding (MAY-6) or none.
+  garbage octet (MAY-6) or none, and only "when no sent data is
+  outstanding" (MUST-26). The interval MUST-26 also asks for is not
+  checked.
 
 Sending octets or a FIN past SND.NXT advances it. The window field is
 scaled by Rcv.Wind.Shift (RFC 7323 §2.3), and recorded as `advertise`
@@ -749,7 +764,7 @@ def emitAck (t : Tcb) (seg : Seg) : List Tcb :=
   let sent := SeqNum.dist ds t.sndNxt
   let off := SeqNum.dist ds seg.seq
   let keepAlive := t.state.synchronized && seg.seq == t.sndNxt.sub 1 && !seg.fin && n ≤ 1 &&
-    (n == 0 || t.sndUna == t.sndNxt)
+    t.sndUna == t.sndNxt
   let fromQueue := off ≤ sent && (n == 0 || off + n ≤ q.length) &&
     seg.text == (q.drop off).take n && (n != 0 || seg.fin || seg.seq == t.sndNxt)
   let finOk := !seg.fin || (t.state.finQueued && off + n == q.length)

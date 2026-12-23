@@ -137,6 +137,16 @@ def sendData : TestM Unit := do
   check "keep-alive: one garbage octet at SND.NXT - 1"
     (!(next [] established (l0 (sending { seq := sq 5000, ack := some (sq 1001), wnd := 1000,
                                           text := [7] }))).isEmpty)
+  -- MUST-26, of both forms of keep-alive.
+  let keepAlive (t : Tcb) (text : List UInt8) :=
+    !(next [] t (l0 (sending { seq := t.sndNxt.sub 1, ack := some (sq 1001), wnd := 1000,
+                               text }))).isEmpty
+  let inFlight := (walk [] established [l0 (.send (bytes "ab") (.ok ())),
+    l0 (sending { seg with text := bytes "a" })]).getD {}
+  check "MUST-26: with nothing outstanding, a keep-alive with an octet or none"
+    (keepAlive established [7] && keepAlive established [])
+  check "MUST-26: with an octet outstanding, neither"
+    (inFlight.sndNxt == sq 5002 && !keepAlive inFlight [7] && !keepAlive inFlight [])
   check "ACK: at SND.NXT, not before it"
     ((next [] sent (l0 (sending { seq := sq 5003, ack := some (sq 1001), wnd := 1000 }))).isEmpty &&
       !(next [] sent (l0 (sending { seq := sq 5006, ack := some (sq 1001), wnd := 1000 }))).isEmpty)
@@ -197,6 +207,32 @@ def scaling : TestM Unit := do
     ((scaled none none 1000).any fun t => t.sndShift == 0 && t.rcvShift == 0 && t.sndWnd == some 500)
   check "scaling: our SYN,ACK may not offer it unless the peer's SYN did"
     ((scaled none (some 3) 1000).isNone)
+  -- RFC 7323 §2.1: the scale is fixed when the connection is opened.
+  let offers (t : Option Tcb) (ack : Option SeqNum) (scales : List (Option UInt8)) :=
+    (t.bind fun t => walk [] t (scales.map fun wscale =>
+      l0 (sending { seq := sq 5000, ack, syn := true, wnd := 1000, wscale }))).isSome
+  let synRcvd (peer : Option UInt8) := walk [] {}
+    [l0 (.openPassive { port := 80 } (.ok ())),
+     l0 (.arrive { src := rep, dst := lep, seg := { seq := sq 1000, syn := true, wnd := 1000,
+                                                     wscale := peer } } (sq 5000))]
+  let synSent := walk [] {} [l0 (.openActive lep (some rep) (sq 5000) (.ok ()))]
+  for (name, t, ack) in [("SYN", synSent, none), ("SYN,ACK", synRcvd (some 2), some (sq 1001))] do
+    checkEq s!"scaling: a {name} sent again offers the same scale, or none again"
+      (offers t ack [some 7, some 7], offers t ack [none, none]) (true, true)
+    checkEq s!"scaling: a {name} sent again changes neither the scale nor whether it is offered"
+      (offers t ack [some 0, some 12], offers t ack [some 7, none], offers t ack [none, some 7])
+      (false, false, false)
+  -- A simultaneous open: our SYN offers `ours`, then the peer's SYN `peer`.
+  let simultaneous (ours peer : Option UInt8) := synSent.bind fun t => walk [] t
+    [l0 (sending { seq := sq 5000, syn := true, wnd := 1000, wscale := ours }),
+     l0 (arriving { seq := sq 1000, syn := true, wnd := 1000, wscale := peer })]
+  checkEq "scaling: in a simultaneous open, our SYN,ACK offers what our SYN did"
+    (offers (simultaneous (some 7) (some 2)) (some (sq 1001)) [some 7],
+      offers (simultaneous (some 7) (some 2)) (some (sq 1001)) [some 3],
+      offers (simultaneous (some 7) (some 2)) (some (sq 1001)) [none]) (true, false, false)
+  checkEq "scaling: but nothing if the peer's SYN offered none"
+    (offers (simultaneous (some 7) none) (some (sq 1001)) [none, none],
+      offers (simultaneous (some 7) none) (some (sq 1001)) [some 7]) (true, false)
   check "scaling: none unless our SYN,ACK offered it"
     ((scaled (some 2) none 1000).any fun t => t.sndShift == 0 && t.rcvShift == 0)
 
