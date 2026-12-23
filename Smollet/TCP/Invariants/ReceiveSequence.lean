@@ -288,6 +288,11 @@ theorem trimToWindow_keeps {s : Socket} {cx : Context} {src dst : IPAddr} {repr 
   rename_i hl hs
   dsimp only
   split
+  · -- An RST keeps no text.
+    split
+    · exact ⟨Or.inr rfl, Or.inl (by simp)⟩
+    · exact h
+  split
   · rename_i hin
     simp only [TrimKeeps, pure, Except.pure]
     refine ⟨by simp, ?_⟩

@@ -705,9 +705,16 @@ def witnesses : List Witness := [
     actions := accepted ++ [seg 0 .fin 1001 (some 10001) ("".pushn 'a' 64)]
     rejects := some (4, "SEGMENT ARRIVES FIN,ACK+text in ESTABLISHED: not related by state, RCV.NXT, \
       RCV.WND") },
-  { name := "an RST before RCV.NXT, its text in the window, resets the connection"
+  { name := "an RST before RCV.NXT, its text in the window, is dropped (#128)"
     actions := accepted ++ [seg 0 .rst 999 none "abcd"]
-    rejects := some (4, "SEGMENT ARRIVES RST+text in ESTABLISHED: not related by state") },
+    rejects := none },
+  { name := "an RST with text at a zero window resets the connection (MUST-66, #128)"
+    actions := accepted ++ [seg 0 .psh 1001 (some 10001) ("".pushn 'a' 64), dispatch 20,
+      seg 20 .rst 1065 none "b"]
+    rejects := none },
+  { name := "an RST with text before our SYN,ACK goes returns to LISTEN (#128)"
+    actions := [listen, seg 0 .syn 1000 none, seg 0 .rst 1001 none "b"]
+    rejects := none },
   { name := "text on a SYN in LISTEN is dropped, as the spec allows (ADR 0020)"
     actions := [listen, seg 0 .syn 1000 none "abc", dispatch 0]
     rejects := none },

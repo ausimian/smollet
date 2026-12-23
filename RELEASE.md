@@ -218,6 +218,13 @@
   its last data together with its FIN had to send the FIN once more before
   the connection saw the close. With a zero receive window such a segment
   is still answered with an ACK, and the FIN is taken when it comes alone.
+- An RST is taken or dropped by its sequence number alone, as RFC 9293
+  asks, whatever text it carries. smoltcp 0.14.0 goes by where the text
+  lies. It drops an RST with text when the receive window is zero, so the
+  connection stays open, and accepts one from before the window if its text
+  reaches in, so a connection could be reset by a segment that must be
+  dropped. After a FIN that lies just past the window it also drops the
+  RST that comes next, until it has acknowledged the FIN.
 - An ACK of our SYN that arrives before the SYN has been sent is answered
   with an RST, as RFC 9293 asks. smoltcp 0.14.0 accepts it, which only a
   peer that guessed our initial sequence number could send. A connection

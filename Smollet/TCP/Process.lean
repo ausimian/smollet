@@ -215,9 +215,25 @@ def finAlone (s : Socket) (repr : TcpRepr) (winStart winEnd : SeqNum) : Bool :=
   repr.control == .fin && !s.rxFinReceived && winStart != winEnd &&
     repr.seqNumber.add repr.payload.size == winStart
 
+/-- Whether an RST is one to take: at RCV.NXT, whatever the window, or inside
+the window. RFC 9293 §3.5.3: "A reset is valid if its sequence number is in
+the window", and §3.4 has it processed "even when the receive window is zero"
+(MUST-66). Text it carries does not count.
+
+smoltcp puts an RST through `segmentInWindow`, by the range its text covers
+(#128). So it drops one at RCV.NXT with text when the window is zero, and
+takes one before RCV.NXT whose text reaches into the window. After the peer's
+FIN at the window's edge, RCV.NXT is one past the edge: smoltcp then drops
+every RST there, and takes one 2³¹ further on. -/
+def rstValid (s : Socket) (repr : TcpRepr) : Bool :=
+  let (winStart, winEnd) := s.receiveWindow
+  repr.seqNumber == winStart ||
+    (SeqNum.sle winStart winEnd && repr.seqNumber.inWindow winStart (winEnd.diff winStart))
+
 /-- Trim the payload to the receive window. Returns the part to keep and its
 offset from the window's start. Out-of-window segments end processing,
-answered with an ACK or a challenge ACK, or dropped if they are RSTs.
+answered with an ACK or a challenge ACK. An RST keeps no text: it goes on if
+it is valid (`rstValid`), and is otherwise dropped without an answer.
 
 Once the peer's FIN is received, nothing is kept: RFC 9293 has the segment
 text ignored in CLOSE-WAIT, CLOSING, LAST-ACK and TIME-WAIT. smoltcp keeps it,
@@ -232,29 +248,33 @@ def trimToWindow (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr)
   -- Not yet synchronized: nothing is received.
   | .listen | .synSent => return (s, .empty, 0)
   | _ =>
-    let (winStart, winEnd) := s.receiveWindow
-    let segStart := repr.seqNumber
-    let segEnd := repr.seqNumber.add repr.payload.size
-    if segmentInWindow segStart segEnd winStart winEnd ||
-        s.finAlone repr winStart winEnd then
-      let overlapStart := winStart.max segStart
-      let overlapEnd := winEnd.min segEnd
-      let s := { s with localRxLastSeq := some repr.seqNumber }
-      -- The acceptability test puts the overlap inside the segment. Nothing
-      -- follows the peer's FIN: ignore the text (ADR 0011).
-      let payload := if s.rxFinReceived then .empty
-        else repr.payload.extract (overlapStart.diff segStart) (overlapEnd.diff segStart)
-      return (s, payload, overlapStart.diff winStart)
+    -- RFC 9293 and RFC 5961: an out-of-window RST is dropped silently.
+    if repr.control == .rst then
+      if s.rstValid repr then
+        return ({ s with localRxLastSeq := some repr.seqNumber }, .empty, 0)
+      else throw (s, none)
     else
-      -- RFC 9293 and RFC 5961: an out-of-window RST is dropped silently.
-      if repr.control == .rst then throw (s, none)
-      -- The peer may not know we closed: restart TIME-WAIT.
-      let s := if s.state == .timeWait then { s with timer := Timer.setForClose cx.now } else s
-      -- Data (and FIN) is answered with an ACK, without rate limiting.
-      if !repr.payload.isEmpty && (repr.control == .none || repr.control == .psh ||
-          repr.control == .fin) then
-        throw (s.ackReply cx src dst repr)
-      throw (s.challengeAckReply cx src dst repr)
+      let (winStart, winEnd) := s.receiveWindow
+      let segStart := repr.seqNumber
+      let segEnd := repr.seqNumber.add repr.payload.size
+      if segmentInWindow segStart segEnd winStart winEnd ||
+          s.finAlone repr winStart winEnd then
+        let overlapStart := winStart.max segStart
+        let overlapEnd := winEnd.min segEnd
+        let s := { s with localRxLastSeq := some repr.seqNumber }
+        -- The acceptability test puts the overlap inside the segment. Nothing
+        -- follows the peer's FIN: ignore the text (ADR 0011).
+        let payload := if s.rxFinReceived then .empty
+          else repr.payload.extract (overlapStart.diff segStart) (overlapEnd.diff segStart)
+        return (s, payload, overlapStart.diff winStart)
+      else
+        -- The peer may not know we closed: restart TIME-WAIT.
+        let s := if s.state == .timeWait then { s with timer := Timer.setForClose cx.now } else s
+        -- Data (and FIN) is answered with an ACK, without rate limiting.
+        if !repr.payload.isEmpty && (repr.control == .none || repr.control == .psh ||
+            repr.control == .fin) then
+          throw (s.ackReply cx src dst repr)
+        throw (s.challengeAckReply cx src dst repr)
 
 /-- What a segment acknowledges. -/
 structure Acked where

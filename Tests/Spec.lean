@@ -397,6 +397,21 @@ def relaxations : TestM Unit := do
   checkEq "RST before RCV.NXT, its text reaching into the window: dropped"
     ((next [] established (l0 (arriving { seq := sq 999, rst := true, text := bytes "abcd" }))).map
       (·.state)) [.established]
+  -- With a zero window, and with SEG.SEQ outside one of 1000 octets.
+  let zero := { established with rcvWnd := 0 }
+  let rstAt (t : Tcb) (seq : Nat) (text : String) :=
+    (next [] t (l0 (arriving { seq := sq seq, rst := true, text := bytes text }))).map (·.state)
+  for text in ["", "a"] do
+    let what := if text.isEmpty then "without text" else "with text"
+    checkEq s!"MUST-66: with a zero window, an RST at RCV.NXT {what} must reset"
+      (rstAt zero 1001 text) [.closed]
+    checkEq s!"RST {what}, next to RCV.NXT with a zero window: dropped"
+      (rstAt zero 1000 text, rstAt zero 1002 text, rstAt zero (1001 + 2 ^ 31) text)
+      ([.established], [.established], [.established])
+    checkEq s!"RST {what}, at the window's last octet and past it"
+      (rstAt { established with rcvWnd := 1000 } 2000 text,
+        rstAt { established with rcvWnd := 1000 } 2001 text)
+      ([.established, .closed], [.established])
   checkEq "RST in the window, not at RCV.NXT: a challenge ACK or a reset"
     ((next [] established (l0 (arriving { seq := sq 1005, rst := true }))).map (·.state))
     [.established, .closed]

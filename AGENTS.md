@@ -265,6 +265,11 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
     §3.10.7.3 asks, where smoltcp drops one with PSH or FIN without an
     answer. The refinement check cannot see this: the spec is about
     safety, so an RST owed need never go. No vector step changes.
+24. Merged: #128. An RST is taken or dropped by its sequence number alone
+    (`Socket.rstValid`): at RCV.NXT whatever the window, or inside the
+    window, as RFC 9293 §3.5.3 and MUST-66 ask, where smoltcp goes by the
+    range its text covers. The spec had the same mistake at a zero window
+    (`Tcb.rstValid`). No vector step changes.
 
 M4 (refinement against RFC 9293, ADR 0017, #94) is under way, in six
 slices, each its own PR into `main`. Fixes M4 finds in the engine have an

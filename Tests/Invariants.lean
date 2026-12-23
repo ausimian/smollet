@@ -431,6 +431,38 @@ def finAfterOldText : TestM Unit := do
       (finHolds t, t.timer == Timer.setForClose late.now, finAcks r)
       ((.timeWait, 1006, 4, []), true, some (.none, some 1006, 60))
 
+/-- An RST is taken or dropped by its sequence number alone, whatever text it
+carries (#128). RFC 9293 §3.5.3: "A reset is valid if its sequence number is
+in the window", and §3.4 has it processed "even when the receive window is
+zero" (MUST-66). smoltcp tests it by the range its text covers. -/
+def resetBySeq : TestM Unit := do
+  let s := finSocket
+  let (full, _) := (finSend s .psh 1001 64).1.dispatch finSoon
+  -- The FIN at the window's edge takes RCV.NXT, 1066, one past the edge.
+  let (past, _) := finSend s .fin 1001 64
+  checkEq "RST: the sockets it is sent to" (finHolds full, finHolds past)
+    ((.established, 1065, 64, []), (.closeWait, 1066, 64, []))
+  let cases : List (String × TCP.Socket × Nat × Bool) := [
+    ("at RCV.NXT", s, 1001, true),
+    ("at the window's last octet", s, 1064, true),
+    ("just before RCV.NXT", s, 1000, false),
+    ("two before RCV.NXT", s, 999, false),
+    ("just past the window", s, 1065, false),
+    ("half the sequence space on", s, 1001 + 2 ^ 31, false),
+    ("at RCV.NXT, zero window", full, 1065, true),
+    ("just before RCV.NXT, zero window", full, 1064, false),
+    ("just past RCV.NXT, zero window", full, 1066, false),
+    ("half the sequence space on, zero window", full, 1065 + 2 ^ 31, false),
+    ("at RCV.NXT, past the edge", past, 1066, true),
+    ("at the edge, before RCV.NXT", past, 1065, false),
+    ("half the sequence space on, past the edge", past, 1066 + 2 ^ 31, false)]
+  for (what, s, seq, resets) in cases do
+    for n in [0, 1, 4, 100] do
+      let (t, r) := s.process cx0 peer here (seg .rst seq none (finText 0 n))
+      checkEq s!"RST: {what}, {n} bytes of text"
+        (t.state, t.rcvNxt.val.toNat, t.rxBuffer.len, t.broken, r.isSome)
+        (if resets then .closed else s.state, s.rcvNxt.val.toNat, s.rxBuffer.len, [], false)
+
 /-- What a segment `dispatch` sent carries: its control, sequence number
 and ACK number. -/
 def sentSeg (p : Option Packet) : Option (Wire.Control × Nat × Option Nat) :=
@@ -889,6 +921,7 @@ def suite : TestM Unit := do
   textAfterFin
   finAfterCutText
   finAfterOldText
+  resetBySeq
   closeInSynReceived
   windowScaleClamped
   ackOfUnsentData
