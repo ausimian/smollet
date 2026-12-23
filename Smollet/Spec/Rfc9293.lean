@@ -72,8 +72,17 @@ the clause. The main ones:
   held. Dropping it is allowed as dropping the segment is.
 - **A zero window.** "If the RCV.WND is zero, no segments will be
   acceptable, but special allowance should be made to accept valid ACKs,
-  URGs, and RSTs": a segment at RCV.NXT may be dropped, or processed with
-  its text and FIN trimmed off. The "should" carries no requirement ID.
+  URGs, and RSTs" (§3.10.7.4). For an RST this is a MUST: "A TCP receiver
+  MUST process the RST and URG fields of all incoming segments, even when
+  the receive window is zero (MUST-66)" (§3.4). So an RST at RCV.NXT resets
+  the connection, with text or without. Any other segment at RCV.NXT may be
+  dropped, or processed with its text and FIN trimmed off: for ACKs the
+  "should" carries no requirement ID.
+- **An RST's sequence number.** "In all states except SYN-SENT, all reset
+  (RST) segments are validated by checking their SEQ fields. A reset is
+  valid if its sequence number is in the window" (§3.5.3). An RST may carry
+  text (SHLD-2), and Table 6 would accept or refuse it by where the text
+  lies. So the first step tests an RST by SEG.SEQ alone.
 - **TIME-WAIT's timer** restarts on "a retransmission of the remote FIN"
   (§3.10.7.4, fifth step). The FIN lies before RCV.NXT, so the first step
   drops it, and that is where the timer restarts. Another segment the
@@ -887,8 +896,15 @@ def trim (t : Tcb) (seg : Seg) : Trimmed :=
   { off, text := (seg.text.drop skip).take (t.rcvWnd - off),
     fin := seg.fin && t.inWindow finSeq, finSeq }
 
-/-- First, check the sequence number. An unacceptable segment is dropped,
-answered with an ACK unless it is an RST. "If the RCV.WND is zero, no
+/-- Whether an RST is valid: "if its sequence number is in the window"
+(§3.5.3), whatever text it carries. At RCV.NXT it is valid with a zero window
+too (MUST-66). -/
+def rstValid (t : Tcb) (seg : Seg) : Bool :=
+  seg.seq == t.rcvNxt || (t.rcvWnd != 0 && t.inWindow seg.seq)
+
+/-- First, check the sequence number. An RST is tested by it alone
+(`rstValid`), and an invalid one dropped. Any other unacceptable segment is
+dropped, answered with an ACK. "If the RCV.WND is zero, no
 segments will be acceptable, but special allowance should be made to
 accept valid ACKs, URGs, and RSTs": a segment at RCV.NXT with a zero
 window may be dropped, or processed with its text and FIN trimmed off.
@@ -905,8 +921,8 @@ def checkSeq (now : Instant) (t : Tcb) (seg : Seg) : List Phase :=
     if t.state != .timeWait then [.done t]
     else if seg.fin then [.done restarted]
     else [.done restarted, .done t]
-  if t.acceptable seg then [.more t]
-  else if seg.rst then [.done t]
+  if seg.rst then (if t.rstValid seg then [.more t] else [.done t])
+  else if t.acceptable seg then [.more t]
   else if t.rcvWnd == 0 && seg.seq == t.rcvNxt then dropped ++ [.more t]
   else dropped
 
@@ -923,20 +939,15 @@ def resetConnection (t : Tcb) : List Tcb :=
   | _, _ => deleted
 
 /-- Second, check the RST bit. Out of the window it is dropped (the first
-step); at RCV.NXT the connection is reset ("TCP endpoints MUST reset the
-connection"). Elsewhere in the window, RFC 5961's check, "for stacks
+step, `rstValid`); at RCV.NXT the connection is reset ("TCP endpoints MUST
+reset the connection"). Elsewhere in the window, RFC 5961's check, "for stacks
 implementing the protection described in RFC 5961", sends a challenge ACK
 and drops the segment, and RFC 793's, which §3.10.7.4 gives "otherwise",
-resets the connection: either is allowed. Both test the RST's own
-sequence number: "A reset is valid if its sequence number is in the
-window" (§3.5.3), and RFC 5961 drops one outside it. An RST whose SEQ
-lies before RCV.NXT, acceptable only because its text reaches into the
-window, is dropped. -/
+resets the connection: either is allowed. -/
 def checkRst (seg : Seg) (t : Tcb) : List Phase :=
   if !seg.rst then [.more t]
   else if seg.seq == t.rcvNxt then t.resetConnection.map .done
-  else if t.inWindow seg.seq then .done t :: t.resetConnection.map .done
-  else [.done t]
+  else .done t :: t.resetConnection.map .done
 
 /-- Fourth, check the SYN bit (the third, security, never fails). In
 SYN-RECEIVED from a passive OPEN, "return this connection to the LISTEN

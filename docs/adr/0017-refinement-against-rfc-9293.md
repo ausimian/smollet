@@ -26,7 +26,8 @@ Amended in M4's fourth slice: SND.NXT is the ISS until our SYN goes, and
 the window scales before the connection is synchronized (below).
 
 Amended after a review of the spec: a keep-alive goes only with no data
-outstanding, and our SYN sent again offers the same window scale (below).
+outstanding, and our SYN sent again offers the same window scale; and an
+RST is tested by its sequence number alone (#128) (below).
 
 Names below marked *proposed* do not exist yet: M4's slices add them.
 
@@ -443,6 +444,13 @@ allowed too much. Neither was a choice the engine makes.
   it as one, since the peer may take any copy. A SYN,ACK in a simultaneous
   open still offers none if the peer's SYN offered none, whatever our SYN
   offered (§2.2).
+
+The review also found the first step of §3.10.7.4 wrong about an RST. The
+spec tested it as any segment, by Table 6, and so let one at RCV.NXT with
+text be dropped at a zero window. §3.5.3 validates an RST "by checking [its]
+SEQ fields", and MUST-66 has it processed "even when the receive window is
+zero". The spec now tests an RST by SEG.SEQ alone. The engine made the same
+mistake, and is fixed with it (#128).
 
 **Slices**, each its own PR, as in M3:
 

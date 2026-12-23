@@ -508,6 +508,10 @@ theorem trimToWindow_send {s : Socket} {cx : Context} {src dst : IPAddr} {repr :
   · exact Or.inl rfl
   dsimp only
   split
+  · split
+    · exact Or.inr rfl
+    · exact h
+  split
   · simp [TrimSend, pure, Except.pure]
   · repeat' split
     all_goals simp only [TrimSend, throw, throwThe, MonadExceptOf.throw, bind, Except.bind]
