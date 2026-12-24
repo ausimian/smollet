@@ -560,7 +560,31 @@ def connect (s : Socket) (cx : Context) (remote : Endpoint) (localEp : ListenEnd
     remoteLastSeq := cx.isn
     sndMax := cx.isn }
 
-/-- Close the transmit half: send a FIN once the queued data is sent.
+/-- Whether our FIN is owed or in flight: CLOSE has queued it, and it is not
+yet acknowledged. -/
+def wantsFin (s : Socket) : Bool :=
+  match s.state with
+  | .finWait1 | .closing | .lastAck => true
+  | _ => false
+
+/-- Whether our FIN may go with, or after, the last of the text. The FIN takes
+the sequence number after the text (RFC 9293 §3.4), and RFC 7323 §2.4 has it
+that "The initial transmission MUST be within the window announced by the most
+recent <ACK>". One sent before may go again whatever the window (MAY-7).
+smoltcp does not look at the window (#130). A FIN alone may also go as the
+zero-window probe (`prepare`). -/
+def finMayGo (s : Socket) : Bool :=
+  s.txBuffer.len < s.remoteWinLen || SeqNum.sgt s.sndMax (s.localSeqNo.add s.txBuffer.len)
+
+/-- The timer `close` leaves. With nothing queued at a zero window, the FIN is
+the next probe, and goes at once, as data does (`sendSlice`). -/
+def closeTimer (s : Socket) : Timer :=
+  if s.remoteWinLen == 0 && s.txBuffer.isEmpty && !s.timer.isRetransmit then
+    Timer.setForZeroWindowProbe ⟨0⟩ s.rtte.retransmissionTimeout
+  else s.timer
+
+/-- Close the transmit half: send a FIN once the queued data is sent, and the
+peer's window has room for it (`finMayGo`).
 
 In SYN-RECEIVED the close is queued until our SYN is acknowledged
 (`closeQueued`): the socket keeps sending its SYN|ACK, and moves to
@@ -578,8 +602,8 @@ def close (s : Socket) : Socket :=
   match s.state with
   | .listen | .synSent => { s with state := .closed }
   | .synReceived => { s with closeQueued := true }
-  | .established => { s with state := .finWait1 }
-  | .closeWait => { s with state := .lastAck }
+  | .established => { s with state := .finWait1, timer := s.closeTimer }
+  | .closeWait => { s with state := .lastAck, timer := s.closeTimer }
   | _ => s
 
 /-- What CLOSE answers, as RFC 9293 §3.10.4 gives it, where smoltcp's `close`

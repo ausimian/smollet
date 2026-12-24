@@ -53,6 +53,13 @@ theorem queuedOk_empty {L : SeqNum} {tx : RingBuffer} {W : Nat} {c : Control} {s
     {zwp ka fr : Bool} : queuedOk L tx W c seq .empty zwp ka fr := by
   simp [queuedOk, ByteArray.isEmpty]
 
+/-- Our FIN as the zero-window probe goes with no data. -/
+theorem queuedOk_finProbe {t : Socket} {L : SeqNum} {tx : RingBuffer} {W : Nat} {c : Control}
+    {seq : SeqNum} {pl : ByteArray} {zwp ka fr : Bool} (h : (t.wantsFin && pl.isEmpty) = true) :
+    queuedOk L tx W c seq pl zwp ka fr := by
+  simp only [Bool.and_eq_true] at h
+  simp [queuedOk, h.2]
+
 /-- Bytes `getAllocated` returns end within what is queued. -/
 theorem getAllocated_end (b : RingBuffer) (off sz : Nat)
     (h : (b.getAllocated off sz).isEmpty = false) :
@@ -135,6 +142,8 @@ theorem prepare_sendsQueuedData_of_len (s : Socket) (cx : Context) (hL : s.txBuf
   all_goals first
     | with_reducible exact queuedOk_empty
     | (with_reducible apply queuedOk_retx; decide)
+    | (with_reducible have h := ‹(wantsFin _ && ByteArray.isEmpty _) = true›
+       exact queuedOk_finProbe h)
     | (with_reducible apply queuedOk_data hL <;> first
         | decide
         | exact Or.inl rfl

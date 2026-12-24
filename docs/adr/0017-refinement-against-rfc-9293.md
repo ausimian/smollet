@@ -26,8 +26,9 @@ Amended in M4's fourth slice: SND.NXT is the ISS until our SYN goes, and
 the window scales before the connection is synchronized (below).
 
 Amended after a review of the spec: a keep-alive goes only with no data
-outstanding, and our SYN sent again offers the same window scale; and an
-RST is tested by its sequence number alone (#128) (below).
+outstanding, and our SYN sent again offers the same window scale; an RST is
+tested by its sequence number alone (#128); and our FIN counts against the
+peer's window (#130) (below).
 
 Names below marked *proposed* do not exist yet: M4's slices add them.
 
@@ -451,6 +452,14 @@ text be dropped at a zero window. §3.5.3 validates an RST "by checking [its]
 SEQ fields", and MUST-66 has it processed "even when the receive window is
 zero". The spec now tests an RST by SEG.SEQ alone. The engine made the same
 mistake, and is fixed with it (#128).
+
+It also found our FIN left out of the send window's test. §3.4 counts the FIN
+in the segment's length, and RFC 7323 §2.4 has "The initial transmission ...
+within the window announced by the most recent <ACK>", a MUST. The spec now
+counts it. A FIN with no data left before it may be the zero-window probe:
+§3.8.6.1 speaks of "at least one octet of new data (if available)", and
+without a probe a CLOSE would hang at a zero window. The engine sent its FIN
+whatever the window, and is fixed with it (#130).
 
 **Slices**, each its own PR, as in M3:
 

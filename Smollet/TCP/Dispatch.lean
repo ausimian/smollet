@@ -28,13 +28,10 @@ def timedOut (s : Socket) (now : Instant) : Bool :=
 /-- Whether there is data, a SYN or a FIN to send now. smoltcp unwraps the
 tuple here; callers only ask with one. -/
 def seqToTransmit (s : Socket) (cx : Context) : Bool := Id.run do
-  let wantFin := match s.state with
-    | .finWait1 | .closing | .lastAck => true
-    | _ => false
   -- A fast retransmission goes whatever the windows say. It may be of our FIN
   -- alone. smoltcp asks only for data, so three duplicate ACKs stop such a
   -- FIN: nothing goes, and the timer is left idle (#135).
-  if s.pendingFastRetransmit && (!s.txBuffer.isEmpty || wantFin) then return true
+  if s.pendingFastRetransmit && (!s.txBuffer.isEmpty || s.wantsFin) then return true
   let optionsLen := if s.timestampsEnabled then 12 else 0
   let localAddr := match s.tuple with
     | some t => t.localEp.addr
@@ -50,9 +47,9 @@ def seqToTransmit (s : Socket) (cx : Context) : Bool := Id.run do
   let mut canSend := maxSend != 0
   let canSendFull := maxSend ≥ effectiveMss
   -- Nagle: hold a small segment while data is in flight, unless closing.
-  if s.nagle && dataInFlight && !canSendFull && !wantFin then canSend := false
-  -- The FIN can go once everything before it has.
-  let canFin := wantFin && s.remoteLastSeq == s.localSeqNo.add s.txBuffer.len
+  if s.nagle && dataInFlight && !canSendFull && !s.wantsFin then canSend := false
+  -- The FIN can go once everything before it has, if the window has room.
+  let canFin := s.wantsFin && s.remoteLastSeq == s.localSeqNo.add s.txBuffer.len && s.finMayGo
   return canSend || canFin
 
 def delayedAckExpired (s : Socket) (now : Instant) : Bool :=
@@ -198,13 +195,15 @@ def prepare (s : Socket) (cx : Context) : Socket × Option Sent := Id.run do
         else min (min winLimit effectiveMss) s.cwndRemaining
       offset := s.flightSize
       repr := { repr with payload := s.txBuffer.getAllocated offset size }
-    -- Everything queued is going: follow it with FIN, or PSH while open.
+    -- Everything queued is going: follow it with FIN, if it may go, or PSH
+    -- (MUST-61). A zero-window probe is one sequence number long: a byte, or
+    -- the FIN alone. The FIN then counts as sent, as smoltcp has it, and the
+    -- retransmission timer sends it again.
     if offset + repr.payload.size == s.txBuffer.len then
-      match s.state with
-      | .finWait1 | .lastAck | .closing => repr := { repr with control := .fin }
-      | .established | .closeWait =>
-        if !repr.payload.isEmpty then repr := { repr with control := .psh }
-      | _ => pure ()
+      if s.wantsFin && (if isZeroWindowProbe then repr.payload.isEmpty else s.finMayGo) then
+        repr := { repr with control := .fin }
+        isZeroWindowProbe := false
+      else if !repr.payload.isEmpty then repr := { repr with control := .psh }
   -- Only ACKs for what arrives.
   | .finWait2 | .timeWait => pure ()
   -- A keep-alive is needed only if nothing else would draw an ACK. RFC 1122

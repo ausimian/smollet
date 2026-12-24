@@ -62,18 +62,19 @@ theorem oweReset_owed (h : RelatedParts s t) {tp : Tuple} (htp : s.tuple = some 
 theorem oweReset_received (seq : SeqNum) : (t.oweReset seq).received = t.received := by
   simp only [Tcb.oweReset]; split <;> rfl
 
-/-- CLOSE in ESTABLISHED and CLOSE-WAIT changes the state alone. -/
+/-- CLOSE in ESTABLISHED and CLOSE-WAIT changes the state, and the timer,
+which the relation reads in TIME-WAIT alone. -/
 theorem finQueued (h : RelatedParts s t) (hs : s.state = .established ∨ s.state = .closeWait)
-    {st : State} (hst : st = .finWait1 ∨ st = .lastAck)
-    (hi : ({ s with state := st } : Socket).invariants.all (·.2) = true) :
-    RelatedParts { s with state := st } { t with state := st.toSpec } := by
+    {st : State} {tm : Timer} (hst : st = .finWait1 ∨ st = .lastAck)
+    (hi : ({ s with state := st, timer := tm } : Socket).invariants.all (·.2) = true) :
+    RelatedParts { s with state := st, timer := tm } { t with state := st.toSpec } := by
   have hc : s.state ≠ .closed := by rcases hs with hs | hs <;> simp [hs]
   have hl : s.state ≠ .listen := by rcases hs with hs | hs <;> simp [hs]
-  have hsa : ({ s with state := st } : Socket).synAcked = s.synAcked := by
+  have hsa : ({ s with state := st, timer := tm } : Socket).synAcked = s.synAcked := by
     rcases hs with hs | hs <;> rcases hst with rfl | rfl <;> simp [Socket.synAcked, hs]
-  have hsr : ({ s with state := st } : Socket).synReceived = s.synReceived := by
+  have hsr : ({ s with state := st, timer := tm } : Socket).synReceived = s.synReceived := by
     rcases hs with hs | hs <;> rcases hst with rfl | rfl <;> simp [Socket.synReceived, hs]
-  have hw : ({ s with state := st } : Socket).rcvWnd = s.rcvWnd := by
+  have hw : ({ s with state := st, timer := tm } : Socket).rcvWnd = s.rcvWnd := by
     rcases hs with hs | hs <;> rcases hst with rfl | rfl <;> simp [Socket.rcvWnd, hs] <;> rfl
   exact {
     state := rfl
@@ -119,7 +120,7 @@ theorem finQueued (h : RelatedParts s t) (hs : s.state = .established ∨ s.stat
     scalesOffered := fun hx => by rcases hst with rfl | rfl <;> simp at hx
     timeWait := fun hx => by rcases hst with rfl | rfl <;> simp at hx
     owed := by
-      have : ({ s with state := st } : Socket).abortReset = [] := by
+      have : ({ s with state := st, timer := tm } : Socket).abortReset = [] := by
         simp only [abortReset]
         split
         · rcases hst with rfl | rfl <;> simp
@@ -419,11 +420,11 @@ theorem refines_close (hcap : s.txBuffer.capacity ≤ 2 ^ 30) (h : s.Refines t)
     refine .of_step ?_ (Spec.step_close_synReceived (by decide) hts)
     exact { hr with closeQueued := fun _ => ⟨rfl, fun _ => hs⟩, invariants := hi }
   case established =>
-    have hcl : s.close = { s with state := .finWait1 } := by simp only [close, hs]
+    have hcl : s.close = { s with state := .finWait1, timer := s.closeTimer } := by simp only [close, hs]
     rw [hcl] at hi ⊢
     exact .of_step (hr.finQueued (.inl hs) (.inl rfl) hi) (Spec.step_close_established hts)
   case closeWait =>
-    have hcl : s.close = { s with state := .lastAck } := by simp only [close, hs]
+    have hcl : s.close = { s with state := .lastAck, timer := s.closeTimer } := by simp only [close, hs]
     rw [hcl] at hi ⊢
     exact .of_step (hr.finQueued (.inr hs) (.inr rfl) hi) (Spec.step_close_closeWait hts)
   case finWait1 | finWait2 =>

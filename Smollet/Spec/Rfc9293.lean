@@ -36,7 +36,8 @@ segment the TCB allows:
   (a retransmission, MAY-7), new octets from SND.NXT within SND.UNA +
   SND.WND, or a single new octet when SND.WND is zero (a zero-window
   probe, MUST-36), and our FIN after the last queued octet once CLOSE has
-  queued it; or a keep-alive, at SND.NXT − 1 (§3.8.4);
+  queued it, which the window holds for as it does for an octet (#130); or
+  a keep-alive, at SND.NXT − 1 (§3.8.4);
 - an RST that an event owes, recorded in `Tcb.owed`, because the TCB that
   owed it may be gone by the time it goes.
 
@@ -754,7 +755,10 @@ one of:
   it must lie within SND.UNA + SND.WND, or be a single octet while SND.WND
   is zero, a zero-window probe (§3.8.6.1). Octets go only once
   synchronized: before then §3.10.2 queues them for after ESTABLISHED;
-- **our FIN**, after the last queued octet, once CLOSE has queued it;
+- **our FIN**, after the last queued octet, once CLOSE has queued it. It
+  counts as an octet of the segment's length (§3.4), so the window holds
+  for it as for the text: sent for the first time it lies within SND.UNA +
+  SND.WND, or goes alone as the zero-window probe;
 - **an ACK**, with no text, `<SEQ=SND.NXT><ACK=RCV.NXT><CTL=ACK>`;
 - **a keep-alive** (§3.8.4), once synchronized, at SND.NXT − 1, with one
   garbage octet (MAY-6) or none, and only "when no sent data is
@@ -779,10 +783,11 @@ def emitAck (t : Tcb) (seg : Seg) : List Tcb :=
   let finOk := !seg.fin || (t.state.finQueued && off + n == q.length)
   let textOk := n == 0 || (t.state.synchronized && n ≤ t.sndMss)
   let wnd := t.sndWnd.getD 0
-  let windowOk := off + n ≤ sent || SeqNum.dist t.sndUna ds + off + n ≤ wnd ||
-    (t.sndWnd == some 0 && n == 1 && off == sent)
+  let len := n + (if seg.fin then 1 else 0)
+  let windowOk := off + len ≤ sent || SeqNum.dist t.sndUna ds + off + len ≤ wnd ||
+    (t.sndWnd == some 0 && len == 1 && off == sent)
   if keepAlive || (fromQueue && finOk && textOk && windowOk) then
-    let endOff := off + n + (if seg.fin then 1 else 0)
+    let endOff := off + len
     let t := if !keepAlive && sent < endOff then { t with sndNxt := ds.add endOff } else t
     (t.advertise (seg.wnd.toNat <<< t.rcvShift) (2 ^ t.rcvShift)).toList
   else []

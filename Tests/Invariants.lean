@@ -867,6 +867,84 @@ def resendsFinAfterDuplicateAcks : TestM Unit := do
   checkEq "FIN: again when the timer expires, in LAST-ACK" (sends s 60000).2
     (some (.fin, 10001, ""))
 
+/-- Our FIN goes for the first time only inside the peer's window, or alone as
+the zero-window probe (#130). RFC 9293 §3.4 counts it in the segment's length,
+and RFC 7323 §2.4 has it that "The initial transmission MUST be within the
+window announced by the most recent <ACK>". smoltcp sends it once all before
+it has gone, whatever the window. -/
+def finInWindow : TestM Unit := do
+  -- When the socket next acts by itself: 0 for now, or in ms, rounded up.
+  let due (s : TCP.Socket) (ms : Nat) : Option Nat := match s.pollAt (at_ ms) with
+    | .now => some 0
+    | .time t => some ((t.micros.toNat + 999) / 1000)
+    | .ingress => none
+  let queue (s : TCP.Socket) (wnd : UInt16) (text : String) : TCP.Socket :=
+    let s := peerAck s 0 10001 wnd
+    if text.isEmpty then s else ((s.sendSlice text.toUTF8).toOption.map (·.1)).getD s
+  let fin (seq : Nat) (text := "") : Option (Wire.Control × Nat × String) := some (.fin, seq, text)
+  -- The text fills the window: it goes with PSH (MUST-61), and the FIN waits.
+  let (s, p) := sends (queue finSocket 6 "abcdef").close 0
+  checkEq "FIN: held back by a full window" p (some (.psh, 10001, "abcdef"))
+  checkEq "FIN: held back, and not due" ((due s 0).any (· > 0), (sends s 5).2) (true, none)
+  checkEq "FIN: goes when the window opens" (sends (peerAck s 10 10007 6) 10).2 (fin 10007)
+  checkEq "FIN: goes when the window grows" (sends (peerAck s 10 10001 7) 10).2 (fin 10007)
+  checkEq "FIN: goes with text it fits behind" (sends (queue finSocket 7 "abcdef").close 0).2
+    (fin 10001 "abcdef")
+  -- An ACK of the peer's data goes without it.
+  let (a, _) := (peerAck s 5 10001 6).process (at_ 5) peer here
+    { seg .psh 1001 (some 10001) "x".toUTF8 with windowLen := 6 }
+  checkEq "FIN: held back from an ACK" (sends a 20).2 (some (.none, 10007, ""))
+  -- The timer sends the text again without it, as does a fast retransmission.
+  checkEq "FIN: held back from a retransmission" (sends s 3000).2 (some (.psh, 10001, "abcdef"))
+  let dups := (List.range 4).foldl (fun s _ => peerAck s 10 10001 6) s
+  checkEq "FIN: held back from a fast retransmission" (sends dups 20).2
+    (some (.psh, 10001, "abcdef"))
+  -- All the text is acknowledged and the window closes: the FIN probes it.
+  let z := peerAck s 10 10007 0
+  let some t := due z 10 | check "FIN: no probe due" false
+  checkEq "FIN: not before the probe is due" (decide (t > 10), (sends z (t - 1)).2) (true, none)
+  checkEq "FIN: is the probe" (sends z t).2 (fin 10007)
+  -- A byte in flight fills the window.
+  let (s, _) := sends (queue finSocket 1 "a") 0
+  let (s, p) := sends s.close 5
+  checkEq "FIN: held back behind a byte in flight" (p, (due s 5).any (· > 5)) (none, true)
+  checkEq "FIN: goes after the byte" (sends (peerAck s 10 10002 1) 10).2 (fin 10002)
+  -- At a zero window, in FIN-WAIT-1 and in LAST-ACK. The times start at 10 s:
+  -- what probes at once is due one timeout after instant 0.
+  for (what, s) in [("", finSocket), (", LAST-ACK", (finSend finSocket .fin 1001 0).1)] do
+    let ack (s : TCP.Socket) (ms ack : Nat) (wnd : UInt16) : TCP.Socket :=
+      (s.process (at_ ms) peer here
+        { seg .none s.rcvNxt.val.toNat (some ack) .empty with windowLen := wnd }).1
+    -- Any ACK owed for the peer's FIN goes first.
+    let zero := (sends (ack s 10000 10001 0) 10000).1.setKeepAlive (some (Duration.ofMillis 1000))
+    let .ok (one, _) := zero.sendSlice "a".toUTF8 | check "FIN: send" false
+    let (one, p) := sends one.close 10000
+    checkEq s!"FIN: a probe's byte carries none{what}" p (some (.psh, 10001, "a"))
+    let one := ack one 10010 10002 0
+    let some t := due one 10010 | check s!"FIN: no probe due after the byte{what}" false
+    checkEq s!"FIN: the next probe{what}" (decide (t > 10010), (sends one t).2) (true, fin 10002)
+    -- With nothing queued, at once, as a byte would go. Unanswered, it goes
+    -- again after twice as long each time, and no keep-alive between.
+    let (s, p) := sends zero.close 10000
+    checkEq s!"FIN: probes at once with nothing before it{what}" p (fin 10001)
+    let some t := due s 10000 | check s!"FIN: nothing due after it{what}" false
+    checkEq s!"FIN: not again at once{what}" (decide (t > 10000), (sends s (t - 1)).2) (true, none)
+    let (s, p) := sends s t
+    checkEq s!"FIN: again when the timer expires{what}" p (fin 10001)
+    let some t' := due s t | check s!"FIN: nothing due after the second{what}" false
+    checkEq s!"FIN: backs off{what}" (t' - t, (sends s t').2) (2 * (t - 10000), fin 10001)
+    checkEq s!"FIN: acknowledged at a zero window{what}" (ack s (t + 1) 10002 0).state
+      (if what.isEmpty then .finWait2 else .closed)
+  -- A connection left probing with nothing to send: `close` does not wait.
+  let (s, _) := sends (queue finSocket 0 "a") 10000
+  let s := peerAck s 10010 10002 0
+  checkEq "FIN: a close probes at once" (s.txBuffer.len, (sends s.close 10020).2) (0, fin 10002)
+  -- Sent once, it goes again whatever the window (MAY-7).
+  let (s, _) := sends (queue finSocket 7 "abcdef").close 0
+  let s := peerAck s 10 10007 0
+  let some t := due s 10 | check "FIN: nothing due after the window closed" false
+  checkEq "FIN: again at a zero window" (sends s t).2 (fin 10007)
+
 /-- ABORT in CLOSED answers an error and changes nothing (#105). RFC
 9293 §3.10.5, CLOSED STATE: "Otherwise, return "error: connection does not
 exist"". Every other state answers ok. -/
@@ -1063,6 +1141,7 @@ def suite : TestM Unit := do
   probesAfterTimeout
   resendsAfterPartialAck
   resendsFinAfterDuplicateAcks
+  finInWindow
   abortInClosed
   openInTimeWait
   resetAtSndNxt

@@ -494,7 +494,9 @@ def updateTimers (s : Socket) (cx : Context) (repr : TcpRepr) (ackLen : Nat) (ac
   -- retransmission timer runs on (RFC 6298 (5.2)), and probes the window if it
   -- expires (`runTimers`). smoltcp probes after any ACK of new data, and so
   -- can leave what was lost behind it unsent (#134).
-  if s.remoteWinLen == 0 && !s.txBuffer.isEmpty &&
+  --
+  -- Our FIN waits for the window as data does (#130).
+  if s.remoteWinLen == 0 && (!s.txBuffer.isEmpty || s.wantsFin) &&
       (s.timer.isIdle || (ackLen > 0 && s.remoteLastSeq == s.localSeqNo)) then
     s := { s with timer := Timer.setForZeroWindowProbe cx.now s.rtte.retransmissionTimeout }
   if s.remoteWinLen != 0 && s.timer.isZeroWindowProbe then
