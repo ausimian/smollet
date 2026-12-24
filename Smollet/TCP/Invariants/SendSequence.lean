@@ -653,6 +653,12 @@ theorem end_one (hs : t.state = st) (hA : 1 ≤ controlAllowance st) :
   subst hs
   exact Nat.le_trans (dist_self_add_le _ _) (Nat.le_trans (by omega) (Nat.le_max_right _ _))
 
+/-- Where our FIN is wanted, the state allows it. -/
+theorem allowance_of_wantsFin {b : Bool} (h : (t.wantsFin && b) = true) :
+    1 ≤ controlAllowance t.state := by
+  simp only [Bool.and_eq_true, wantsFin] at h
+  split at h <;> simp_all +decide [controlAllowance]
+
 end SegEnd
 
 /-- A segment `prepare` builds ends no further from SND.UNA than SND.NXT
@@ -677,19 +683,21 @@ theorem prepare_segEnd (s : Socket) (cx : Context) (hL : s.txBuffer.len ≤ 2 ^ 
     sub_one_add_succ, SeqNum.add_zero]
   all_goals try (with_reducible exact Nat.le_max_left _ _)
   all_goals try (simp only [dist_self, Nat.zero_le]; done)
-  all_goals try (simp_all only [reduceCtorEq, beq_self_eq_true]; done)
+  all_goals try (simp_all only [beq_self_eq_true]; done)
   all_goals try (with_reducible exact absurd ‹(Control.fin == Control.syn) = true› (by decide))
   all_goals first
     | with_reducible exact end_data0 hL
     | with_reducible exact end_retx0
-    | (with_reducible apply end_data1 hL <;> first | with_reducible assumption | decide |
-        (simp +zetaDelta only [ite_true, ite_false, Bool.false_eq_true] at *; assumption))
-    | (with_reducible apply end_keepAliveFin hL <;> first | with_reducible assumption | decide |
-        (simp +zetaDelta only [ite_true, ite_false, Bool.false_eq_true] at *; assumption))
-    | (with_reducible apply end_retx1 <;> first | with_reducible assumption | decide |
-        (simp +zetaDelta only [ite_true, ite_false, Bool.false_eq_true] at *; assumption))
-    | (with_reducible apply end_one <;> first | with_reducible assumption | decide |
-        (simp +zetaDelta only [ite_true, ite_false, Bool.false_eq_true] at *; assumption))
+    | (-- With a FIN: the state allows one, and it follows the last of the text.
+       have hA := allowance_of_wantsFin ‹_›
+       have hE := ‹(_ + ByteArray.size _ == RingBuffer.len _) = true›
+       simp +zetaDelta only [ite_true, ite_false, Bool.false_eq_true] at hA hE
+       first
+         | with_reducible exact end_data1 hL hE rfl hA
+         | with_reducible exact end_keepAliveFin hL hE rfl hA
+         | with_reducible exact end_retx1 hE rfl hA
+         | with_reducible exact end_one rfl hA)
+    | (with_reducible apply end_one <;> first | with_reducible assumption | decide)
 
 theorem runTimers_sendBound {s : Socket} {now : Instant} (h : SendBound s) :
     SendBound (s.runTimers now) := by

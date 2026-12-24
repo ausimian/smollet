@@ -126,7 +126,18 @@ def departures : List Departure :=
          dropped",
        state := Json.mkObj [("local_rx_last_seq", (4294957296 : Nat)),
          ("remote_last_ts", (0 : Nat)),
-         ("observed", establishedObserved)] }]
+         ("observed", establishedObserved)] },
+     { set := set.name, test := "test_fin_wait_1_retransmit_reset_after_ack", socket := 0,
+       step := 9, issue := 130,
+       instead := "the last six bytes fill the peer's window, so our FIN waits rather than \
+         going past it",
+       state := Json.mkObj [("remote_last_seq", (10019 : Nat)),
+         ("rtte", Json.mkObj [("sample", Json.mkObj [("seq", (10019 : Nat))]),
+           ("max_seq_sent", (10019 : Nat))])],
+       action := some (.dispatch 1020000 (.segment
+         { srcPort := 80, dstPort := 49500, control := .psh, seqNumber := ⟨10013⟩,
+           ackNumber := some ⟨4294957296⟩, windowLen := 64, payload := "ABCDEF".toUTF8 } 64)
+         true) }]
 
 /-- The departures in one vector socket. -/
 def of (set test : String) (socket : Nat) : List Departure :=
