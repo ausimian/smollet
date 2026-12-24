@@ -28,8 +28,13 @@ def timedOut (s : Socket) (now : Instant) : Bool :=
 /-- Whether there is data, a SYN or a FIN to send now. smoltcp unwraps the
 tuple here; callers only ask with one. -/
 def seqToTransmit (s : Socket) (cx : Context) : Bool := Id.run do
-  -- A fast retransmission goes whatever the windows say.
-  if s.pendingFastRetransmit && !s.txBuffer.isEmpty then return true
+  let wantFin := match s.state with
+    | .finWait1 | .closing | .lastAck => true
+    | _ => false
+  -- A fast retransmission goes whatever the windows say. It may be of our FIN
+  -- alone. smoltcp asks only for data, so three duplicate ACKs stop such a
+  -- FIN: nothing goes, and the timer is left idle (#135).
+  if s.pendingFastRetransmit && (!s.txBuffer.isEmpty || wantFin) then return true
   let optionsLen := if s.timestampsEnabled then 12 else 0
   let localAddr := match s.tuple with
     | some t => t.localEp.addr
@@ -44,9 +49,6 @@ def seqToTransmit (s : Socket) (cx : Context) : Bool := Id.run do
   let maxSend := min cappedSend s.cwndRemaining
   let mut canSend := maxSend != 0
   let canSendFull := maxSend ≥ effectiveMss
-  let wantFin := match s.state with
-    | .finWait1 | .closing | .lastAck => true
-    | _ => false
   -- Nagle: hold a small segment while data is in flight, unless closing.
   if s.nagle && dataInFlight && !canSendFull && !wantFin then canSend := false
   -- The FIN can go once everything before it has.
