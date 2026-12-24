@@ -204,6 +204,13 @@
   arrives or more data is queued, so if the peer's window update is lost
   the connection hangs. With keep-alive on it sends keep-alives with data
   outstanding, which RFC 9293 forbids (MUST-26); those no longer go here.
+- When an ACK takes part of the data in flight and closes the peer's
+  window, the rest is still sent again if it is lost: when the
+  retransmission timer runs out, or as zero-window probes if the window is
+  still closed. smoltcp 0.14.0 gives up the retransmission timer there, so
+  the lost data did not go again, even once the window opened, until more
+  data was sent or duplicate ACKs came. With keep-alive on, keep-alives
+  went instead, with data outstanding (MUST-26).
 - A segment whose ACK is older than one already taken keeps its data: the
   ACK is ignored and the data received, as RFC 9293 asks. smoltcp 0.14.0
   drops the segment, so when both ends were sending and segments were

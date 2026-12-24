@@ -492,6 +492,12 @@ def witnesses : List Witness := [
        seg 9000 .none 1001 (some 10002) (wnd := 0), dispatch 20000,
        seg 20000 .none 1001 (some 10002), dispatch 20000]
     rejects := none },
+  { name := "a partial ACK that closes the window leaves the rest to be sent again (#134)"
+    actions := accepted ++
+      [call 0 "set_keep_alive" [("interval", (1000000 : Nat))], sendText 0 "abcdef", dispatch 0,
+       seg 10 .none 1001 (some 10004) (wnd := 0), seg 20 .none 1001 (some 10004), dispatch 30,
+       dispatch 5000, dispatch 60000]
+    rejects := none },
   { name := "a SYN and a SYN,ACK sent again offer the same window scale"
     engine := engine 131072 64
     actions := [connect, dispatch 0, dispatch 2000, call 0 "reset", listen,
