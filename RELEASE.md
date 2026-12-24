@@ -211,6 +211,12 @@
   the lost data did not go again, even once the window opened, until more
   data was sent or duplicate ACKs came. With keep-alive on, keep-alives
   went instead, with data outstanding (MUST-26).
+- Our FIN is sent for the first time only inside the peer's window, or
+  alone as a zero-window probe, as RFC 9293 and RFC 7323 ask. When the last
+  data fills the window, the FIN waits for the peer to open it. smoltcp
+  0.14.0 sends the FIN whatever the window, so a peer that keeps to its
+  window drops it, and with a zero window it sends the FIN with the probe's
+  byte. The last data before a FIN held back carries PSH.
 - Our FIN is sent again after three duplicate ACKs when nothing else is in
   flight, as data is. smoltcp 0.14.0 sends nothing then and turns its
   retransmission timer off, so if the FIN was lost, the socket stayed in

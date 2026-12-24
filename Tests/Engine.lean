@@ -193,8 +193,12 @@ def decodeEngine (cx : Vectors.Context) (now : Instant) (tsval : UInt32) (j : Ve
     lastRemoteTsval := ← withField j "last_remote_tsval" u32 }
   -- smoltcp has no `sndMax`: it takes an ACK for anything queued (#85).
   -- A recorded state is taken to have sent all of it, so that the ACKs
-  -- smoltcp takes there are taken.
-  let (sentSyn, sentFin) := TCP.Socket.sentFlags socket.state
+  -- smoltcp takes there are taken. But for our FIN: where the RTT estimator
+  -- records how far sending has got, it says whether the FIN has gone, which
+  -- decides whether it may go past the peer's window (#130).
+  let (sentSyn, wantsFin) := TCP.Socket.sentFlags socket.state
+  let sentFin := wantsFin && socket.rtte.maxSeqSent.all
+    (SeqNum.sgt · (socket.localSeqNo.add socket.txBuffer.len))
   let socket := { socket with
     advertisedEdge := (socket.remoteLastAck.getD ⟨0⟩).add
       (socket.remoteLastWin.toNat <<< socket.remoteWinShift.toNat)

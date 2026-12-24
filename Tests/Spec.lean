@@ -134,6 +134,26 @@ def sendData : TestM Unit := do
     (let big := (walk [] established [l0 (.send (List.replicate 1500 0) (.ok ()))]).getD {}
      (next [] big (l0 (sending { seg with text := List.replicate 1461 0 }))).isEmpty &&
        !(next [] big (l0 (sending { seg with text := List.replicate 1000 0 }))).isEmpty)
+  -- Our FIN takes a sequence number, so the window holds for it (#130).
+  let closed (wnd : Nat) (text : String) : Tcb :=
+    let t := (walk [] { established with sndWnd := some wnd } [l0 (.send (bytes text) (.ok ())),
+      l0 (.close (.ok ()))]).getD {}
+    { t with sndWnd := some wnd }
+  let fin (t : Tcb) (text : String) (seq := 5001) : List Tcb :=
+    next [] t (l0 (sending { seq := sq seq, ack := some (sq 1001), wnd := 1000, fin := true,
+                             text := bytes text }))
+  check "FIN: inside the window with the text before it, and not past it"
+    ((fin (closed 3 "ab") "ab").map (·.sndNxt) == [sq 5004] && (fin (closed 2 "ab") "ab").isEmpty)
+  check "FIN: alone, it probes a zero window"
+    ((fin (closed 0 "") "").map (·.sndNxt) == [sq 5002])
+  check "FIN: a zero-window probe's octet carries none" (fin (closed 0 "a") "a").isEmpty
+  let one := (walk [] (closed 1 "a") [l0 (sending { seg with text := bytes "a" })]).getD {}
+  check "FIN: alone, not past a window its text fills"
+    (one.sndNxt == sq 5002 && (fin one "" 5002).isEmpty)
+  let sentFin := ((fin (closed 3 "ab") "ab").head?.getD {})
+  check "FIN: sent once, it goes again whatever the window (MAY-7)"
+    (!(fin { sentFin with sndWnd := some 0 } "ab").isEmpty &&
+      !(fin { sentFin with sndWnd := some 1 } "" 5003).isEmpty)
   check "keep-alive: one garbage octet at SND.NXT - 1"
     (!(next [] established (l0 (sending { seq := sq 5000, ack := some (sq 1001), wnd := 1000,
                                           text := [7] }))).isEmpty)

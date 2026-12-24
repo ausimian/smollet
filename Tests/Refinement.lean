@@ -503,6 +503,30 @@ def witnesses : List Witness := [
       List.replicate 4 (seg 10 .none 1001 (some 10001)) ++
       [dispatch 20, dispatch 60000, seg 60000 .none 1001 (some 10002)]
     rejects := none },
+  { name := "our FIN waits for a window that its text fills (#130)"
+    actions := accepted ++ [seg 0 .none 1001 (some 10001) (wnd := 6), sendText 0 "abcdef",
+      call 0 "close", dispatch 0, dispatch 5, seg 10 .none 1001 (some 10007) (wnd := 6),
+      dispatch 10, seg 20 .none 1001 (some 10008)]
+    rejects := none },
+  { name := "our FIN waits behind a byte in flight that fills the window (#130)"
+    actions := accepted ++ [seg 0 .none 1001 (some 10001) (wnd := 1), sendText 0 "a", dispatch 0,
+      call 0 "close", dispatch 5, seg 10 .none 1001 (some 10002) (wnd := 1), dispatch 10]
+    rejects := none },
+  { name := "a zero-window probe's byte carries no FIN, and the FIN is the next probe (#130)"
+    actions := accepted ++ [seg 0 .none 1001 (some 10001) (wnd := 0), sendText 0 "a",
+      call 0 "close", dispatch 0, dispatch 5000, seg 5010 .none 1001 (some 10002) (wnd := 0),
+      dispatch 5010, dispatch 20000, dispatch 60000, seg 60010 .none 1001 (some 10003) (wnd := 0)]
+    rejects := none },
+  { name := "a close at a zero window sends the FIN as the probe, and no keep-alives (#130)"
+    actions := accepted ++ [call 0 "set_keep_alive" [("interval", (1000000 : Nat))],
+      seg 0 .none 1001 (some 10001) (wnd := 0), call 0 "close", dispatch 0, dispatch 1500,
+      dispatch 5000, dispatch 20000]
+    rejects := none },
+  { name := "a fast retransmission of text that fills the window carries no FIN (#130)"
+    actions := accepted ++ [seg 0 .none 1001 (some 10001) (wnd := 6), sendText 0 "abcdef",
+      call 0 "close", dispatch 0] ++ List.replicate 4 (seg 10 .none 1001 (some 10001) (wnd := 6)) ++
+      [dispatch 20]
+    rejects := none },
   { name := "a SYN and a SYN,ACK sent again offer the same window scale"
     engine := engine 131072 64
     actions := [connect, dispatch 0, dispatch 2000, call 0 "reset", listen,

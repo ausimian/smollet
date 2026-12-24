@@ -283,6 +283,13 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
     alone in flight (`seqToTransmit`), where smoltcp sends nothing and
     leaves the timer idle. The refinement check cannot see this: the spec
     is about safety, so a FIN owed need never go. No vector step changes.
+28. Merged: #130. Our FIN goes for the first time only inside the peer's
+    window (`Socket.finMayGo`), or alone as the zero-window probe, where
+    smoltcp ignores the window. At a zero window `close` and
+    `updateTimers` start the probe timer for a FIN as for data. A probe's
+    byte carries no FIN. The spec counts the FIN in `emitAck`'s window
+    test. One vector step in each set changes: step 9 of
+    `test_fin_wait_1_retransmit_reset_after_ack`.
 
 M4 (refinement against RFC 9293, ADR 0017, #94) is under way, in six
 slices, each its own PR into `main`. Fixes M4 finds in the engine have an
