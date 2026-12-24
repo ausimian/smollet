@@ -498,6 +498,11 @@ def witnesses : List Witness := [
        seg 10 .none 1001 (some 10004) (wnd := 0), seg 20 .none 1001 (some 10004), dispatch 30,
        dispatch 5000, dispatch 60000]
     rejects := none },
+  { name := "our FIN goes again after three duplicate ACKs (#135)"
+    actions := accepted ++ [call 0 "close", dispatch 0] ++
+      List.replicate 4 (seg 10 .none 1001 (some 10001)) ++
+      [dispatch 20, dispatch 60000, seg 60000 .none 1001 (some 10002)]
+    rejects := none },
   { name := "a SYN and a SYN,ACK sent again offer the same window scale"
     engine := engine 131072 64
     actions := [connect, dispatch 0, dispatch 2000, call 0 "reset", listen,

@@ -826,6 +826,47 @@ def resendsAfterPartialAck : TestM Unit := do
   let .ok (s, _) := s.sendSlice "def".toUTF8 | check "partial ACK: send" false
   checkEq "partial ACK: nothing left in flight" (peerAck s 10 10004 0).timer.isZeroWindowProbe true
 
+/-- Our FIN, alone in flight, is sent again after three duplicate ACKs (#135),
+as data is, and the retransmission timer is set behind it. RFC 9293 §3.4
+counts the FIN in sequence space so that it "can be retransmitted and
+acknowledged without confusion". smoltcp sends nothing, and turns the timer
+off. -/
+def resendsFinAfterDuplicateAcks : TestM Unit := do
+  let peerSends (s : TCP.Socket) (ms : Nat) (control : Wire.Control) (seq ack : Nat)
+      (wnd : UInt16) :=
+    (s.process (at_ ms) peer here { seg control seq (some ack) .empty with windowLen := wnd }).1
+  let .ok (queued, _) := finSocket.sendSlice "abc".toUTF8 | check "FIN: send" false
+  let (bare, p) := sends finSocket.close 0
+  checkEq "FIN: sent" p (some (.fin, 10001, ""))
+  let (data, p) := sends queued.close 0
+  checkEq "FIN: sent with data" p (some (.fin, 10001, "abc"))
+  -- The peer's FIN crosses ours, and is acknowledged.
+  let (closing, _) := sends (peerSends bare 5 .fin 1001 10001 1000) 5
+  -- The peer's sequence number, and the ACK that leaves our FIN alone in flight.
+  for (s, state, seq, ack) in [(bare, .finWait1, 1001, 10001), (data, .finWait1, 1001, 10004),
+      (closing, TCP.State.closing, 1002, 10001)] do
+    -- The first changes the window, so it is no duplicate, and the count
+    -- starts from it.
+    let dup (s : TCP.Socket) := peerSends s 10 .none seq ack 2000
+    let s := dup (dup (dup s))
+    checkEq s!"FIN: not again after two duplicates, {repr state}" (s.state, (sends s 20).2)
+      (state, none)
+    let (s, p) := sends (dup s) 20
+    checkEq s!"FIN: again after three duplicates, {repr state}" p (some (.fin, ack, ""))
+    checkEq s!"FIN: the timer is set behind it, {repr state}"
+      (s.timer.isRetransmit, s.pendingFastRetransmit, s.remoteLastSeq.val.toNat)
+      (true, false, ack + 1)
+    let (s, p) := sends s 21
+    checkEq s!"FIN: only once, {repr state}" p none
+    checkEq s!"FIN: again when the timer expires, {repr state}" (sends s 60000).2
+      (some (.fin, ack, ""))
+  -- In LAST-ACK duplicate ACKs do not count (#113): the timer sends it again.
+  let (last, _) := sends (finSend finSocket .fin 1001 0).1.close 0
+  let s := (List.range 4).foldl (fun s _ => peerSends s 10 .none 1002 10001 2000) last
+  checkEq "FIN: not after duplicates in LAST-ACK" (s.state, (sends s 20).2) (.lastAck, none)
+  checkEq "FIN: again when the timer expires, in LAST-ACK" (sends s 60000).2
+    (some (.fin, 10001, ""))
+
 /-- ABORT in CLOSED answers an error and changes nothing (#105). RFC
 9293 §3.10.5, CLOSED STATE: "Otherwise, return "error: connection does not
 exist"". Every other state answers ok. -/
@@ -1021,6 +1062,7 @@ def suite : TestM Unit := do
   oldAck
   probesAfterTimeout
   resendsAfterPartialAck
+  resendsFinAfterDuplicateAcks
   abortInClosed
   openInTimeWait
   resetAtSndNxt

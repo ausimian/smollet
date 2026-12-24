@@ -279,6 +279,10 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
     flight. Until then the retransmission timer runs on (RFC 6298 §5),
     where smoltcp gives it up, and can leave what was lost behind the ACK
     unsent. No vector step changes.
+27. Merged: #135. A fast retransmission sends our FIN again when it is
+    alone in flight (`seqToTransmit`), where smoltcp sends nothing and
+    leaves the timer idle. The refinement check cannot see this: the spec
+    is about safety, so a FIN owed need never go. No vector step changes.
 
 M4 (refinement against RFC 9293, ADR 0017, #94) is under way, in six
 slices, each its own PR into `main`. Fixes M4 finds in the engine have an

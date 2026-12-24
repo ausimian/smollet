@@ -211,6 +211,10 @@
   the lost data did not go again, even once the window opened, until more
   data was sent or duplicate ACKs came. With keep-alive on, keep-alives
   went instead, with data outstanding (MUST-26).
+- Our FIN is sent again after three duplicate ACKs when nothing else is in
+  flight, as data is. smoltcp 0.14.0 sends nothing then and turns its
+  retransmission timer off, so if the FIN was lost, the socket stayed in
+  FIN-WAIT-1 or CLOSING until a user timeout, if one was set.
 - A segment whose ACK is older than one already taken keeps its data: the
   ACK is ignored and the data received, as RFC 9293 asks. smoltcp 0.14.0
   drops the segment, so when both ends were sending and segments were
