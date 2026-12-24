@@ -734,19 +734,26 @@ def oldAck : TestM Unit := do
   let (n, _) := n.process cx0 peer here { seg .syn 2000 none .empty with windowLen := 10 }
   checkEq "old ACK: MAX.SND.WND is the new connection's" (n.state, n.maxSndWnd) (.synReceived, 10)
 
+/-- The context at `ms` milliseconds. -/
+private def at_ (ms : Nat) : TCP.Context := { cx0 with now := ⟨(ms * 1000).toUInt64⟩ }
+
+/-- The socket after an empty ACK from the peer. -/
+private def peerAck (s : TCP.Socket) (ms ack : Nat) (wnd : UInt16) : TCP.Socket :=
+  (s.process (at_ ms) peer here { seg .none 1001 (some ack) .empty with windowLen := wnd }).1
+
+/-- What `dispatch` sends: its control, sequence number and text. -/
+private def sends (s : TCP.Socket) (ms : Nat) :
+    TCP.Socket × Option (Wire.Control × Nat × String) :=
+  let (s, p) := s.dispatch (at_ ms)
+  (s, p.map fun p => (p.segment.control, p.segment.seqNumber.val.toNat,
+    String.fromUTF8! p.segment.payload))
+
 /-- When the retransmission timer expires at a zero window, the window is
 probed (#129). RFC 9293 §3.8.6: "If the window shrinks to zero, the TCP
 implementation MUST probe it in the standard way" (MUST-35), and §3.8.4 sends
 keep-alives only "when no sent data is outstanding" (MUST-26). smoltcp leaves
 its timer idle, and so sends nothing, or keep-alives if they are on. -/
 def probesAfterTimeout : TestM Unit := do
-  let at_ (ms : Nat) : TCP.Context := { cx0 with now := ⟨(ms * 1000).toUInt64⟩ }
-  let peerAck (s : TCP.Socket) (ms ack : Nat) (wnd : UInt16) :=
-    (s.process (at_ ms) peer here { seg .none 1001 (some ack) .empty with windowLen := wnd }).1
-  let sends (s : TCP.Socket) (ms : Nat) : TCP.Socket × Option (Wire.Control × Nat × String) :=
-    let (s, p) := s.dispatch (at_ ms)
-    (s, p.map fun p => (p.segment.control, p.segment.seqNumber.val.toNat,
-      String.fromUTF8! p.segment.payload))
   for (what, interval) in [("", none), (", keep-alive on", some (Duration.ofMillis 1000))] do
     let .ok (s, _) := (finSocket.setKeepAlive interval).sendSlice "abc".toUTF8
       | check "probe: send" false
@@ -781,6 +788,43 @@ def probesAfterTimeout : TestM Unit := do
   let (c, p) := sends c 1000
   checkEq "probe: a SYN is sent again, and its timer set" (p.map (·.1), c.timer.isRetransmit)
     (some .syn, true)
+
+/-- Data in flight when an ACK of the rest closes the window is still sent
+again (#134). RFC 6298 §5 (5.2) turns the retransmission timer off "When all
+outstanding data has been acknowledged". smoltcp gives it up for the
+zero-window probe timer, which knows nothing of what is in flight. -/
+def resendsAfterPartialAck : TestM Unit := do
+  -- When the socket next acts by itself, in ms, rounded up.
+  let due (s : TCP.Socket) (ms : Nat) : Option Nat := match s.pollAt (at_ ms) with
+    | .time t => some ((t.micros.toNat + 999) / 1000)
+    | _ => none
+  for (what, interval) in [("", none), (", keep-alive on", some (Duration.ofMillis 1000))] do
+    let .ok (s, _) := (finSocket.setKeepAlive interval).sendSlice "abcdef".toUTF8
+      | check "partial ACK: send" false
+    let (s, _) := s.dispatch cx0
+    let s := peerAck s 10 10004 0
+    checkEq s!"partial ACK: the timer still runs{what}"
+      (s.localSeqNo.val.toNat, s.remoteLastSeq.val.toNat, s.timer.isRetransmit)
+      (10004, 10007, true)
+    -- The window opens: "def", lost, goes when the timer expires.
+    let o := peerAck s 20 10004 1000
+    let some t := due o 20 | check s!"partial ACK: nothing due, window open{what}" false
+    checkEq s!"partial ACK: nothing before the timer expires{what}" (sends o (t - 1)).2 none
+    checkEq s!"partial ACK: the lost data goes again{what}" (sends o t).2
+      (some (.psh, 10004, "def"))
+    -- The window stays closed: the first lost byte probes it.
+    let some t := due s 10 | check s!"partial ACK: nothing due, window closed{what}" false
+    let (s, p) := sends s t
+    checkEq s!"partial ACK: the timer expires at a zero window{what}" (p, s.timer.isZeroWindowProbe)
+      (none, true)
+    let some t := due s t | check s!"partial ACK: no probe due{what}" false
+    checkEq s!"partial ACK: the probe is the first lost byte{what}" (sends s t).2
+      (some (.none, 10004, "d"))
+  -- All that was in flight is acknowledged, and more is queued: probe.
+  let .ok (s, _) := finSocket.sendSlice "abc".toUTF8 | check "partial ACK: send" false
+  let (s, _) := s.dispatch cx0
+  let .ok (s, _) := s.sendSlice "def".toUTF8 | check "partial ACK: send" false
+  checkEq "partial ACK: nothing left in flight" (peerAck s 10 10004 0).timer.isZeroWindowProbe true
 
 /-- ABORT in CLOSED answers an error and changes nothing (#105). RFC
 9293 §3.10.5, CLOSED STATE: "Otherwise, return "error: connection does not
@@ -976,6 +1020,7 @@ def suite : TestM Unit := do
   oldSegmentWindow
   oldAck
   probesAfterTimeout
+  resendsAfterPartialAck
   abortInClosed
   openInTimeWait
   resetAtSndNxt

@@ -274,6 +274,11 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
     with data queued, `runTimers` starts the zero-window probe timer
     (MUST-35), where smoltcp leaves the timer idle, and so sends nothing,
     or keep-alives with data outstanding. No vector step changes.
+26. Merged: #134. An ACK that closes the peer's window starts the
+    zero-window probe timer (`updateTimers`) only when it leaves nothing in
+    flight. Until then the retransmission timer runs on (RFC 6298 §5),
+    where smoltcp gives it up, and can leave what was lost behind the ACK
+    unsent. No vector step changes.
 
 M4 (refinement against RFC 9293, ADR 0017, #94) is under way, in six
 slices, each its own PR into `main`. Fixes M4 finds in the engine have an
