@@ -532,6 +532,16 @@ def witnesses : List Witness := [
       dispatch 0] ++ List.replicate 3 (seg 10 .none 1001 (some 10001) (wnd := 4)) ++
       [dispatch 20, seg 30 .none 1001 (some 10005), dispatch 30]
     rejects := none },
+  { name := "the window a keep-alive offers is honoured (#116)"
+    actions := accepted ++ [call 0 "set_keep_alive" [("interval", (1000000 : Nat))], dispatch 0,
+      seg 10 .none 1001 (some 10001) "abcdefgh", dispatch 100, recvSlice 100 8, dispatch 5000,
+      seg 5010 .none 1009 (some 10001) ("".pushn 'x' 64), dispatch 5020]
+    rejects := none },
+  { name := "the window a zero-window probe offers is honoured (#116)"
+    actions := accepted ++ [seg 0 .none 1001 (some 10001) (wnd := 0), sendText 0 "abcd",
+      seg 10 .none 1001 (some 10001) "abcdefgh" (wnd := 0), dispatch 100, recvSlice 100 8,
+      dispatch 5000, seg 5010 .none 1009 (some 10001) ("".pushn 'x' 64) (wnd := 0)]
+    rejects := none },
   { name := "a window update in LAST-ACK lets the data and our FIN go (#113)"
     actions := accepted ++ [seg 0 .fin 1001 (some 10001) (wnd := 0), sendText 0 "abcd",
       call 0 "close", dispatch 10, seg 20 .none 1002 (some 10001), dispatch 20,

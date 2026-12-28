@@ -301,6 +301,12 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
     taken (`challengedInLastAck`), though RFC 9293 does not ask for it.
     One field changes at step 3 of `test_last_ack_ack_not_of_fin` and of
     `test_last_ack_duplicate_ack_challenge_ack` in each set.
+31. Merged: #116. The ACK and window a zero-window probe or a keep-alive
+    carries are recorded like any other's (`afterSend`), so the window
+    offered is honoured, where smoltcp forgets it. The peer may drop
+    either segment unread, so one that is due waits while an ACK or a
+    window update is owed (`owesAck`), and a plain ACK goes first
+    (ADR 0010). No vector step changes.
 
 M4 (refinement against RFC 9293, ADR 0017, #94) is under way, in six
 slices, each its own PR into `main`. Fixes M4 finds in the engine have an

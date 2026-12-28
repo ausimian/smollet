@@ -732,15 +732,12 @@ theorem afterSend_sendBound {s : Socket} {cx : Context} {sent : Sent} (h : SendB
     SendBound (s.afterSend cx sent) := by
   unfold afterSend
   simp only [Id.run, pure]
-  split
-  · exact h.congr rfl rfl rfl rfl rfl
-  split
-  · exact h.congr rfl rfl rfl rfl rfl
   -- A closed connection's RST has gone, and the peer is forgotten.
   rcases hend with hc | hend
   · repeat' split
     all_goals first
       | exact Or.inl rfl
+      | with_reducible exact h.congr rfl rfl rfl rfl rfl
       | simp_all
   generalize hm : s.remoteLastSeq.max
     (sent.packet.segment.seqNumber.add sent.packet.segment.segmentLen) = m
@@ -757,6 +754,7 @@ theorem afterSend_sendBound {s : Socket} {cx : Context} {sent : Sent} (h : SendB
   repeat' split
   all_goals first
     | exact Or.inl rfl
+    | with_reducible exact h.congr rfl rfl rfl rfl rfl
     | exact hb
 
 theorem dispatch_sendBound {s : Socket} {cx : Context} (hL : s.txBuffer.len ≤ 2 ^ 30)

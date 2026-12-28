@@ -9,6 +9,10 @@ departure. ADR 0002 stands everywhere else.
 Amended 2026-12-22 (#100): the edge recorded is the furthest advertised on
 the connection, not the last ACK's. See "The furthest edge" below.
 
+Amended 2026-12-28 (#116): the ACKs of zero-window probes and keep-alives
+set the edge too, and an ACK or window update owed goes before either. See
+"Probes and keep-alives" below.
+
 ## Context
 
 The receive window runs from RCV.NXT to the right edge last advertised:
@@ -90,9 +94,24 @@ still inside the buffer's free space, as every edge ends there or
 before. The windows sent are worked out as before. What is left of the
 last window can read one unit of the scale larger, so a window update,
 which waits for the window to double, can go slightly later. No vector
-step changes. The ACKs that zero-window probes and keep-alives carry do
-not set the edge, as in smoltcp, though the same sentence covers them;
-that is not settled here.
+step changes.
+
+**Probes and keep-alives (#116).** The same sentence covers the ACKs that
+zero-window probes and keep-alives carry, so they set the edge too, where
+smoltcp leaves it. They set the last ACK sent with it, as `receiveSequence`
+measures the edge from there.
+
+That alone would lose an ACK or a window update that is owed when either
+is due: it would count as sent, but the peer may drop the segment unread.
+A keep-alive lies before the peer's window, so the peer answers it and
+drops it. A probe finds the window closed, and RFC 9293 §3.10.7.4 only
+says that "special allowance should be made to accept valid ACKs" there;
+smollet and smoltcp make none. smoltcp sends the probe or keep-alive, then
+the plain ACK. smollet sends the plain ACK first (`owesAck`), then the
+probe in the same poll. The keep-alive then waits for another interval, as
+it does after anything else sent. A window that has grown too little to
+announce is not owed, and is recorded though the peer may not learn of it.
+No vector step changes.
 
 ## Consequences
 
