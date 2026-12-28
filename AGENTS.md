@@ -388,8 +388,8 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
     asks (MUST-26), where smoltcp sends one after such a loss. No vector step
     changes.
 
-M4 (refinement against RFC 9293, ADR 0017, #94) is under way, in six
-slices, each its own PR into `main`. Fixes M4 finds in the engine have an
+M4 (refinement against RFC 9293, ADR 0017, #94) was built in six slices,
+each its own PR or PRs into `main`. Fixes M4 finds in the engine have an
 issue and a PR of their own (ADR 0013). The first four slices were built
 on an `m4` branch, merged in #126 and since deleted.
 
@@ -485,24 +485,32 @@ on an `m4` branch, merged in #126 and since deleted.
    `checkAck` refuses). `Socket.Linked` is the relation without the invariants,
    which hold between steps but not between a step's phases.
 
-6. Under way: sending and the timers, in two PRs. The first adds two step
+6. Merged: sending and the timers, in two PRs. The first adds two step
    invariants, `closeTimerMatchesState` and `probeTimerMatchesWindow`
    (`Smollet.TCP.Invariants.Timers`), as the theorems are false of sockets that
    break them, though the engine reaches none. It has `refines_prepare`
    (`Smollet.TCP.Refinement.Timers`), for the timers. `prepare_fst_when` says
    what `prepare` does to a socket. Neither the engine nor the spec changes.
+   A fix came before it (#177), as the theorem was false of the engine. The
+   second PR, again with no change to either, has `refines_dispatch`
+   (`Smollet.TCP.Refinement.Dispatch`), and `Socket.refines` and
+   `Socket.refines_new` (`Smollet.TCP.Refinement.Simulation`), which are M4's
+   headline theorems. Under it are `Smollet.TCP.Refinement.Sent`, what
+   `prepare` says of the segment it builds, and `Smollet.Spec.Send`, the
+   successors of the spec's `emitAck`. `Socket.refines` takes the two
+   hypotheses of `refines_process`.
 
 `Tests/Random.lean` follows made-up traces through the spec, and lists each
 departure not settled yet with a repair that explains it. A fix, or a new
 relaxation, removes its entry there. Run it at length before beginning a
 proof: `SMOLLET_RANDOM=20 lake test`.
 
-Next: the second PR of slice 6, `dispatch`, and then `Socket.refines`,
-which is to take the two hypotheses of `refines_process`. The spec follows all 835
-vector steps in each set that start from a socket that keeps the invariants, and
-every step of the random traces. No departure is left to settle: the last was
-#150, where the spec refused a SYN,ACK sent again after an ACK with a scaled
-window.
+A change to the engine or the spec now has to keep `Socket.refines`. When a proof
+under it fails, look for a socket that shows the change wrong before changing the
+proof. The spec follows all 835 vector steps in each set that start from a socket
+that keeps the invariants, and every step of the random traces. No departure is
+left to settle: the last was #150, where the spec refused a SYN,ACK sent again
+after an ACK with a scaled window.
 
 Update this section when a slice or milestone merges.
 

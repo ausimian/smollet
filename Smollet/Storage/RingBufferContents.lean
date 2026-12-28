@@ -104,6 +104,53 @@ theorem getElem?_contents {b : RingBuffer} (h : b.wellFormed) (i : Nat) :
       simp only [List.length_take, List.length_drop, hcap]
       omega
 
+/-- Reading queued bytes gives them as a list, in one piece or two. -/
+theorem bytes_readAllocated {b : RingBuffer} (h : b.wellFormed) {off n : Nat}
+    (hn : off + n ≤ b.len) : (b.readAllocated off n).bytes = (b.contents.bytes.drop off).take n := by
+  have hlen := len_le_capacity h
+  have hcap : b.storage.bytes.length = b.capacity := by simp [capacity]
+  by_cases h0 : b.capacity = 0
+  · have h1 : n = 0 := by omega
+    have h2 : off = 0 := by omega
+    have h3 : b.len = 0 := by omega
+    simp [h1, h2, readAllocated, getAllocated, h3, ByteArray.bytes]
+  have hr := ((wellFormed_iff b).mp h).2.2 h0
+  have hor : ∀ i, i ≤ b.capacity → b.readAt + i < b.capacity ∧ b.getIdx i = b.readAt + i ∨
+      b.capacity ≤ b.readAt + i ∧ b.getIdx i = b.readAt + i - b.capacity := by
+    intro i hi
+    rw [getIdx_eq h hi h0]
+    split <;> omega
+  have hidx := hor off (by omega)
+  have s1 : (b.getAllocated off n).size = min n (b.capacity - b.getIdx off) := by
+    rw [← ByteArray.length_bytes, bytes_getAllocated, ite_eq_right (by omega)]
+    simp only [List.length_take, List.length_drop, hcap]
+    omega
+  refine List.ext_getElem? fun i => ?_
+  simp only [readAllocated, ByteArray.bytes_append, List.getElem?_append, ByteArray.length_bytes,
+    s1, List.getElem?_take, List.getElem?_drop, getElem?_contents h]
+  simp only [bytes_getAllocated, show ¬off > b.len by omega, ↓reduceIte]
+  by_cases hi : i < n
+  · have hii := hor (off + i) (by omega)
+    simp only [hi, ↓reduceIte, show off + i < b.len by omega]
+    by_cases hw : i < b.capacity - b.getIdx off
+    · rw [ite_eq_left (by omega), List.getElem?_take, ite_eq_left (by omega), List.getElem?_drop]
+      congr 1
+      omega
+    · have hm : min n (b.capacity - b.getIdx off) = b.capacity - b.getIdx off := by omega
+      have hg : b.getIdx (off + (b.capacity - b.getIdx off)) = 0 := by
+        have := hor (off + (b.capacity - b.getIdx off)) (by omega)
+        omega
+      rw [ite_eq_right (by omega), hm, ite_eq_right (by omega), hg, List.drop_zero,
+        List.getElem?_take, ite_eq_left (by omega)]
+      congr 1
+      omega
+  · simp only [hi, ↓reduceIte, show ¬i < min n (b.capacity - b.getIdx off) by omega]
+    split
+    · simp
+    · rw [List.getElem?_eq_none]
+      simp only [List.length_take, List.length_drop, hcap]
+      omega
+
 theorem length_contents {b : RingBuffer} (h : b.wellFormed) : b.contents.bytes.length = b.len := by
   have hlen := len_le_capacity h
   have key (i : Nat) : i < b.contents.bytes.length ↔ i < b.len := by

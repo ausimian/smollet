@@ -132,17 +132,16 @@ sent inside the window, but for a zero-window probe's byte. It holds a fast
 retransmission to that too: past the window, one sends only what was sent
 before (#140).
 
-**The receive window's edge moves right only, proved of an ACK of RCV.NXT and of
-the replies `process` sends.** RFC 7323 §2.4 asks that data an earlier ACK allowed
+**The receive window's edge moves right only, proved of every ACK the engine
+sends.** RFC 7323 §2.4 asks that data an earlier ACK allowed
 still be taken (#100). `Socket.edgeAfter_rcvNxt` proves that an ACK of RCV.NXT
 leaves the furthest edge advertised, from a socket that keeps the invariants. When
 data fills a hole, `receive` answers with an ACK in the middle of the step, and
 there it also needs the data held to lie before the edge, which `heldBeforeEdge`
 says. `Socket.refines_process` covers that ACK as the spec states it: the window it
 offers moves the edge back by less than a unit of the window field, and the
-socket's RCV.NXT and window are the spec's afterwards. The ACKs that `dispatch`
-sends are left to slice 6. Until then the refinement check compares the edge after
-each.
+socket's RCV.NXT and window are the spec's afterwards. `Socket.refines_dispatch`
+does the same for the ACKs that `dispatch` sends.
 
 **What the invariants do not cover.** They are about the engine's arithmetic
 and bookkeeping, not a functional specification. Rewinding SND.NXT on a fast
@@ -189,7 +188,7 @@ at least one range (`0 < assembler.capacity`). With room for none, the assembler
 refuses even the text at RCV.NXT, which the spec does not allow. No invariant says
 so, as `Assembler.wellFormed` allows a capacity of 0 with nothing held.
 
-**Left for `Socket.refines` to assume.** Two hypotheses are about how the socket
+**What `Socket.refines` assumes.** Two hypotheses are about how the socket
 was made, and no step changes either:
 
 - The transmit buffer holds at most 2³⁰ bytes. `Stack.new` enforces it, and
@@ -210,10 +209,16 @@ covers the user timeout, the end of TIME-WAIT, a connection whose address has go
 and a retransmission set up, of which the spec sees nothing. It says nothing of the
 segment `prepare` builds.
 
-**Not yet proved: sending**, that is `dispatch`, and so `Socket.refines` itself. The theorems above start from a socket that refines a TCB,
-and until `dispatch` is proved to keep `Refines`, only the check says that a
-connection's sockets do. One case is ADR 0025's: that nothing is received before
-ESTABLISHED.
+**Proved: sending.** `Smollet.TCP.Refinement.Dispatch` has `refines_dispatch`: the
+spec follows the timers, and the segment that `dispatch` sends if there is one, to a
+TCB the next socket refines. `emit_connected` is its largest part. Every keep-alive,
+plain ACK, piece of text and FIN sent once connected is one the spec allows.
+
+**Proved: every step.** `Smollet.TCP.Refinement.Simulation` has `Socket.refines`,
+which puts all of these together for any `Socket.LStep`, and `Socket.refines_new`,
+which relates a new socket to the initial TCB. So every socket that a run of steps
+reaches from `Socket.new` refines a TCB that the spec reaches by the labels of the
+run. That is by induction on the run, which is not stated as a theorem.
 
 `lake test` checks the refinement over both vector sets
 (`Tests/Refinement.lean`). Every engine
@@ -229,7 +234,8 @@ ADR 0027), and twenty-three are fixed (#98, #99, #100, #102, #103, #105,
 #106, #107, #112, #113, #115, #116, #119, #120, #128, #129, #130, #134,
 #140, #148, #151, #152, #153).
 
-The check is weaker than a proof. Of the steps followed, 242
+The check is weaker than the proof, which it came before. It still tests what the
+proof does not: that each relaxation is needed. Of the steps followed, 242
 in each set show no label, and most runs between seeds are a step or
 none. `Tests/Refinement.lean` labels the vector steps by hand, as
 `Socket.LStep` labels them, which nothing but inspection ties together.

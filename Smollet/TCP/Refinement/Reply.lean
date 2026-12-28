@@ -139,6 +139,39 @@ theorem Linked.ackReply (h : Linked s t) (hs : s.synReceived = true) (hr : RoomO
         (Nat.lt_of_le_of_lt (Nat.le_trans this h14) (by decide)) hr.small hr.window).symm
     rcvWndListen := fun hx => absurd hx hl }
 
+/-- An ACK alone goes at SND.NXT, or before a zero-window probe's octet
+(ADR 0026). -/
+theorem Linked.ackSeq_ok (h : Linked s t) (hs : s.synReceived = true) :
+    s.ackSeq = s.sndMax ∨ kept.contains .ackBeforeProbe = true ∧ t.state.synchronized = true ∧
+      t.sndWnd = some 0 ∧ s.sndMax = s.localSeqNo.add 1 ∧ s.ackSeq = s.localSeqNo ∧
+      t.synAcked = true := by
+  obtain ⟨hc, hl, hss⟩ := ne_of_synReceived hs
+  by_cases hp : s.probeOutstanding = true
+  · simp only [ackSeq, hp, ↓reduceIte]
+    simp only [probeOutstanding, Bool.and_eq_true, bne_iff_ne, ne_eq, beq_iff_eq] at hp
+    obtain ⟨⟨⟨-, hnr⟩, hw⟩, hn⟩ := hp
+    have hack : s.synAcked = true := by cases hq : s.state <;> simp_all [Socket.synAcked]
+    have hsync : t.state.synchronized = true := by
+      rw [h.state]; cases hq : s.state <;> simp_all [State.toSpec, Spec.State.synchronized]
+    have hwnd : t.sndWnd = some 0 := by
+      have := h.sndWnd
+      split at this
+      · rename_i w heq; rw [heq, this.1, hw]
+      · simp_all
+    have hsend := h.sending hc hl
+    rw [hn] at hsend ⊢
+    have hd := SeqNum.dist_lt s.localSeqNo s.remoteLastSeq
+    have e := SeqNum.add_dist s.localSeqNo s.remoteLastSeq
+    generalize SeqNum.dist s.localSeqNo s.remoteLastSeq = d at hd e
+    rw [← e] at hsend ⊢
+    simp only [SeqNum.sle_iff_dist, SeqNum.dist_self_add, SeqNum.dist_add_add] at hsend
+    rcases (show d = 0 ∨ d = 1 by omega) with rfl | rfl
+    · exact .inr ⟨by decide, hsync, hwnd, rfl, SeqNum.add_zero _, by
+        rw [h.synAcked hc hl, hack]⟩
+    · exact .inl rfl
+  · left
+    simp [ackSeq, hp]
+
 /-- An ACK once the peer's SYN is received, and ours has gone, is one the spec
 allows. After a zero-window probe it may lie before the probe's octet
 (ADR 0026). -/
@@ -175,32 +208,7 @@ theorem step_ackReply (h : Linked s t) (hs : s.synReceived = true) (hr : RoomOk 
     refine Tcb.mem_emitAck ?_ rfl rfl hempty rfl ?_ (by rw [hshift]; exact hadv)
     · rw [h.rcvNxt hc hl]; rfl
     · rw [(h.sndNxt hc hl).1, h.sndUna hc hl]
-      change s.ackSeq = _ ∨ _ ∧ _ ∧ _ ∧ _ ∧ s.ackSeq = _ ∧ _
-      by_cases hp : s.probeOutstanding = true
-      · simp only [ackSeq, hp, ↓reduceIte]
-        simp only [probeOutstanding, Bool.and_eq_true, bne_iff_ne, ne_eq, beq_iff_eq] at hp
-        obtain ⟨⟨⟨-, hnr⟩, hw⟩, hn⟩ := hp
-        have hack : s.synAcked = true := by cases hq : s.state <;> simp_all [synAcked]
-        have hsync : t.state.synchronized = true := by
-          rw [h.state]; cases hq : s.state <;> simp_all [State.toSpec, Spec.State.synchronized]
-        have hwnd : t.sndWnd = some 0 := by
-          have := h.sndWnd
-          split at this
-          · rename_i w heq; rw [heq, this.1, hw]
-          · simp_all
-        have hsend := h.sending hc hl
-        rw [hn] at hsend ⊢
-        have hd := SeqNum.dist_lt s.localSeqNo s.remoteLastSeq
-        have e := SeqNum.add_dist s.localSeqNo s.remoteLastSeq
-        generalize SeqNum.dist s.localSeqNo s.remoteLastSeq = d at hd e
-        rw [← e] at hsend ⊢
-        simp only [SeqNum.sle_iff_dist, SeqNum.dist_self_add, SeqNum.dist_add_add] at hsend
-        rcases (show d = 0 ∨ d = 1 by omega) with rfl | rfl
-        · exact .inr ⟨by decide, hsync, hwnd, rfl, SeqNum.add_zero _, by
-            rw [h.synAcked hc hl, hack]⟩
-        · exact .inl rfl
-      · left
-        simp [ackSeq, hp]
+      exact h.ackSeq_ok hs
   have hst : t.emit kept (Packet.toSpec ((s.ackReply cx src dst repr).2.get rfl)).seg =
       t.emitAck kept (Spec.Seg.ofRepr ((s.ackReply cx src dst repr).2.get rfl).segment) := by
     have h1 := h.state

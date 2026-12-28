@@ -50,6 +50,7 @@ import Smollet.Spec.Rfc9293
 import Smollet.Spec.OfRepr
 import Smollet.Spec.Calls
 import Smollet.Spec.Arrive
+import Smollet.Spec.Send
 import Smollet.TCP.LStep
 import Smollet.TCP.Refinement
 import Smollet.TCP.Refinement.Parts
@@ -63,3 +64,6 @@ import Smollet.TCP.Refinement.Taken
 import Smollet.TCP.Refinement.Dropped
 import Smollet.TCP.Refinement.ArriveConnected
 import Smollet.TCP.Refinement.Timers
+import Smollet.TCP.Refinement.Sent
+import Smollet.TCP.Refinement.Dispatch
+import Smollet.TCP.Refinement.Simulation
