@@ -333,7 +333,7 @@ def resumeAfterSyn (s : Socket) (repr : TcpRepr) : SeqNum :=
 
 /-- Validate the segment against the state and make the transition. -/
 def transition (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr)
-    (control : Control) (ackLen : Nat) (ackOfFin : Bool) : Except Outcome Socket :=
+    (control : Control) (ackOfFin : Bool) : Except Outcome Socket :=
   let finReceived (s : Socket) : Socket :=
     { s with remoteSeqNo := s.remoteSeqNo.add 1, rxFinReceived := true }
   let timeWait (s : Socket) : Socket :=
@@ -400,11 +400,8 @@ def transition (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr)
   | .closeWait, .none => pure s
   | .lastAck, .none =>
     -- Forget the peer once our FIN is acknowledged, or we would send it an RST.
-    if ackOfFin then pure { s with state := .closed, tuple := none }
-    -- A duplicate ACK: RFC 9293 asks for a challenge ACK.
-    else if ackLen == 0 then throw (s.challengeAckReply cx src dst repr)
-    -- A partial ACK advances SND.UNA as usual.
-    else pure s
+    -- Any other ACK is taken as usual: data can still be queued before our FIN.
+    pure (if ackOfFin then { s with state := .closed, tuple := none } else s)
   | _, _ => throw (s, none)
 
 /-- The segment's ACK, unless it lies below SND.UNA: an old duplicate, which
@@ -568,6 +565,17 @@ def finInOrder (s : Socket) (repr : TcpRepr) (payload : ByteArray) (offset : Nat
     | .error _ => 0
   repr.seqNumber.add repr.payload.size == next.add queued
 
+/-- Whether the segment is one that smoltcp answers with a challenge ACK in
+LAST-ACK: an ACK of nothing new. smoltcp says that RFC 9293 §3.10.7.4 asks for
+the reply, but it does not: a duplicate ACK "can be ignored". The RFC leaves it
+open, so it is kept (ADR 0013).
+
+smoltcp ends processing there, and so ignores the window of such a segment and
+never counts it as a duplicate ACK. Data queued before our FIN then waits for a
+zero-window probe although the peer has opened its window (#113). -/
+def challengedInLastAck (s : Socket) (acked : Acked) : Bool :=
+  s.state == .lastAck && acked.len == 0 && !acked.ofFin
+
 /-- The phases of `process` in order. A phase that ends processing early
 throws its outcome. -/
 def processPhases (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr) :
@@ -580,8 +588,11 @@ def processPhases (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr
   let control := repr.control.quashPsh
   let control := if control == .fin && !s.finInOrder repr payload offset then .none
     else control
-  let s ← s.transition cx src dst repr control acked.len acked.ofFin
+  let challenged := s.challengedInLastAck acked
+  let s ← s.transition cx src dst repr control acked.ofFin
   let s := (s.takeAck cx repr acked.len).updateTimers cx repr acked.len acked.all
+  -- After the peer's FIN there is no text to receive.
+  if challenged then return s.challengeAckReply cx src dst repr
   return s.receive cx src dst repr payload offset
 
 /-- Process a segment from `src` to `dst` that the socket `accepts`,

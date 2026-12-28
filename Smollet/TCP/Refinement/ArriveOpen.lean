@@ -101,7 +101,7 @@ a FIN. -/
 theorem process_of_transition {o : Outcome} (hs : s.state = .listen ∨ s.state = .synSent)
     (h : s.checkAck cx src dst repr = .ok ())
     (ht : ∀ c, c = repr.control.quashPsh ∨ repr.control = .fin ∧ c = .none →
-      s.transition cx src dst repr c (s.ackedBy repr).len (s.ackedBy repr).ofFin = .error o) :
+      s.transition cx src dst repr c (s.ackedBy repr).ofFin = .error o) :
     s.process cx src dst repr = o := by
   simp only [process, processPhases, h, bind, Except.bind, trimToWindow_open hs]
   rw [ht]
@@ -115,10 +115,12 @@ theorem process_of_transition {o : Outcome} (hs : s.state = .listen ∨ s.state 
 theorem process_of_syn {s' : Socket} (hs : s.state = .listen ∨ s.state = .synSent)
     (hc : repr.control = .syn) (h : s.checkAck cx src dst repr = .ok ())
     (h0 : (s.ackedBy repr).len = 0)
-    (ht : s.transition cx src dst repr .syn 0 (s.ackedBy repr).ofFin = .ok s') :
+    (ht : s.transition cx src dst repr .syn (s.ackedBy repr).ofFin = .ok s') :
     s.process cx src dst repr = (s'.takeSyn cx repr (s.ackedBy repr).all, none) := by
+  have hl : s.challengedInLastAck (s.ackedBy repr) = false := by
+    rcases hs with hs | hs <;> simp [challengedInLastAck, hs]
   simp [process, processPhases, h, bind, Except.bind, trimToWindow_open hs, hc, Control.quashPsh,
-    h0, ht, takeSyn, receive, pure, Except.pure]
+    h0, ht, hl, takeSyn, receive, pure, Except.pure]
 
 /-! ## LISTEN (§3.10.7.2) -/
 
@@ -382,7 +384,7 @@ theorem refines_synSent_syn (h : RelatedParts s t) (hs : s.state = .synSent)
     (hr : repr.received = true) (hc : repr.control = .syn)
     (ha : ∀ a, repr.ackNumber = some a → s.acksSyn a = true)
     {s1 r : Socket} {all fin : Bool}
-    (ht : s.transition cx src dst repr .syn 0 fin = .ok s1) (hrs : r = s1.takeSyn cx repr all)
+    (ht : s.transition cx src dst repr .syn fin = .ok s1) (hrs : r = s1.takeSyn cx repr all)
     (hi : r.invariants.all (·.2) = true) :
     RelatedParts r
       ({ t.synInSynSent kept (.ofRepr src dst repr) with

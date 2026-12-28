@@ -35,6 +35,11 @@ variable {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpRepr}
     (s.takeAck cx repr n).tupleMatchesState = s.tupleMatchesState := by
   simp [tupleMatchesState]
 
+@[simp] theorem challengeAckReply_tupleMatchesState :
+    (s.challengeAckReply cx src dst repr).1.tupleMatchesState = s.tupleMatchesState := by
+  rw [challengeAckReply_fst]
+  split <;> simp [ackReply_fst, tupleMatchesState]
+
 @[simp] theorem receive_finMatchesState {payload : ByteArray} {offset : Nat} :
     (s.receive cx src dst repr payload offset).1.finMatchesState = s.finMatchesState := by
   simp [finMatchesState]
@@ -47,22 +52,27 @@ variable {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpRepr}
     (s.takeAck cx repr n).finMatchesState = s.finMatchesState := by
   simp [finMatchesState]
 
+@[simp] theorem challengeAckReply_finMatchesState :
+    (s.challengeAckReply cx src dst repr).1.finMatchesState = s.finMatchesState := by
+  rw [challengeAckReply_fst]
+  split <;> simp [ackReply_fst, finMatchesState]
+
 end
 
 /-! ## `tupleMatchesState` -/
 
 theorem transition_tupleMatchesState (s : Socket) (cx : Context) (src dst : IPAddr)
-    (repr : TcpRepr) (control : Control) (ackLen : Nat) (ackOfFin : Bool) :
-    ⦃ s.tupleMatchesState = true ⦄ s.transition cx src dst repr control ackLen ackOfFin
+    (repr : TcpRepr) (control : Control) (ackOfFin : Bool) :
+    ⦃ s.tupleMatchesState = true ⦄ s.transition cx src dst repr control ackOfFin
       ⦃ fun s' => s'.tupleMatchesState = true; fun o => o.1.tupleMatchesState = true ⦄ := by
   constructor
   intro h
   rw [Except.wp_apply_eq]
   unfold transition
-  cases ackOfFin <;> by_cases hp : s.listenEndpoint.port = 0 <;> by_cases ha : ackLen = 0 <;>
+  cases ackOfFin <;> by_cases hp : s.listenEndpoint.port = 0 <;>
     cases hk : repr.ackNumber.isSome <;> cases hq : s.closeQueued <;> split <;>
     simp_all [Lean.Order.pushExcept, throw, throwThe, MonadExceptOf.throw, pure, Except.pure,
-      tupleMatchesState, challengeAckReply_fst, ackReply_fst, state_ite, tuple_ite, takeSynOptions]
+      tupleMatchesState, takeSynOptions]
 
 theorem process_tupleMatchesState {s : Socket} {cx : Context} {src dst : IPAddr}
     {repr : TcpRepr} (h : s.tupleMatchesState) :
@@ -70,7 +80,7 @@ theorem process_tupleMatchesState {s : Socket} {cx : Context} {src dst : IPAddr}
   apply process_of_wp (fun o => o.1.tupleMatchesState)
   vcgen [processPhases, checkAck, trimToWindow, transition_tupleMatchesState]
   all_goals try simp +zetaDelta only [receive_tupleMatchesState, updateTimers_tupleMatchesState,
-    takeAck_tupleMatchesState, challengeAckReply_fst, ackReply_fst,
+    takeAck_tupleMatchesState, challengeAckReply_tupleMatchesState, ackReply_fst,
     apply_ite tupleMatchesState]
   all_goals first | assumption | (simp +zetaDelta only [tupleMatchesState, state_ite, tuple_ite,
     listenEndpoint_ite, ite_self] at h ⊢; exact h)
@@ -99,18 +109,17 @@ theorem prepare_tupleMatchesState {s : Socket} {cx : Context} (h : s.tupleMatche
 /-! ## `finMatchesState` -/
 
 theorem transition_finMatchesState (s : Socket) (cx : Context) (src dst : IPAddr)
-    (repr : TcpRepr) (control : Control) (ackLen : Nat) (ackOfFin : Bool) :
-    ⦃ s.finMatchesState = true ⦄ s.transition cx src dst repr control ackLen ackOfFin
+    (repr : TcpRepr) (control : Control) (ackOfFin : Bool) :
+    ⦃ s.finMatchesState = true ⦄ s.transition cx src dst repr control ackOfFin
       ⦃ fun s' => s'.finMatchesState = true; fun o => o.1.finMatchesState = true ⦄ := by
   constructor
   intro h
   rw [Except.wp_apply_eq]
   unfold transition
-  cases ackOfFin <;> by_cases hp : s.listenEndpoint.port = 0 <;> by_cases ha : ackLen = 0 <;>
+  cases ackOfFin <;> by_cases hp : s.listenEndpoint.port = 0 <;>
     cases hk : repr.ackNumber.isSome <;> cases hq : s.closeQueued <;> split <;>
     simp_all [Lean.Order.pushExcept, throw, throwThe, MonadExceptOf.throw, pure, Except.pure,
-      finMatchesState, challengeAckReply_fst, ackReply_fst, state_ite, rxFinReceived_ite,
-      takeSynOptions]
+      finMatchesState, takeSynOptions]
 
 theorem process_finMatchesState {s : Socket} {cx : Context} {src dst : IPAddr}
     {repr : TcpRepr} (h : s.finMatchesState) :
@@ -118,7 +127,7 @@ theorem process_finMatchesState {s : Socket} {cx : Context} {src dst : IPAddr}
   apply process_of_wp (fun o => o.1.finMatchesState)
   vcgen [processPhases, checkAck, trimToWindow, transition_finMatchesState]
   all_goals try simp +zetaDelta only [receive_finMatchesState, updateTimers_finMatchesState,
-    takeAck_finMatchesState, challengeAckReply_fst, ackReply_fst,
+    takeAck_finMatchesState, challengeAckReply_finMatchesState, ackReply_fst,
     apply_ite finMatchesState]
   all_goals first | assumption | (simp +zetaDelta only [finMatchesState, state_ite,
     rxFinReceived_ite, ite_self] at h ⊢; exact h)

@@ -137,7 +137,11 @@ def departures : List Departure :=
        action := some (.dispatch 1020000 (.segment
          { srcPort := 80, dstPort := 49500, control := .psh, seqNumber := ⟨10013⟩,
            ackNumber := some ⟨4294957296⟩, windowLen := 64, payload := "ABCDEF".toUTF8 } 64)
-         true) }]
+         true) }] ++
+    (["test_last_ack_ack_not_of_fin", "test_last_ack_duplicate_ack_challenge_ack"].map fun test =>
+      { set := set.name, test, socket := 0, step := 3, issue := 113,
+        instead := "an ACK of nothing new in LAST-ACK is taken as well as answered",
+        state := Json.mkObj [("local_rx_last_ack", (10001 : Nat))] })
 
 /-- The departures in one vector socket. -/
 def of (set test : String) (socket : Nat) : List Departure :=

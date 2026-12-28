@@ -330,7 +330,7 @@ theorem transition_send {s : Socket} {cx : Context} {src dst : IPAddr} {repr : T
     {c : Control} (hL : s.txBuffer.len ≤ 2 ^ 30) (hb : SendBound s) (hc : CheckOk s repr)
     (hrst : repr.control = .rst → c = .rst) :
     TransSend cx repr (s.ackedBy repr).len
-      (s.transition cx src dst repr c (s.ackedBy repr).len (s.ackedBy repr).ofFin) := by
+      (s.transition cx src dst repr c (s.ackedBy repr).ofFin) := by
   rcases hc with hr | ⟨hs, ha⟩ | ⟨hs, ha⟩ | ⟨hs, ha⟩ | ⟨hs₁, hs₂, hs₃, a, ha, hd | hd⟩
   -- An RST never gets past `transition`.
   · rw [hrst hr]
@@ -418,7 +418,6 @@ theorem transition_send {s : Socket} {cx : Context} {src dst : IPAddr} {repr : T
     all_goals first
       | exact hb
       | exact Or.inl rfl
-      | exact challengeAckReply_sendBound hb
       | exact sendBound_takeAck_old hb ha hd rfl rfl rfl
           (by first
             | exact Or.inl rfl
@@ -447,7 +446,6 @@ theorem transition_send {s : Socket} {cx : Context} {src dst : IPAddr} {repr : T
     all_goals first
       | exact hb
       | exact Or.inl rfl
-      | exact challengeAckReply_sendBound hb
       | (rw [hlen (hcr (by decide))]
          exact sendBound_takeAck hL hb ha hd
            (by simp [hst, controlAllowance, mayHaveSynInFlight, mayHaveFinSent]) rfl rfl rfl
@@ -548,7 +546,7 @@ theorem process_sendBound {s : Socket} {cx : Context} {src dst : IPAddr} {repr :
       clear ht hck hok
       obtain ⟨h', hck', hL'⟩ := hkeep
       have key : ∀ c T, (repr.control = .rst → c = .rst) →
-          s'.transition cx src dst repr c (s'.ackedBy repr).len (s'.ackedBy repr).ofFin = T →
+          s'.transition cx src dst repr c (s'.ackedBy repr).ofFin = T →
           TransSend cx repr (s'.ackedBy repr).len T := by
         intro c T hr hT
         subst hT
@@ -561,11 +559,14 @@ theorem process_sendBound {s : Socket} {cx : Context} {src dst : IPAddr} {repr :
         all_goals
           rename_i htr
           have hk := key _ _ (by intro hr; simp [hr, Control.quashPsh]) htr
-          cases heq
+          -- The challenge ACK in LAST-ACK, or on to `receive`.
+          try split at heq
+          all_goals cases heq
       all_goals simp only [TransSend] at hk
       all_goals first
         | exact hk
         | exact receive_sendBound (updateTimers_sendBound hk)
+        | exact challengeAckReply_sendBound (updateTimers_sendBound hk)
 
 /-! ## Sending -/
 

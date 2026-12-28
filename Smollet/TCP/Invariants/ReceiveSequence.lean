@@ -417,10 +417,9 @@ def TransitionKeeps (off n : Nat) : Except Outcome Socket → Prop
   | .error o => o.1.receiveSequence
 
 theorem transition_receiveSequence {s : Socket} {cx : Context} {src dst : IPAddr}
-    {repr : TcpRepr} {control : Control} {ackLen : Nat} {ackOfFin : Bool} {off n : Nat}
-    (hw : s.remoteWinShift ≤ 14) (h : s.receiveSequence) (hf : s.finMatchesState)
-    (hfit : RecvFits s off n) :
-    TransitionKeeps off n (s.transition cx src dst repr control ackLen ackOfFin) := by
+    {repr : TcpRepr} {control : Control} {ackOfFin : Bool} {off n : Nat}
+    (h : s.receiveSequence) (hf : s.finMatchesState) (hfit : RecvFits s off n) :
+    TransitionKeeps off n (s.transition cx src dst repr control ackOfFin) := by
   unfold transition
   split
   all_goals simp only [pure, Except.pure, throw, throwThe, MonadExceptOf.throw]
@@ -429,7 +428,6 @@ theorem transition_receiveSequence {s : Socket} {cx : Context} {src dst : IPAddr
   all_goals first
     | exact h
     | exact ⟨h, hfit⟩
-    | exact challengeAckReply_receiveSequence hw h
     | exact recvSeq_of_state h (by simp) rfl rfl rfl rfl rfl
     | exact recv_of_state h hfit (by simp) (by simp) rfl rfl rfl rfl rfl
     | exact recv_of_fin h hfit (by unfold finMatchesState at hf; split at hf <;> simp_all)
@@ -465,9 +463,9 @@ def OkShift : Except Outcome Socket → Prop
   | .error _ => True
 
 theorem transition_remoteWinShift {s : Socket} {cx : Context} {src dst : IPAddr}
-    {repr : TcpRepr} {control : Control} {ackLen : Nat} {ackOfFin : Bool}
+    {repr : TcpRepr} {control : Control} {ackOfFin : Bool}
     (hw : s.remoteWinShift ≤ 14) :
-    OkShift (s.transition cx src dst repr control ackLen ackOfFin) := by
+    OkShift (s.transition cx src dst repr control ackOfFin) := by
   unfold transition
   split
   all_goals simp only [pure, Except.pure, throw, throwThe, MonadExceptOf.throw]
@@ -519,11 +517,10 @@ theorem process_receiveSequence {s : Socket} {cx : Context} {src dst : IPAddr}
         · exact ⟨h, hf, hw, hfit⟩
       clear hs' hfit
       obtain ⟨h', hf', hw', hfit'⟩ := hkeep
-      have key : ∀ c T, s'.transition cx src dst repr c (s'.ackedBy repr).len
-          (s'.ackedBy repr).ofFin = T → TransitionKeeps off p.size T ∧ OkShift T := by
+      have key : ∀ c T, s'.transition cx src dst repr c (s'.ackedBy repr).ofFin = T → TransitionKeeps off p.size T ∧ OkShift T := by
         intro c T hT
         subst hT
-        exact ⟨transition_receiveSequence hw' h' hf' hfit', transition_remoteWinShift hw'⟩
+        exact ⟨transition_receiveSequence h' hf' hfit', transition_remoteWinShift hw'⟩
       simp only [bind, Except.bind, pure, Except.pure]
       split
       all_goals
@@ -532,12 +529,15 @@ theorem process_receiveSequence {s : Socket} {cx : Context} {src dst : IPAddr}
         all_goals
           rename_i htr
           obtain ⟨hk, hk'⟩ := key _ _ htr
-          cases heq
+          -- The challenge ACK in LAST-ACK, or on to `receive`.
+          try split at heq
+          all_goals cases heq
       all_goals simp only [TransitionKeeps, OkShift] at hk hk'
       all_goals first
         | exact hk
         | exact receive_receiveSequence (by simpa using hk') (by simpa using hk.1)
             (by simpa using hk.2)
+        | exact challengeAckReply_receiveSequence (by simpa using hk') (by simpa using hk.1)
 
 /-! ## Sending -/
 

@@ -226,6 +226,13 @@
   when less than that was in flight, three duplicate ACKs sent data the peer
   had no room for. What was sent before still goes again whatever the
   window.
+- In LAST-ACK an ACK of nothing new is taken as in any other state, as RFC
+  9293 asks: its window is used, and it counts as a duplicate. smoltcp
+  0.14.0 only answers it, so when a peer with a full buffer opened its
+  window, data still queued before our FIN waited for a zero-window probe,
+  about a second; a smaller window was ignored and could be sent past; and
+  data or a FIN that was lost went again only when the retransmission
+  timer ran out. The ACK is still answered.
 - A segment whose ACK is older than one already taken keeps its data: the
   ACK is ignored and the data received, as RFC 9293 asks. smoltcp 0.14.0
   drops the segment, so when both ends were sending and segments were
