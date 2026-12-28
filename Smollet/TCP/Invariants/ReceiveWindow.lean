@@ -350,7 +350,7 @@ theorem receive_fits {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpR
   rcases hfit with hz | ⟨hss, -, hfit⟩
   · exact absurd hz hsize
   split
-  · exact ⟨hadv, id⟩
+  · exact ⟨ackReply_advertisedFits .., id⟩
   rename_i assembler contigLen hok
   have hreach := Assembler.addThenRemoveFront_reach hok
   have hrx := RingBuffer.len_writeUnallocated s.rxBuffer offset payload

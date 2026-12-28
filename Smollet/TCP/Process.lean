@@ -596,8 +596,11 @@ def receive (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr)
   else
     let assemblerWasEmpty := s.assembler.isEmpty
     match s.assembler.addThenRemoveFront offset payload.size with
-    -- Too many holes: drop the data, keeping the ACK processing.
-    | .error _ => (s, none)
+    -- Too many holes: drop the data, keeping the ACK processing. RFC 5681 (4.2):
+    -- "the receiver SHOULD send an immediate duplicate ACK when it receives a
+    -- data segment above a gap in the sequence space". smoltcp sends nothing
+    -- (#167).
+    | .error _ => s.ackReply cx src dst repr
     | .ok (assembler, contigLen) =>
       let (rx, _) := s.rxBuffer.writeUnallocated offset payload
       let rx := if contigLen != 0 then rx.enqueueUnallocated contigLen else rx

@@ -805,6 +805,10 @@ def witnesses : List Witness := [
     actions := accepted ++ [seg 0 .psh 1005 (some 10001) "ef", seg 0 .fin 1001 (some 10001) "abcd",
       dispatch 20]
     rejects := none },
+  { name := "text past a gap is answered when the assembler has no room for it (#167)"
+    actions := accepted ++ [1003, 1005, 1007, 1009, 1011].map (seg 0 .psh · (some 10001) "x") ++
+      [seg 0 .psh 1001 (some 10001) "ab", dispatch 20, recvSlice 20 8]
+    rejects := none },
   { name := "a second FIN after more text in CLOSE-WAIT is ignored, its ACK taken (#151)"
     actions := accepted ++ [seg 0 .fin 1001 (some 10001), sendText 0 "abc", dispatch 0,
       seg 0 .fin 1002 (some 10004) "xy"]

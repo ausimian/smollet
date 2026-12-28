@@ -227,7 +227,7 @@ theorem receive_frame (payload : ByteArray) (offset : Nat) :
   split
   · simp
   · split
-    · simp
+    · simp [ackReply]
     · rename_i assembler contigLen _
       have hw := RingBuffer.wellFormed_writeUnallocated (b := s.rxBuffer) (offset := offset)
         (data := payload)
