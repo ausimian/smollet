@@ -30,6 +30,10 @@ outstanding, and our SYN sent again offers the same window scale; an RST is
 tested by its sequence number alone (#128); and our FIN counts against the
 peer's window (#130) (below).
 
+Amended before M4's fifth slice: a FIN just past the receive window is taken, as
+a relaxation (ADR 0027), and `Refines` lets RCV.NXT pass the window's edge for it
+(below).
+
 Names below marked *proposed* do not exist yet: M4's slices add them.
 
 ## Context
@@ -294,6 +298,8 @@ in the same way:
   change "from passive to active".
 - **An ACK after a zero-window probe goes before the probe's octet** (ADR
   0026), where §3.10.7.4 sends it at SND.NXT.
+- **A FIN just past the receive window is taken** (ADR 0027), where
+  §3.10.7.4 refuses its segment or trims it off.
 - **SEND and RECEIVE are refused before ESTABLISHED** (ADR 0025), where
   §3.10.2 and §3.10.3 queue them.
 
@@ -462,6 +468,10 @@ over them. The RFC calls its description "a natural way to think about processin
 incoming segments", and gives it no requirement ID. A peer that follows the RFC
 never sends two different octets with one sequence number. So the spec now allows
 a segment to replace the octets it overlaps, all of them or none.
+
+ADR 0027 settled the last departure the vectors showed, a FIN just past a zero
+window. All 835 steps in each set are now followed. `Refines` had asked that
+RCV.NXT not be past the edge advertised, and that condition is gone.
 
 A review of the spec before slice 5 found two clauses of sending that
 allowed too much. Neither was a choice the engine makes.

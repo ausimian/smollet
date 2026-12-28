@@ -249,7 +249,7 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
     (`Socket.finAlone`), where smoltcp measures it by its text and drops
     it; with a zero window it is still refused, and answered with an ACK.
     A FIN just past the window's edge, with no text cut, is taken as before
-    (#94, slice 5). No vector step changes.
+    (ADR 0027). No vector step changes.
 21. Merged: #119. A SYN with no MSS option, or an MSS of 0, sets the
     peer's MSS to the default (`takeMss`), as RFC 9293 §3.7.1 requires
     (MUST-15), where smoltcp keeps what the socket held: a listener that
@@ -435,8 +435,9 @@ departure not settled yet with a repair that explains it. A fix, or a new
 relaxation, removes its entry there. Run it at length before beginning a
 proof: `SMOLLET_RANDOM=20 lake test`.
 
-Next: settle those departures, then slice 5, SEGMENT ARRIVES in the other
-states. Its theorem is false until they are.
+Next: slice 5, SEGMENT ARRIVES in the other states. The departures it meets
+are settled, the last by ADR 0027, and the spec now follows all 835 vector
+steps in each set. One departure is left, #150, which is slice 6's.
 
 Update this section when a slice or milestone merges.
 
@@ -504,6 +505,9 @@ the old one.
 - 0026 (#98): an ACK after a zero-window probe goes before the probe's
   octet, where the RFC sends it at SND.NXT, as a peer that refused the
   octet takes no other; M4's relaxation `ackBeforeProbe`
+- 0027 (#94): the peer's FIN is taken just past the receive window, where
+  the RFC refuses it or trims it off, as Linux, FreeBSD and smoltcp do; M4's
+  relaxation `finPastWindow`
 
 ## Porting from smoltcp
 

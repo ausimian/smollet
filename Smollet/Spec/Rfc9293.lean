@@ -462,6 +462,14 @@ inductive Relaxation where
   probe sent what is outstanding, so an octet or a FIN on which the window
   has since closed counts as well. -/
   | ackBeforeProbe
+  /-- **A FIN just past the receive window is taken** (ADR 0027). Such a FIN
+  is at RCV.NXT + RCV.WND. §3.10.7.4 counts it in the segment's length when it
+  tests the segment (Table 6), and trims it off with whatever else lies
+  "outside the window (including SYN and FIN)". Relaxed, the peer's first FIN
+  is not trimmed off there, and a segment that Table 6 refuses only because of
+  that FIN may be processed. Taking it puts RCV.NXT one past the window
+  advertised, and leaves RCV.WND at 0. -/
+  | finPastWindow
   deriving DecidableEq, Repr, Inhabited
 
 /-- The timeouts of §3.10.8. -/
@@ -924,6 +932,12 @@ def trim (t : Tcb) (seg : Seg) : Trimmed :=
   { off, text := (seg.text.drop skip).take (t.rcvWnd - off),
     fin := seg.fin && t.inWindow finSeq, finSeq }
 
+/-- Whether the segment carries the peer's first FIN just past the window
+(`finPastWindow`). -/
+def finJustPast (t : Tcb) (seg : Seg) : Bool :=
+  seg.fin && (t.state.takesText || t.state == .synReceived) &&
+    (t.trim seg).finSeq == t.rcvNxt.add t.rcvWnd
+
 /-- Whether an RST is valid: "if its sequence number is in the window"
 (§3.5.3), whatever text it carries. At RCV.NXT it is valid with a zero window
 too (MUST-66). -/
@@ -936,19 +950,23 @@ dropped, answered with an ACK. "If the RCV.WND is zero, no
 segments will be acceptable, but special allowance should be made to
 accept valid ACKs, URGs, and RSTs": a segment at RCV.NXT with a zero
 window may be dropped, or processed with its text and FIN trimmed off.
+Relaxed (`finPastWindow`), a segment that would be acceptable without its FIN,
+which lies just past the window, may be dropped or processed.
 
 In TIME-WAIT, a retransmission of the peer's FIN lies before RCV.NXT, and
 is dropped here: "The only thing that can arrive in this state is a
 retransmission of the remote FIN. Acknowledge it, and restart the 2 MSL
 timeout" (fifth step). Dropping it, or any other segment but an RST, may
 restart the time-wait timer or not (the module's note). -/
-def checkSeq (now : Instant) (t : Tcb) (seg : Seg) : List Phase :=
+def checkSeq (rs : List Relaxation) (now : Instant) (t : Tcb) (seg : Seg) : List Phase :=
   let restarted := { t with timeWaitFrom := now }
   let dropped : List Phase :=
     if t.state == .timeWait then [.done restarted, .done t] else [.done t]
   if seg.rst then (if t.rstValid seg then [.more t] else [.done t])
   else if t.acceptable seg then [.more t]
-  else if t.rcvWnd == 0 && seg.seq == t.rcvNxt then dropped ++ [.more t]
+  else if t.rcvWnd == 0 && seg.seq == t.rcvNxt ||
+      rs.contains .finPastWindow && t.finJustPast seg && t.acceptable { seg with fin := false } then
+    dropped ++ [.more t]
   else dropped
 
 /-- Reset the connection: an RST at RCV.NXT, or a SYN in SYN-RECEIVED.
@@ -1182,7 +1200,8 @@ def arriveOther (rs : List Relaxation) (now : Instant) (t : Tcb) (p : Packet) : 
   if rs.contains .resetBadAckInSynReceived && t.state == .synReceived && !seg.rst && badAck then
     [t.owe (p.resetFor (seg.ack.getD ⟨0⟩))] else
   let tr := t.trim seg
-  let ps := t.checkSeq now seg
+  let tr := if rs.contains .finPastWindow && t.finJustPast seg then { tr with fin := true } else tr
+  let ps := t.checkSeq rs now seg
   let ps := andThen ps (checkRst seg)
   let ps := andThen ps (checkSyn seg)
   let ps := andThen ps (checkAck rs now p)
@@ -1307,7 +1326,7 @@ ADR keeps for good. `Socket.refines` (slice 6) is stated against these. -/
 def kept : List Relaxation :=
   [.closeAfterSynAcked, .resetBadAckInSynReceived, .synAckTextDropped, .peerMssFloor,
     .unreadOutlastsClose, .resetOnAbandon, .activeOpenInListenRefused,
-    .callsRefusedBeforeEstablished, .ackBeforeProbe]
+    .callsRefusedBeforeEstablished, .ackBeforeProbe, .finPastWindow]
 
 /-- Every TCB the spec may reach from `t` on `l`, with the relaxations `rs`
 enabled. -/

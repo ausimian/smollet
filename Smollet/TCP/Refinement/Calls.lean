@@ -105,10 +105,7 @@ theorem finQueued (h : RelatedParts s t) (hs : s.state = .established ∨ s.stat
     rcvWnd := fun _ _ => by
       have := h.rcvWnd hc hl
       rw [hw]
-      refine ⟨this.1, .inr ?_⟩
-      rcases this.2 with hx | hx
-      · rcases hs with hs | hs <;> simp [hs] at hx
-      · exact hx
+      exact this
     rcvWndListen := fun hx => by rcases hst with rfl | rfl <;> simp at hx
     received := h.received
     receivedEarly := fun hx => by rcases hst with rfl | rfl <;> simp at hx

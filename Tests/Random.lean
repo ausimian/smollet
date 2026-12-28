@@ -145,16 +145,9 @@ def Case.arrival (c : Case) : Option Spec.Seg :=
     | .arrive p _ => some p.seg
     | _ => none
 
-/-- The socket as the relation reads it. A FIN taken just past the window's
-edge leaves RCV.NXT one past the edge until the next ACK goes, where the
-relation measures the window as nearly 2³². It is 0 (`finPastEdge`). -/
-def settled (s : TCP.Socket) : TCP.Socket :=
-  if s.rxFinReceived && s.advertisedEdge.add 1 == s.rcvNxt then { s with advertisedEdge := s.rcvNxt }
-  else s
-
 /-- The TCB the spec reaches, related to the socket after the step. -/
 def Case.follow (c : Case) : Option Spec.Tcb :=
-  (Spec.followAll Spec.kept (fun t => decide ((settled c.after).Refines (c.finish t))) c.tcb
+  (Spec.followAll Spec.kept (fun t => decide (c.after.Refines (c.finish t))) c.tcb
     c.labels).map c.finish
 
 structure Departure where
@@ -176,18 +169,8 @@ def synAckShrinks : Departure where
     return { c with tcb := { c.tcb with rcvWnd := 65535 }
                     finish := fun t => { c.finish t with rcvWnd := c.tcb.rcvWnd } }
 
-/-- A FIN just past the window's edge, with none of its text cut, is taken. -/
-def finPastEdge : Departure where
-  name := "a FIN just past the window is taken"
-  triage := "to be kept as a relaxation (#94, slice 5)"
-  repair c := do
-    let seg ← c.arrival
-    guard (seg.fin && !c.before.rxFinReceived && c.after.rxFinReceived &&
-      seg.seq.add seg.text.length == c.tcb.rcvNxt.add c.tcb.rcvWnd)
-    return { c with tcb := { c.tcb with rcvWnd := c.tcb.rcvWnd + 1 } }
-
 def departures : List Departure :=
-  [synAckShrinks, finPastEdge]
+  [synAckShrinks]
 
 /-- Up to `n` of `xs` at once, fewest first. -/
 def choices {α : Type} (xs : List α) (n : Nat) : List (List α) :=
@@ -268,7 +251,7 @@ def runTrace (f : Family) (i : Nat) (t : Tally) (fault : TCP.Socket → TCP.Sock
         t := { t with found := ds.foldl (count · ·.name) t.found }
         tcb := tcb'
       | none =>
-        let why := whyRejected Spec.kept (settled c.after) tcb labels
+        let why := whyRejected Spec.kept c.after tcb labels
         if (t.unexplained.lookup why).isNone then
           t := { t with unexplained := t.unexplained ++ [(why, "\n    ".intercalate log.toList)] }
         return t
