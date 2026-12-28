@@ -922,7 +922,8 @@ def resendsFinAfterDuplicateAcks : TestM Unit := do
       (some (.fin, ack, ""))
 
 /-- The peer's FIN is no duplicate ACK (#139): RFC 5681 §2 (c) asks that "the
-SYN and FIN bits are both off". Like text, it starts the count again. smoltcp
+SYN and FIN bits are both off". Nor does it break a run of them: §3.2 takes
+three for a loss "without any intervening ACKs which move SND.UNA". smoltcp
 counts a bare FIN, so that two duplicate ACKs and the FIN are taken for a loss. -/
 def finNoDuplicate : TestM Unit := do
   let .ok (s, _) := finSocket.sendSlice "abc".toUTF8 | check "peer's FIN: send" false
@@ -934,17 +935,18 @@ def finNoDuplicate : TestM Unit := do
   let two := from_ (from_ s .none 1001) .none 1001
   checkEq "peer's FIN: two duplicates" (count two) (.established, 2, false)
   let fin := from_ two .fin 1001
-  checkEq "peer's FIN: taken, and not counted" (count fin) (.closeWait, 0, false)
+  checkEq "peer's FIN: taken, and not counted" (count fin) (.closeWait, 2, false)
   check "peer's FIN: the data does not go again" ((sends fin 20).2.all (·.2.2 != "abc"))
   -- Nor is one that waits for text before it.
   let early := from_ two .fin 1005
-  checkEq "peer's FIN: not taken yet, and not counted" (count early) (.established, 0, false)
-  -- Three duplicates after it are a loss.
-  let dup (s : TCP.Socket) := from_ s .none 1002
-  checkEq "peer's FIN: two duplicates after it" (count (dup (dup fin))) (.closeWait, 2, false)
-  let lost := dup (dup (dup fin))
-  checkEq "peer's FIN: three duplicates after it" (count lost) (.closeWait, 3, true)
+  checkEq "peer's FIN: not taken yet, and not counted" (count early) (.established, 2, false)
+  -- The third duplicate comes after it.
+  let lost := from_ fin .none 1002
+  checkEq "peer's FIN: the third duplicate after it" (count lost) (.closeWait, 3, true)
   checkEq "peer's FIN: then the data goes again" (sends lost 20).2 (some (.psh, 10001, "abc"))
+  -- One that acknowledges new data starts the count again.
+  let (moved, _) := two.process (at_ 10) peer here (seg .fin 1001 (some 10002) .empty)
+  checkEq "peer's FIN: with an ACK of new data" (count moved) (.closeWait, 0, false)
 
 /-- Our FIN goes for the first time only inside the peer's window, or alone as
 the zero-window probe (#130). RFC 9293 §3.4 counts it in the segment's length,
