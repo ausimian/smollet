@@ -34,7 +34,8 @@ theorem process_windowScalesInRange {s : Socket} {cx : Context} {src dst : IPAdd
   apply process_of_wp (fun o => o.1.windowScalesInRange)
   vcgen [processPhases, checkAck, trimToWindow, transition]
   all_goals simp +zetaDelta only [windowScalesInRange, remoteWinShift_ite, remoteWinScale_ite,
-    ite_self, challengeAckReply_fst, ackReply_fst, takeMss_remoteWinShift, takeSynOptions,
+    ite_self, leaveSynReceived_remoteWinShift, leaveSynReceived_remoteWinScale,
+    challengeAckReply_fst, ackReply_fst, takeMss_remoteWinShift, takeSynOptions,
     receive_remoteWinShift, receive_remoteWinScale, updateTimers_remoteWinShift,
     updateTimers_remoteWinScale, takeAck_remoteWinShift, takeAck_remoteWinScale, h₁, h₂, hr,
     decide_true, Bool.and_true]

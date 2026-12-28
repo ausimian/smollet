@@ -319,8 +319,18 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
     a challenge ACK, as RFC 9293 §3.10.7.4 asks (a MUST), where smoltcp
     answers only a SYN,ACK, if it is outside the window or acknowledges
     something not sent. A SYN no longer restarts TIME-WAIT. SYN-RECEIVED is
-    left to #152. The refinement check cannot see this: the spec is about
+    item 34's. The refinement check cannot see this: the spec is about
     safety, so an ACK owed need never go. No vector step changes.
+34. Merged: #152. In SYN-RECEIVED `checkAck` returns a passive open to LISTEN
+    on a SYN in the window (`Socket.leaveSynReceived`, CLOSED if a close is
+    queued), as an RST does and RFC 9293 §3.10.7.4 asks, where smoltcp drops
+    it. Any other SYN there draws a challenge ACK, but for one with no ACK
+    while our SYN,ACK is still to go, which answers it (`ackToTransmit`):
+    after an active open wherever it lies, and otherwise outside the window,
+    as the peer's own SYN is when it comes again. A bad ACK is still reset
+    first (ADR 0019). The spec returned to LISTEN for the peer's own SYN with
+    text that reaches into the window, and no longer does (`checkSyn`). No
+    vector step changes.
 
 M4 (refinement against RFC 9293, ADR 0017, #94) is under way, in six
 slices, each its own PR into `main`. Fixes M4 finds in the engine have an

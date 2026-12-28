@@ -57,6 +57,15 @@ variable {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpRepr}
   rw [challengeAckReply_fst]
   split <;> simp [ackReply_fst, finMatchesState]
 
+theorem leaveSynReceived_tupleMatchesState : s.leaveSynReceived.tupleMatchesState = true := by
+  unfold leaveSynReceived
+  split <;> simp_all [tupleMatchesState]
+
+theorem leaveSynReceived_finMatchesState (hs : s.state = .synReceived)
+    (h : s.finMatchesState = true) : s.leaveSynReceived.finMatchesState = true := by
+  unfold leaveSynReceived
+  split <;> simp_all [finMatchesState]
+
 end
 
 /-! ## `tupleMatchesState` -/
@@ -72,7 +81,7 @@ theorem transition_tupleMatchesState (s : Socket) (cx : Context) (src dst : IPAd
   cases ackOfFin <;> by_cases hp : s.listenEndpoint.port = 0 <;>
     cases hk : repr.ackNumber.isSome <;> cases hq : s.closeQueued <;> split <;>
     simp_all [Lean.Order.pushExcept, throw, throwThe, MonadExceptOf.throw, pure, Except.pure,
-      tupleMatchesState, takeSynOptions]
+      tupleMatchesState, takeSynOptions, leaveSynReceived]
 
 theorem process_tupleMatchesState {s : Socket} {cx : Context} {src dst : IPAddr}
     {repr : TcpRepr} (h : s.tupleMatchesState) :
@@ -82,7 +91,8 @@ theorem process_tupleMatchesState {s : Socket} {cx : Context} {src dst : IPAddr}
   all_goals try simp +zetaDelta only [receive_tupleMatchesState, updateTimers_tupleMatchesState,
     takeAck_tupleMatchesState, challengeAckReply_tupleMatchesState, ackReply_fst,
     apply_ite tupleMatchesState]
-  all_goals first | assumption | (simp +zetaDelta only [tupleMatchesState, state_ite, tuple_ite,
+  all_goals first | assumption | exact leaveSynReceived_tupleMatchesState |
+    (simp +zetaDelta only [tupleMatchesState, state_ite, tuple_ite,
     listenEndpoint_ite, ite_self] at h ⊢; exact h)
 
 /-- `prepare` closes the socket or leaves its state, peer, endpoint and FIN
@@ -119,7 +129,7 @@ theorem transition_finMatchesState (s : Socket) (cx : Context) (src dst : IPAddr
   cases ackOfFin <;> by_cases hp : s.listenEndpoint.port = 0 <;>
     cases hk : repr.ackNumber.isSome <;> cases hq : s.closeQueued <;> split <;>
     simp_all [Lean.Order.pushExcept, throw, throwThe, MonadExceptOf.throw, pure, Except.pure,
-      finMatchesState, takeSynOptions]
+      finMatchesState, takeSynOptions, leaveSynReceived]
 
 theorem process_finMatchesState {s : Socket} {cx : Context} {src dst : IPAddr}
     {repr : TcpRepr} (h : s.finMatchesState) :
@@ -129,7 +139,8 @@ theorem process_finMatchesState {s : Socket} {cx : Context} {src dst : IPAddr}
   all_goals try simp +zetaDelta only [receive_finMatchesState, updateTimers_finMatchesState,
     takeAck_finMatchesState, challengeAckReply_finMatchesState, ackReply_fst,
     apply_ite finMatchesState]
-  all_goals first | assumption | (simp +zetaDelta only [finMatchesState, state_ite,
+  all_goals first | assumption | exact leaveSynReceived_finMatchesState ‹_› h |
+    (simp +zetaDelta only [finMatchesState, state_ite,
     rxFinReceived_ite, ite_self] at h ⊢; exact h)
 
 theorem prepare_finMatchesState {s : Socket} {cx : Context} (h : s.finMatchesState) :

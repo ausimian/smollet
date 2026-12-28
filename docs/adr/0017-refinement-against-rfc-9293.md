@@ -433,6 +433,14 @@ has gone, and in SYN-RECEIVED the peer's is the one its SYN offered, with
 ours 0 if it offered none. The part for SYN-RECEIVED is proved on entry
 here, and slice 5 needs it for the ACK that ends that state.
 
+Before the fifth slice, #152 changed the reading of a SYN in SYN-RECEIVED
+after a passive OPEN. Only one in the window returns the connection to
+LISTEN. The spec had done so for the peer's own SYN too, when it came again
+with text that reaches into the window. The first step's "One could tailor
+actual segments ... by trimming off any portions that lie outside the window
+(including SYN and FIN)" lets such a SYN be trimmed off and the rest
+processed, or the segment be dropped, as the engine does. Either is allowed.
+
 A review of the spec before slice 5 found two clauses of sending that
 allowed too much. Neither was a choice the engine makes.
 

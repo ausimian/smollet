@@ -229,6 +229,13 @@
   answer, and its next SYN can then connect. smoltcp 0.14.0 drops a SYN
   with no ACK without an answer, so the peer could not connect until the old
   connection ended.
+- During the handshake of a connection opened by a listener, a new SYN from
+  the peer inside the receive window ends that handshake and returns to
+  LISTEN, as RFC 9293 asks, so the peer's next SYN can connect. Any other SYN
+  during a handshake, such as the peer's own sent again, is answered with an
+  ACK, at most one a second, unless our SYN|ACK is about to answer it.
+  smoltcp 0.14.0 drops a SYN in the window, and any with no ACK, without an
+  answer.
 - Our FIN is sent again after three duplicate ACKs when nothing else is in
   flight, as data is. smoltcp 0.14.0 sends nothing then and turns its
   retransmission timer off, so if the FIN was lost, the socket stayed in

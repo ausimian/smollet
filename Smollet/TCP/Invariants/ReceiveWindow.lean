@@ -216,6 +216,10 @@ theorem ackReply_advertisedFits (s : Socket) (cx : Context) (src dst : IPAddr)
   exact ⟨fun _ => scaledWindow_le s, Nat.le_trans (room_le_of_ack rfl hk)
     (show k ≤ s.rxBuffer.window by omega)⟩
 
+theorem leaveSynReceived_advertisedFits (h : s.advertisedFitsBuffer) :
+    s.leaveSynReceived.advertisedFitsBuffer :=
+  advertisedFits_congr h (.inl s.leaveSynReceived_state_ne) (by simp) (by simp) (by simp) (by simp)
+
 theorem challengeAckReply_advertisedFits (h : s.advertisedFitsBuffer) :
     (s.challengeAckReply cx src dst repr).1.advertisedFitsBuffer := by
   rw [challengeAckReply_fst]
@@ -469,6 +473,8 @@ theorem transition_fits {s : Socket} {cx : Context} {src dst : IPAddr} {repr : T
     | exact True.intro
     | with_reducible rfl
     | with_reducible exact hadv
+    | with_reducible exact leaveSynReceived_advertisedFits hadv
+    | (simp only [leaveSynReceived_rxBuffer, leaveSynReceived_assembler]; done)
     | exact advertisedFits_congr hadv (Or.inl (by simp)) (by with_reducible rfl)
         (by with_reducible rfl) (by with_reducible rfl) (by with_reducible rfl)
     | exact advertisedFits_fin h hadv (by simp) (by with_reducible rfl) (by with_reducible rfl)
@@ -502,6 +508,8 @@ theorem checkAck_fits {s : Socket} {cx : Context} {src dst : IPAddr} {repr : Tcp
     Except.pure]
   all_goals first
     | trivial
+    | with_reducible exact ⟨leaveSynReceived_advertisedFits hadv, leaveSynReceived_rxBuffer _,
+        leaveSynReceived_assembler _⟩
     | exact ⟨hadv, rfl, rfl⟩
     | exact ⟨challengeAckReply_advertisedFits hadv, challengeAckReply_rx⟩
 

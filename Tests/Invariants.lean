@@ -1301,6 +1301,44 @@ def synChallenged : TestM Unit := do
           ((s'.process (at_ 2999) peer here syn).2.isSome,
            (s'.process (at_ 3000) peer here syn).2.isSome) (false, true)
 
+/-- A SYN in SYN-RECEIVED (#152). RFC 9293 §3.10.7.4: "If the connection was
+initiated with a passive OPEN, then return this connection to the LISTEN state
+and return. Otherwise, handle per the directions for synchronized states below",
+with a challenge ACK. The peer's own SYN, sent again because our SYN|ACK was
+lost, lies before the window, and leaves the connection as it was. smoltcp
+drops a SYN in the window. -/
+def synInSynReceived : TestM Unit := do
+  let .ok l := (Socket.new 64 64).listen { port := 80 } | check "SYN in SYN-RECEIVED: listen" false
+  let .ok c := (Socket.new 64 64).connect cx0 { addr := peer, port := 49500 } { port := 80 }
+    | check "SYN in SYN-RECEIVED: connect" false
+  let opened (s : TCP.Socket) := (s.process cx0 peer here (seg .syn 1000 none .empty)).1
+  let passive := ((opened l).dispatch cx0).1
+  let active := ((opened (c.dispatch cx0).1).dispatch cx0).1
+  let challenge := some (Wire.Control.none, 10001, some 1001)
+  let reset := some (Wire.Control.rst, 5, none)
+  for (kind, s, inWindow) in [("passive", passive, (State.listen, none)),
+      ("passive, closed", passive.close, (.closed, none)),
+      ("active", active, (.synReceived, challenge))] do
+    for (place, seq) in
+        [("at RCV.NXT", 1001), ("in the window", 1005), ("the peer's own", 1000)] do
+      for (ackName, ack) in
+          [("no ACK", none), ("our SYN's ACK", some 10001), ("a bad ACK", some 5)] do
+        for text in ["", "abc"] do
+          let (s', r) := s.process (at_ 2000) peer here (seg .syn seq ack text.toUTF8)
+          checkEq s!"SYN in SYN-RECEIVED, {kind}, {place}, {ackName}, {text.length} octets"
+            (s'.state, r.map fun p => (p.segment.control, p.segment.seqNumber.val.toNat,
+              p.segment.ackNumber.map (·.val.toNat)))
+            (if ack == some 5 then (.synReceived, reset)
+              else if seq != 1000 then inWindow else (.synReceived, challenge))
+  -- A challenge does not take the place of a SYN|ACK still to go.
+  for (kind, s) in [("passive", opened l), ("active", opened c),
+      ("active, our SYN gone", opened (c.dispatch cx0).1)] do
+    for seq in [1000, 1005] do
+      let (s', r) := s.process cx0 peer here (seg .syn seq none .empty)
+      checkEq s!"SYN in SYN-RECEIVED, {kind}, SEQ {seq}, before our SYN|ACK"
+        (s'.state, r.isSome, (s'.dispatch cx0).2.map (·.segment.control))
+        (.synReceived, false, some .syn)
+
 /-- RFC 9293 §3.5.1, Figure 9: a peer that restarts and connects again from the
 same port finds the old connection, resets it, and connects (#147). -/
 def halfOpenDiscovery : TestM Unit := do
@@ -1376,6 +1414,7 @@ def suite : TestM Unit := do
   ackOfUnsentSyn
   badAckInSynSent
   synChallenged
+  synInSynReceived
   halfOpenDiscovery
   for set in featureSets do checkSet set
 

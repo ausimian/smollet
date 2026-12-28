@@ -32,7 +32,8 @@ theorem process_remoteMssInRange {s : Socket} {cx : Context} {src dst : IPAddr}
   simp only [remoteMssInRange, decide_eq_true_eq] at h
   apply process_of_wp (fun o => o.1.remoteMssInRange)
   vcgen [processPhases, checkAck, trimToWindow, transition]
-  all_goals simp +zetaDelta only [remoteMssInRange, remoteMss_ite, ite_self, challengeAckReply_fst,
+  all_goals simp +zetaDelta only [remoteMssInRange, remoteMss_ite, ite_self,
+    leaveSynReceived_remoteMss, challengeAckReply_fst,
     ackReply_fst, takeSynOptions, receive_remoteMss, updateTimers_remoteMss, takeAck_remoteMss, h,
     takeMss_remoteMssInRange, decide_true]
 

@@ -121,7 +121,45 @@ not yet sent (the segment carries an unacceptable ACK) ... a reset is sent". -/
 def acksSyn (s : Socket) (a : SeqNum) : Bool :=
   a == s.localSeqNo.add 1 && s.sndMax != s.localSeqNo
 
-/-- Reject unacceptable acknowledgements. -/
+/-- The receive window: from what has been queued to the furthest right edge
+advertised (`advertisedEdge`).
+
+smoltcp works the edge out as `remote_last_ack + (remote_last_win <<
+remote_win_shift)`, which is wrong after a SYN (ADR 0010). A SYN's window
+goes unscaled, so until the next ACK smoltcp accepts data up to `2 ^
+remoteWinShift` times too far (smoltcp-rs/smoltcp#1227, #6). And after a
+SYN|ACK in SYN-SENT it measures our SYN's window from the peer's SYN rather
+than from the byte after it, one short. -/
+def receiveWindow (s : Socket) : SeqNum × SeqNum :=
+  let start := s.remoteSeqNo.add s.rxBuffer.len
+  match s.remoteLastAck with
+  | some _ => (start, s.advertisedEdge)
+  | none => (start, start)
+
+/-- Whether a segment's own sequence number, which a SYN takes, lies inside the
+receive window. The text that follows it does not count: the peer's own SYN,
+sent again with text, lies before the window though its text reaches in. -/
+def startsInWindow (s : Socket) (repr : TcpRepr) : Bool :=
+  let (winStart, winEnd) := s.receiveWindow
+  SeqNum.sle winStart winEnd && repr.seqNumber.inWindow winStart (winEnd.diff winStart)
+
+/-- Whether an ACK is owed: data has been queued since the last ACK sent. -/
+def ackToTransmit (s : Socket) : Bool :=
+  match s.remoteLastAck with
+  | some last => SeqNum.slt last (s.remoteSeqNo.add s.rxBuffer.len)
+  | none => false
+
+/-- What an RST makes of a socket in SYN-RECEIVED, and a SYN in the window
+after a passive open. It goes back to LISTEN, if that is where it came from
+and not from a simultaneous open. One closed in SYN-RECEIVED goes to CLOSED,
+as it would from FIN-WAIT-1. -/
+def leaveSynReceived (s : Socket) : Socket :=
+  if s.listenEndpoint.port != 0 && !s.closeQueued then
+    { s with tuple := none, state := .listen }
+  else { s with state := .closed, tuple := none, closeQueued := false }
+
+/-- Reject unacceptable acknowledgements, and answer a SYN once the peer's
+has come. -/
 def checkAck (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr) :
     Except Outcome Unit :=
   let (sentSyn, sentFin) := sentFlags s.state
@@ -145,6 +183,21 @@ def checkAck (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr) :
   | .synSent, _, some a =>
     if s.acksSyn a then throw (s, none) else throw (s, some (rstReply src dst repr))
   | .synSent, _, none => throw (s, none)
+  -- RFC 9293 (3.10.7.4): "If the connection was initiated with a passive
+  -- OPEN, then return this connection to the LISTEN state and return.
+  -- Otherwise, handle per the directions for synchronized states below", with
+  -- a challenge ACK. That also answers a SYN outside the window, as the peer's
+  -- own is when it comes again. A bad ACK is reset first (ADR 0019). A SYN with
+  -- no ACK that comes while our SYN|ACK is still to go draws no challenge: the
+  -- SYN|ACK is about to answer it, and an ACK sent first would hold it back
+  -- until our SYN is retransmitted (`ackToTransmit`).
+  -- smoltcp drops a SYN here, but for a SYN|ACK outside the window (#152).
+  | .synReceived, .syn, ack =>
+    if ack.any (!s.acksSyn ·) then throw (s, some (rstReply src dst repr))
+    else if ack.isNone && (s.sndMax == s.localSeqNo || s.ackToTransmit) then throw (s, none)
+    else if s.listenEndpoint.port != 0 && s.startsInWindow repr then
+      throw (s.leaveSynReceived, none)
+    else throw (s.challengeAckReply cx src dst repr)
   | .synReceived, _, none => throw (s, none)
   | .synReceived, _, some a =>
     if !s.acksSyn a then throw (s, some (rstReply src dst repr)) else pure ()
@@ -177,21 +230,6 @@ def checkAck (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr) :
     -- SND.NXT), then send an ACK, drop the segment, and return."
     else if SeqNum.sgt a s.sndMax then throw (s.challengeAckReply cx src dst repr)
     else pure ()
-
-/-- The receive window: from what has been queued to the furthest right edge
-advertised (`advertisedEdge`).
-
-smoltcp works the edge out as `remote_last_ack + (remote_last_win <<
-remote_win_shift)`, which is wrong after a SYN (ADR 0010). A SYN's window
-goes unscaled, so until the next ACK smoltcp accepts data up to `2 ^
-remoteWinShift` times too far (smoltcp-rs/smoltcp#1227, #6). And after a
-SYN|ACK in SYN-SENT it measures our SYN's window from the peer's SYN rather
-than from the byte after it, one short. -/
-def receiveWindow (s : Socket) : SeqNum × SeqNum :=
-  let start := s.remoteSeqNo.add s.rxBuffer.len
-  match s.remoteLastAck with
-  | some _ => (start, s.advertisedEdge)
-  | none => (start, start)
 
 /-- RFC 9293's segment acceptability test, as smoltcp orders its cases, for a
 segment measured by its text alone: `finAlone` counts the FIN. The
@@ -234,9 +272,7 @@ takes one before RCV.NXT whose text reaches into the window. After the peer's
 FIN at the window's edge, RCV.NXT is one past the edge: smoltcp then drops
 every RST there, and takes one 2³¹ further on. -/
 def rstValid (s : Socket) (repr : TcpRepr) : Bool :=
-  let (winStart, winEnd) := s.receiveWindow
-  repr.seqNumber == winStart ||
-    (SeqNum.sle winStart winEnd && repr.seqNumber.inWindow winStart (winEnd.diff winStart))
+  repr.seqNumber == s.receiveWindow.1 || s.startsInWindow repr
 
 /-- Trim the payload to the receive window. Returns the part to keep and its
 offset from the window's start. Out-of-window segments end processing,
@@ -348,14 +384,7 @@ def transition (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr)
     { s with state := .timeWait, timer := Timer.setForClose cx.now }
   match s.state, control with
   | .listen, .rst => throw (s, none)
-  -- An RST in SYN-RECEIVED goes back to LISTEN, if that is where we came from
-  -- and not from a simultaneous open.
-  -- A socket closed in SYN-RECEIVED goes to CLOSED, as it would from
-  -- FIN-WAIT-1.
-  | .synReceived, .rst =>
-    if s.listenEndpoint.port != 0 && !s.closeQueued then
-      throw ({ s with tuple := none, state := .listen }, none)
-    else throw ({ s with state := .closed, tuple := none, closeQueued := false }, none)
+  | .synReceived, .rst => throw (s.leaveSynReceived, none)
   | _, .rst => throw ({ s with state := .closed, tuple := none }, none)
   -- Nothing is advertised to a new peer yet. smoltcp keeps the last ACK
   -- sent, which an RST in SYN-RECEIVED leaves from the connection before,
@@ -507,12 +536,6 @@ def updateTimers (s : Socket) (cx : Context) (repr : TcpRepr) (ackLen : Nat) (ac
   if s.remoteWinLen != 0 && s.timer.isZeroWindowProbe then
     s := { s with timer := Timer.setForIdle cx.now s.keepAlive }
   return s
-
-/-- Whether an ACK is owed: data has been queued since the last ACK sent. -/
-def ackToTransmit (s : Socket) : Bool :=
-  match s.remoteLastAck with
-  | some last => SeqNum.slt last (s.remoteSeqNo.add s.rxBuffer.len)
-  | none => false
 
 /-- Whether more than an MSS has been queued since the last ACK sent. -/
 def immediateAckToTransmit (s : Socket) : Bool :=

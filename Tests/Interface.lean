@@ -234,6 +234,15 @@ def tcp : TestM Unit := do
   let (i, _) := i.ingress t0 (tcpFrame peer me (seg 4000 80 .rst 101))
   checkEq "rst in syn-received" (queued i l, live i) (0, 0)
   check "rst in syn-received: index" (i.indexWellFormed && i.untupled.isEmpty)
+  -- So does a SYN in the window, and the peer's next SYN is queued (#152).
+  let (i, l) := listening 4
+  let (i, _) := i.ingress t0 (tcpFrame peer me (seg 4000 80 .syn 100))
+  let (i, _) := i.egress t0
+  let (i, _) := i.ingress t0 (tcpFrame peer me (seg 4000 80 .syn 105))
+  checkEq "syn in syn-received" (queued i l, live i) (0, 0)
+  check "syn in syn-received: index" (i.indexWellFormed && i.untupled.isEmpty)
+  let (i, _) := i.ingress t0 (tcpFrame peer me (seg 4000 80 .syn 105))
+  checkEq "syn in syn-received: the next is queued" (queued i l, live i) (1, 1)
   -- Stopping a listener aborts what it queued: an RST goes out, then the slot is freed.
   let (i, l) := listening 4
   let (i, _) := i.ingress t0 (tcpFrame peer me (seg 4000 80 .syn 100))

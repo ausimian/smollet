@@ -664,12 +664,24 @@ def witnesses : List Witness := [
   { name := "TIME-WAIT: old text dropped there restarts the timer, as the spec allows"
     actions := timeWait ++ [seg 5000 .none 1000 (some 10002) "a", dispatch 240000, dispatch 245000]
     rejects := none },
-  { name := "an in-window SYN with no ACK in SYN-RECEIVED is dropped, not returned to LISTEN"
-    actions := [listen, seg 0 .syn 1000 none, dispatch 0, seg 0 .syn 1005 none]
-    rejects := some (3, "SEGMENT ARRIVES SYN in SYN-RECEIVED: not related by state") },
-  { name := "an in-window SYN with our SYN's ACK in SYN-RECEIVED is dropped, not returned to LISTEN"
-    actions := [listen, seg 0 .syn 1000 none, dispatch 0, seg 0 .syn 1005 (some 10001)]
-    rejects := some (3, "SEGMENT ARRIVES SYN,ACK in SYN-RECEIVED: not related by state") },
+  { name := "a SYN in the window in SYN-RECEIVED returns to LISTEN, and a new SYN connects (#152)"
+    actions := [listen, seg 0 .syn 1000 none, dispatch 0, seg 0 .syn 1005 none,
+      seg 0 .syn 2000 none, dispatch 0, seg 0 .syn 2005 (some 10001) "abc",
+      seg 0 .syn 3000 none, dispatch 0, seg 0 .none 3001 (some 10001) "abc"]
+    rejects := none },
+  { name := "a SYN in the window in SYN-RECEIVED with a close queued deletes the TCB (#152)"
+    actions := [listen, seg 0 .syn 1000 none, dispatch 0, call 0 "close", seg 0 .syn 1005 none]
+    rejects := none },
+  { name := "the peer's own SYN again in SYN-RECEIVED, with text or without, changes nothing (#152)"
+    actions := [listen, seg 0 .syn 1000 none, seg 0 .syn 1000 none "abc", seg 0 .syn 1005 none,
+      dispatch 0, seg 0 .syn 1000 none, seg 2000 .syn 1000 none "a", seg 4000 .syn 1000 none "abc",
+      seg 6000 .syn 1000 (some 10001) "abc", seg 6000 .none 1001 (some 10001) "abc"]
+    rejects := none },
+  { name := "a SYN in SYN-RECEIVED after an active OPEN draws a challenge ACK (#152)"
+    actions := [connect, seg 0 .syn 1000 none, seg 0 .syn 1005 none, dispatch 0,
+      seg 0 .syn 1005 none, seg 2000 .syn 1005 (some 10001), seg 4000 .syn 1000 (some 10001) "abc",
+      seg 4000 .none 1001 (some 10001) "abc"]
+    rejects := none },
   { name := "ABORT in CLOSED answers connection does not exist"
     actions := [call 0 "abort", connect, dispatch 0, call 0 "abort", call 0 "abort", dispatch 0,
       call 0 "abort"]
