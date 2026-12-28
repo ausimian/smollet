@@ -193,4 +193,15 @@ theorem step_status_noConnection (h : t.state = .closed) :
 theorem step_userTimeout : Step rs t ⟨now, .timeout .user⟩ t.deleted := by
   simp [Step, next, Tcb.timeout]
 
+/-- By `resetOnAbandon` (ADR 0023) and `unreadOutlastsClose` (ADR 0022). -/
+theorem step_userTimeout_reset (ha : rs.contains .resetOnAbandon = true)
+    (hu : rs.contains .unreadOutlastsClose = true) :
+    Step rs t ⟨now, .timeout .user⟩ (t.oweReset t.sndNxt).deletedKeepingUnread := by
+  simp only [Step, next, Tcb.timeout, ha, hu]
+  simp
+
+theorem step_timeWait (h : t.state = .timeWait) (hn : t.timeWaitFrom + msl * 2 ≤ now) :
+    Step rs t ⟨now, .timeout .timeWait⟩ t.deleted := by
+  simp [Step, next, Tcb.timeout, h, hn]
+
 end Smollet.Spec

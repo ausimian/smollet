@@ -57,6 +57,7 @@ refine it. Sending and the timers are not yet.
 | `Smollet.TCP.Socket.Step.maxSndWndInRange` | Every engine step keeps the largest window taken from the peer to one a segment can carry, while the window scales are within 14 |
 | `Smollet.TCP.Socket.Step.windowFitsScale`, `Step.heldBeforeEdge` | Every engine step keeps what is left of the window advertised within what one ACK can offer, and the data held out of order before the window's right edge until the peer's FIN, while the receive side's other invariants hold |
 | `Smollet.TCP.Socket.Step.passiveOpenAcked` | Every engine step keeps a passive open from sending an ACK before its SYN, and owing one after it, until the SYN is acknowledged, while what was sent fits the queue |
+| `Smollet.TCP.Socket.Step.closeTimerMatchesState`, `Step.probeTimerMatchesWindow` | Every engine step runs the close timer only in TIME-WAIT and CLOSED, and the zero-window probe timer only while the peer's window is zero |
 | `Smollet.TCP.Socket.Step.assembler_capacity` | No engine step changes how many ranges of out-of-order data the assembler can hold |
 | `Smollet.TCP.Socket.prepare_sendsQueuedData` | Every data segment `prepare` builds is the queued bytes at its sequence number, inside the peer's window but for a zero-window probe and what a fast retransmission sends again, for a transmit buffer of at most 2³⁰ bytes while both buffers are well formed |
 | `Smollet.TCP.Socket.prepare_idle` | A socket `prepare` builds no segment from builds none when asked again at the same instant, and is left as it was |

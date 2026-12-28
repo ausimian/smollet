@@ -40,7 +40,7 @@ do not tag or release it until the maintainer asks.
    shows only as throughput falling as they grow (ADR 0008).
 
 M3 (the step invariants proved) has merged, in five slices, each its own
-PR: its ten invariants are proved for every step, and so are the six M4
+PR: its ten invariants are proved for every step, and so are the eight M4
 added. `Smollet.TCP.Socket.Step` lists what a step is; each invariant's
 proof is in `Smollet/TCP/Invariants/`, and `PROOF_DEBT.md` lists what the
 proofs assume.
@@ -485,12 +485,19 @@ on an `m4` branch, merged in #126 and since deleted.
    `checkAck` refuses). `Socket.Linked` is the relation without the invariants,
    which hold between steps but not between a step's phases.
 
+6. Under way: sending and the timers, in two PRs. The first adds two step
+   invariants, `closeTimerMatchesState` and `probeTimerMatchesWindow`
+   (`Smollet.TCP.Invariants.Timers`), as the theorems are false of sockets that
+   break them, though the engine reaches none. It has `refines_prepare`
+   (`Smollet.TCP.Refinement.Timers`), for the timers. `prepare_fst_when` says
+   what `prepare` does to a socket. Neither the engine nor the spec changes.
+
 `Tests/Random.lean` follows made-up traces through the spec, and lists each
 departure not settled yet with a repair that explains it. A fix, or a new
 relaxation, removes its entry there. Run it at length before beginning a
 proof: `SMOLLET_RANDOM=20 lake test`.
 
-Next: slice 6, `prepare`, `dispatch` and the timers, and then `Socket.refines`,
+Next: the second PR of slice 6, `dispatch`, and then `Socket.refines`,
 which is to take the two hypotheses of `refines_process`. The spec follows all 835
 vector steps in each set that start from a socket that keeps the invariants, and
 every step of the random traces. No departure is left to settle: the last was

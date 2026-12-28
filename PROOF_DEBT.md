@@ -33,7 +33,7 @@ last two hold while the window scales are within 14, the peer's FIN
 matches the state and RCV.NXT lies between the last ACK and the edge, and
 the assembler fits while the window does.
 
-Six more were added for the refinement (milestone 4), and are proved too. The
+Eight more were added for the refinement (milestone 4), and are proved too. The
 refinement proof needs them, and the ten above allow sockets that break them,
 though no trace from `Socket.new` reaches one.
 
@@ -53,6 +53,11 @@ though no trace from `Socket.new` reaches one.
 - `passiveOpenAcked` (`Step.passiveOpenAcked`): after a passive open, no ACK
   goes before our SYN, and none is owed after it until our SYN is
   acknowledged.
+- `closeTimerMatchesState` (`Step.closeTimerMatchesState`): the close timer
+  runs only in TIME-WAIT, or in CLOSED once a TIME-WAIT is aborted or times out.
+- `probeTimerMatchesWindow` (`Step.probeTimerMatchesWindow`): the zero-window
+  probe timer runs only while the peer's window is zero. This and the last are
+  proved together.
 
 So is `sendsQueuedData`, a property of each segment `prepare` builds rather
 than of a step (`prepare_sendsQueuedData`, #16), for a transmit buffer of
@@ -200,9 +205,13 @@ the same. Neither the proof nor the check can see such a drop, as with #123, #14
 for slice 5 left none open. One is kept: a segment outside the window with no ACK
 field draws no ACK (#170, ADR 0019).
 
-**Not yet proved: sending and the timers**, that is `prepare` and `dispatch`, and so
-`Socket.refines` itself. The theorems above start from a socket that refines a TCB,
-and until these are proved to keep `Refines`, only the check says that a
+**Proved: the timers.** `Smollet.TCP.Refinement.Timers` has `refines_prepare`. It
+covers the user timeout, the end of TIME-WAIT, a connection whose address has gone,
+and a retransmission set up, of which the spec sees nothing. It says nothing of the
+segment `prepare` builds.
+
+**Not yet proved: sending**, that is `dispatch`, and so `Socket.refines` itself. The theorems above start from a socket that refines a TCB,
+and until `dispatch` is proved to keep `Refines`, only the check says that a
 connection's sockets do. One case is ADR 0025's: that nothing is received before
 ESTABLISHED.
 

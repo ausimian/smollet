@@ -206,6 +206,25 @@ def passiveOpenAcked (s : Socket) : Bool :=
 
 /-! ## All of them -/
 
+/-- The close timer runs only in TIME-WAIT, where it ends the connection after
+2 MSL. A connection aborted there keeps it in CLOSED, where it does nothing.
+
+`prepare` forgets the connection when the close timer expires, and does not look
+at the state. In ESTABLISHED that would drop a working connection. -/
+def closeTimerMatchesState (s : Socket) : Bool :=
+  match s.timer with
+  | .close _ => s.state == .closed || s.state == .timeWait
+  | _ => true
+
+/-- The zero-window probe timer runs only while the peer's window is 0.
+
+When it expires `prepare` sends one octet past what the window allows, and does
+not look at the window again. With a window of 2 and 2 octets in flight, that
+octet would lie past a window that is open, where RFC 9293 §3.8.6.1 allows
+probing only one that is closed. -/
+def probeTimerMatchesWindow (s : Socket) : Bool :=
+  !s.timer.isZeroWindowProbe || s.remoteWinLen == 0
+
 /-- Every invariant, by name. -/
 def invariants (s : Socket) : List (String × Bool) := [
   ("buffers well formed", s.buffersWellFormed),
@@ -223,7 +242,9 @@ def invariants (s : Socket) : List (String × Bool) := [
   ("window fits its scale", s.windowFitsScale),
   ("held data lies before the edge", s.heldBeforeEdge),
   ("queues match state", s.queuesMatchState),
-  ("passive open acknowledged", s.passiveOpenAcked)]
+  ("passive open acknowledged", s.passiveOpenAcked),
+  ("close timer matches state", s.closeTimerMatchesState),
+  ("probe timer matches window", s.probeTimerMatchesWindow)]
 
 /-- The names of the invariants `s` breaks. -/
 def broken (s : Socket) : List String := (s.invariants.filter (!·.2)).map (·.1)

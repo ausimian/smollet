@@ -169,14 +169,14 @@ theorem Ends.held {t : Socket} (he : Ends s cx src dst repr t) (h : Held s)
   | drop => exact h
   | challenge => exact challengeAckReply_held h h30 hwin hshift
   | ack => exact ackReply_held h h30 hwin hshift
-  | @challengeTimeWait tm =>
-    have hroom := room_congr (s := s) (t := { s with timer := tm }) rfl rfl rfl rfl
-    have hh : Held { s with timer := tm } := h.congr rfl rfl rfl rfl rfl rfl
+  | @challengeTimeWait e =>
+    have hroom := room_congr (s := s) (t := { s with timer := .close e }) rfl rfl rfl rfl
+    have hh : Held { s with timer := .close e } := h.congr rfl rfl rfl rfl rfl rfl
     exact challengeAckReply_held hh (by rw [hroom]; exact h30)
       (by rw [hroom]; exact hwin) hshift
-  | @ackTimeWait tm =>
-    have hroom := room_congr (s := s) (t := { s with timer := tm }) rfl rfl rfl rfl
-    have hh : Held { s with timer := tm } := h.congr rfl rfl rfl rfl rfl rfl
+  | @ackTimeWait e =>
+    have hroom := room_congr (s := s) (t := { s with timer := .close e }) rfl rfl rfl rfl
+    have hh : Held { s with timer := .close e } := h.congr rfl rfl rfl rfl rfl rfl
     exact ackReply_held hh (by rw [hroom]; exact h30)
       (by rw [hroom]; exact hwin) hshift
   | leave => exact leaveSynReceived_held h

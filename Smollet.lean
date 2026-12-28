@@ -38,6 +38,7 @@ import Smollet.TCP.Invariants.QueuedData
 import Smollet.TCP.Invariants.ReceiveWindow
 import Smollet.TCP.Invariants.SentQueue
 import Smollet.TCP.Invariants.HeldData
+import Smollet.TCP.Invariants.Timers
 import Smollet.TCP.Idle
 import Smollet.TCP.Isn
 import Smollet.Interface
@@ -61,3 +62,4 @@ import Smollet.TCP.Refinement.Ack
 import Smollet.TCP.Refinement.Taken
 import Smollet.TCP.Refinement.Dropped
 import Smollet.TCP.Refinement.ArriveConnected
+import Smollet.TCP.Refinement.Timers

@@ -78,6 +78,8 @@ elab "#check_smollet_axioms " headlines:ident* : command => do
   Smollet.TCP.Socket.Step.heldBeforeEdge
   Smollet.TCP.Socket.Step.queuesMatchState
   Smollet.TCP.Socket.Step.passiveOpenAcked
+  Smollet.TCP.Socket.Step.closeTimerMatchesState
+  Smollet.TCP.Socket.Step.probeTimerMatchesWindow
   Smollet.TCP.Socket.Step.assembler_capacity
   Smollet.TCP.Socket.prepare_sendsQueuedData
   Smollet.TCP.Socket.prepare_idle
@@ -99,3 +101,5 @@ elab "#check_smollet_axioms " headlines:ident* : command => do
   Smollet.TCP.Socket.new_heldBeforeEdge
   Smollet.TCP.Socket.new_queuesMatchState
   Smollet.TCP.Socket.new_passiveOpenAcked
+  Smollet.TCP.Socket.new_closeTimerMatchesState
+  Smollet.TCP.Socket.new_probeTimerMatchesWindow
