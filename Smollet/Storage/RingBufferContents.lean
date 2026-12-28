@@ -177,6 +177,32 @@ theorem contents_dequeueSlice {b : RingBuffer} (h : b.wellFormed) (n : Nat) :
   simp only [dequeueSlice, ByteArray.bytes_append, List.append_assoc]
   rw [← contents_dequeueMany (wellFormed_dequeueMany h n), ← contents_dequeueMany h]
 
+/-- Freeing bytes from the front of the queue leaves the rest. -/
+theorem contents_dequeueAllocated {b : RingBuffer} (h : b.wellFormed) (n : Nat) :
+    (b.dequeueAllocated n).contents.bytes = b.contents.bytes.drop n := by
+  have hlen := len_le_capacity h
+  have hl := len_dequeueAllocated b n
+  apply List.ext_getElem?
+  intro i
+  rw [getElem?_contents (wellFormed_dequeueAllocated h n), List.getElem?_drop, getElem?_contents h,
+    hl]
+  by_cases hi : i < b.len - n
+  · have h0 : b.capacity ≠ 0 := by omega
+    have hr := ((wellFormed_iff b).mp h).2.2 h0
+    rw [ite_eq_left hi, ite_eq_left (by omega)]
+    have hg : (b.dequeueAllocated n).getIdx i = b.getIdx (n + i) := by
+      rw [getIdx_eq (wellFormed_dequeueAllocated h n) (by rw [capacity_dequeueAllocated]; omega)
+        (by rw [capacity_dequeueAllocated]; exact h0), getIdx_eq h (by omega) h0]
+      simp only [dequeueAllocated, show min n b.len = n by omega,
+        getIdx_eq h (show n ≤ b.capacity by omega) h0]
+      simp only [capacity] at *
+      by_cases h1 : b.readAt + n < b.storage.size <;>
+        by_cases h2 : b.readAt + (n + i) < b.storage.size <;>
+        simp only [h1, h2, ↓reduceIte] <;> split <;> omega
+    rw [hg]
+    rfl
+  · rw [ite_eq_right hi, ite_eq_right (by omega)]
+
 /-- Dequeuing leaves the free space past the queue as it was. -/
 theorem getUnallocated_dequeueMany {b : RingBuffer} (h : b.wellFormed) (n : Nat) {o : Nat}
     (ho : o < b.window) : (b.dequeueMany n).1.getUnallocated o 1 = b.getUnallocated o 1 := by

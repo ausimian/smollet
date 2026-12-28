@@ -436,34 +436,43 @@ on an `m4` branch, merged in #126 and since deleted.
    slice 5 needs to leave SYN-RECEIVED. Slice 6 has to re-establish the
    last when our SYN goes, which `emitSyn` and `emitSynAck` allow.
 
-5. In progress: SEGMENT ARRIVES in the other states, in two PRs. The first is
-   the lemmas for a segment's text, with no change to the engine or the spec.
-   `Smollet.Storage.AssemblerCovers` says which offsets the assembler holds
+5. Merged: SEGMENT ARRIVES in the other states, in two
+   PRs. The first is the lemmas for a segment's text, with no change to the engine or the
+   spec. `Smollet.Storage.AssemblerCovers` says which offsets the assembler holds
    (`Covers`) and what `addThenRemoveFront` does to them.
    `Smollet.Storage.RingBufferContents` now covers the free space too: what
    `writeUnallocated` puts there, and what `enqueueUnallocated` queues from it.
    `Smollet.TCP.Refinement.Text` puts them together in
    `receive_mem_processText`: the spec's `processText` allows what `receive`
-   does. It assumes `0 < s.assembler.capacity`, which the second PR has to
-   discharge (`PROOF_DEBT.md`). `finInOrder_eq` and `receive_rcvNxt` give
-   RCV.NXT afterwards, for the FIN. The second PR is the states themselves.
-   Its first commit adds six step invariants, as the theorem is false of
-   sockets that break them, though the engine reaches none:
+   does. `finInOrder_eq` and `receive_rcvNxt` give RCV.NXT afterwards, for the
+   FIN. The second PR is the states themselves, again with no change to the
+   engine or the spec. Its first commit adds six step invariants, as the theorem
+   is false of sockets that break them, though the engine reaches none:
    `sentFitsQueue`, `queuesMatchState` and `maxSndWndInRange`
    (`Smollet.TCP.Invariants.SentQueue`), and `windowFitsScale`,
    `heldBeforeEdge` and `passiveOpenAcked`
    (`Smollet.TCP.Invariants.HeldData`). `Step.assembler_capacity` says that no
-   step changes the assembler's capacity.
+   step changes the assembler's capacity. Its
+   second commit has `refines_process_synReceived`, for SYN-RECEIVED and the
+   synchronized states, and `refines_process`, for every state, in
+   `Smollet.TCP.Refinement.ArriveConnected`. They assume
+   `0 < s.assembler.capacity` besides the bound on the transmit buffer. The
+   modules under it, in order: `Reply` (the ACKs `process` sends, and `RoomOk`,
+   what the window an ACK offers rests on), `Window` (`trimToWindow` against the
+   spec's first step), `Ack` (`takeAck` against the fifth), `Taken` (the socket a
+   segment leaves, `tcbFrom`, and the text and FIN) and `Dropped` (what
+   `checkAck` refuses). `Socket.Linked` is the relation without the invariants,
+   which hold between steps but not between a step's phases.
 
 `Tests/Random.lean` follows made-up traces through the spec, and lists each
 departure not settled yet with a repair that explains it. A fix, or a new
 relaxation, removes its entry there. Run it at length before beginning a
 proof: `SMOLLET_RANDOM=20 lake test`.
 
-Next: slice 5's second PR, the states themselves. The departures it meets
-are settled, the last by ADR 0027, and the spec now follows all 835 vector
-steps in each set that start from a socket that keeps the invariants. One
-departure is left, #150, which is slice 6's.
+Next: slice 6, `prepare`, `dispatch` and the timers, and then `Socket.refines`,
+which is to take the two hypotheses of `refines_process`. The spec follows all 835
+vector steps in each set that start from a socket that keeps the invariants. One
+departure is left, #150, which slice 6 meets.
 
 Update this section when a slice or milestone merges.
 
