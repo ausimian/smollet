@@ -410,14 +410,17 @@ theorem process_sentOk {s : Socket} {cx : Context} {src dst : IPAddr} {repr : Tc
         all_goals
           rename_i htr
           have hk := key _ _ (by intro hr; simp [hr, Control.quashPsh]) htr
-          -- The challenge ACK in LAST-ACK, or on to `receive`.
+          -- The challenge ACK in LAST-ACK, the ACK of a FIN after a gap, or on to
+          -- `receive`.
           try split at heq
+          all_goals try split at heq
           all_goals cases heq
       all_goals simp only [TransSent] at hk
       all_goals first
         | exact hk
         | exact receive_sentOk (updateTimers_sentOk hk)
         | exact challengeAckReply_sentOk (updateTimers_sentOk hk)
+        | exact ackReply_sentOk (updateTimers_sentOk hk)
 
 /-! ## Sending -/
 
@@ -628,6 +631,9 @@ theorem NoneHeld.congr {s t : Socket} (h : NoneHeld s) (hs : t.state = s.state)
 section
 variable {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpRepr}
 
+theorem ackReply_noneHeld (h : NoneHeld s) : NoneHeld (s.ackReply cx src dst repr).1 :=
+  h.congr rfl rfl
+
 theorem challengeAckReply_noneHeld (h : NoneHeld s) :
     NoneHeld (s.challengeAckReply cx src dst repr).1 := by
   rw [challengeAckReply_fst]
@@ -702,6 +708,8 @@ theorem process_noneHeld {s : Socket} {cx : Context} {src dst : IPAddr} {repr : 
       dsimp only
       split
       · exact challengeAckReply_noneHeld hu
+      split
+      · exact ackReply_noneHeld hu
       · cases he : early t.state
         · exact .of_late (by simpa using he)
         · rw [hp (hx he).2, receive_empty]
@@ -810,6 +818,8 @@ theorem process_maxSndWnd {s : Socket} {cx : Context} {src dst : IPAddr} {repr :
       dsimp only
       split
       · rw [challengeAckReply_maxSndWnd, updateTimers_sndMax.2.2]; exact this
+      split
+      · rw [ackReply_fst, updateTimers_sndMax.2.2]; exact this
       · rw [receive_sndMax.2.2, updateTimers_sndMax.2.2]; exact this
 
 /-! ## Every step -/

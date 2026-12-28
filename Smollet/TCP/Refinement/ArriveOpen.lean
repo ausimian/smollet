@@ -120,8 +120,9 @@ theorem process_of_syn {s' : Socket} (hs : s.state = .listen ∨ s.state = .synS
     s.process cx src dst repr = (s'.takeSyn cx repr (s.ackedBy repr).all, none) := by
   have hl : s.challengedInLastAck (s.ackedBy repr) = false := by
     rcases hs with hs | hs <;> simp [challengedInLastAck, hs]
+  have hg : s.finAfterGap repr .empty 0 = false := by simp [finAfterGap, hc]
   simp [process, processPhases, h, bind, Except.bind, trimToWindow_open hs, hc, Control.quashPsh,
-    h0, ht, hl, takeSyn, receive, pure, Except.pure]
+    h0, ht, hl, hg, takeSyn, receive, pure, Except.pure]
 
 /-! ## LISTEN (§3.10.7.2) -/
 

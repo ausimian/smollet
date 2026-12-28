@@ -370,6 +370,8 @@ theorem process_held (hr : repr.received) (hw : s.remoteWinShift ≤ 14)
           (by rw [f₂.1, f₁.1]) (by rw [f₂.2.1, f₁.2.1]) (by simp) (by simp) (by simp)
       split
       · exact challengeAckReply_held hheld (room_le (by simpa using hk.1)) hroom (by simpa using hk')
+      split
+      · exact ackReply_held hheld (room_le (by simpa using hk.1)) hroom (by simpa using hk')
       · refine receive_held (by simpa using hk.1) (by simpa using hk') hroom hheld ?_
         have := ht.2
         unfold TextFits at this ⊢
@@ -655,7 +657,15 @@ theorem process_passiveOk (h : PassiveOk s) : PassiveOk (s.process cx src dst re
           have hnone := hack (hst ▸ hl) hnr
           have hcl : s'.challengedInLastAck (s'.ackedBy repr) = false := by
             simp [challengedInLastAck, hl]
-          rw [hcl, hp (Or.inl (hst ▸ hl)), receive_empty]
+          -- A SYN brought it here, and so no FIN.
+          have hgap : s'.finAfterGap repr p off = false := by
+            cases hg : s'.finAfterGap repr p off with
+            | false => rfl
+            | true =>
+              simp only [finAfterGap, Bool.and_eq_true, beq_iff_eq] at hg
+              simp only [takenControl, hg.1.1.1, Control.quashPsh] at hx
+              split at hx <;> simp [transition, hl, throw, throwThe, MonadExceptOf.throw] at hx
+          rw [hcl, hgap, hp (Or.inl (hst ▸ hl)), receive_empty]
           simp only [Bool.false_eq_true, ite_false]
           refine Or.inr ⟨by rw [hus, hsyn.1]; exact nofun, fun _ => ?_⟩
           have h1 : u.sndMax = t.sndMax := by rw [← hu, updateTimers_sndMax.1, takeAck_sndMax]
@@ -675,6 +685,8 @@ theorem process_passiveOk (h : PassiveOk s) : PassiveOk (s.process cx src dst re
                 (by rw [hv, hus]; exact fun h => hsyn ⟨h, hport⟩)
           split
           · refine hpass _ ?_ ?_ <;> (rw [challengeAckReply_fst]; split <;> rfl)
+          split
+          · exact hpass _ rfl rfl
           · exact hpass _ (by simp) (by simp)
 
 end

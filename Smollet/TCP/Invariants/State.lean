@@ -35,6 +35,10 @@ variable {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpRepr}
     (s.takeAck cx repr n).tupleMatchesState = s.tupleMatchesState := by
   simp [tupleMatchesState]
 
+@[simp] theorem ackReply_tupleMatchesState :
+    (s.ackReply cx src dst repr).1.tupleMatchesState = s.tupleMatchesState := by
+  simp [ackReply_fst, tupleMatchesState]
+
 @[simp] theorem challengeAckReply_tupleMatchesState :
     (s.challengeAckReply cx src dst repr).1.tupleMatchesState = s.tupleMatchesState := by
   rw [challengeAckReply_fst]
@@ -51,6 +55,10 @@ variable {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpRepr}
 @[simp] theorem takeAck_finMatchesState {n : Nat} :
     (s.takeAck cx repr n).finMatchesState = s.finMatchesState := by
   simp [finMatchesState]
+
+@[simp] theorem ackReply_finMatchesState :
+    (s.ackReply cx src dst repr).1.finMatchesState = s.finMatchesState := by
+  simp [ackReply_fst, finMatchesState]
 
 @[simp] theorem challengeAckReply_finMatchesState :
     (s.challengeAckReply cx src dst repr).1.finMatchesState = s.finMatchesState := by
@@ -89,11 +97,10 @@ theorem process_tupleMatchesState {s : Socket} {cx : Context} {src dst : IPAddr}
   apply process_of_wp (fun o => o.1.tupleMatchesState)
   vcgen [processPhases, checkAck, trimToWindow, transition_tupleMatchesState]
   all_goals try simp +zetaDelta only [receive_tupleMatchesState, updateTimers_tupleMatchesState,
-    takeAck_tupleMatchesState, challengeAckReply_tupleMatchesState, ackReply_fst,
+    takeAck_tupleMatchesState, challengeAckReply_tupleMatchesState, ackReply_tupleMatchesState,
     apply_ite tupleMatchesState]
   all_goals first | assumption | exact leaveSynReceived_tupleMatchesState |
-    (simp +zetaDelta only [tupleMatchesState, state_ite, tuple_ite,
-    listenEndpoint_ite, ite_self] at h ⊢; exact h)
+    (simp +zetaDelta only [tupleMatchesState, ite_self] at h ⊢; exact h)
 
 /-- `prepare` closes the socket or leaves its state, peer, endpoint and FIN
 alone. -/
@@ -137,11 +144,10 @@ theorem process_finMatchesState {s : Socket} {cx : Context} {src dst : IPAddr}
   apply process_of_wp (fun o => o.1.finMatchesState)
   vcgen [processPhases, checkAck, trimToWindow, transition_finMatchesState]
   all_goals try simp +zetaDelta only [receive_finMatchesState, updateTimers_finMatchesState,
-    takeAck_finMatchesState, challengeAckReply_finMatchesState, ackReply_fst,
+    takeAck_finMatchesState, challengeAckReply_finMatchesState, ackReply_finMatchesState,
     apply_ite finMatchesState]
   all_goals first | assumption | exact leaveSynReceived_finMatchesState ‹_› h |
-    (simp +zetaDelta only [finMatchesState, state_ite,
-    rxFinReceived_ite, ite_self] at h ⊢; exact h)
+    (simp +zetaDelta only [finMatchesState, ite_self] at h ⊢; exact h)
 
 theorem prepare_finMatchesState {s : Socket} {cx : Context} (h : s.finMatchesState) :
     (s.prepare cx).1.finMatchesState := by

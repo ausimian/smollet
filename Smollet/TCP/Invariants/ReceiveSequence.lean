@@ -156,6 +156,12 @@ theorem ackReply_receiveSequence (s : Socket) (cx : Context) (src dst : IPAddr)
   simp only [ackReply_fst, receiveSequence, rcvNxt, dist_self,
     s.dist_edgeAfter _ (Nat.le_of_lt this), decide_true, Bool.and_true, Nat.zero_le]
 
+theorem ackReply_keepsReceiveSequence (hw : s.remoteWinShift ≤ 14) (h : s.receiveSequence) :
+    (s.ackReply cx src dst repr).1.receiveSequence := by
+  simp only [receiveSequence, Bool.and_eq_true] at h
+  rw [ackReply_receiveSequence _ _ _ _ _ hw]
+  exact h.1
+
 theorem challengeAckReply_receiveSequence (hw : s.remoteWinShift ≤ 14) (h : s.receiveSequence) :
     (s.challengeAckReply cx src dst repr).1.receiveSequence := by
   simp only [receiveSequence, Bool.and_eq_true] at h
@@ -552,8 +558,10 @@ theorem process_receiveSequence {s : Socket} {cx : Context} {src dst : IPAddr}
         all_goals
           rename_i htr
           obtain ⟨hk, hk'⟩ := key _ _ htr
-          -- The challenge ACK in LAST-ACK, or on to `receive`.
+          -- The challenge ACK in LAST-ACK, the ACK of a FIN after a gap, or on to
+          -- `receive`.
           try split at heq
+          all_goals try split at heq
           all_goals cases heq
       all_goals simp only [TransitionKeeps, OkShift] at hk hk'
       all_goals first
@@ -561,6 +569,7 @@ theorem process_receiveSequence {s : Socket} {cx : Context} {src dst : IPAddr}
         | exact receive_receiveSequence (by simpa using hk') (by simpa using hk.1)
             (by simpa using hk.2)
         | exact challengeAckReply_receiveSequence (by simpa using hk') (by simpa using hk.1)
+        | exact ackReply_keepsReceiveSequence (by simpa using hk') (by simpa using hk.1)
 
 /-! ## Sending -/
 

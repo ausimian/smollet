@@ -237,7 +237,26 @@ def afterTrim (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr) (p
   | .ok tr =>
     let u := tr.acked cx repr (s.ackedBy repr).len (s.ackedBy repr).all
     if s.challengedInLastAck (s.ackedBy repr) then u.challengeAckReply cx src dst repr
+    else if s.finAfterGap repr p off then u.ackReply cx src dst repr
     else u.receive cx src dst repr p off
+
+/-- After the peer's FIN no other follows a gap. -/
+theorem finAfterGap_of_received (h : s.rxFinReceived = true) :
+    s.finAfterGap repr payload offset = false := by
+  simp [finAfterGap, h]
+
+/-- Past the challenge in LAST-ACK, `afterTrim` receives the text, or answers a FIN
+after a gap, which has none. -/
+theorem receive_or_ackReply {u : Socket} {o : Outcome}
+    (ho : o = if s.finAfterGap repr payload offset then u.ackReply cx src dst repr
+      else u.receive cx src dst repr payload offset) :
+    o = u.receive cx src dst repr payload offset ∨ payload.size = 0 ∧
+      (o = u.challengeAckReply cx src dst repr ∨ o = u.ackReply cx src dst repr) := by
+  split at ho
+  · rename_i h
+    simp only [finAfterGap, Bool.and_eq_true, beq_iff_eq] at h
+    exact .inr ⟨h.1.2, .inr ho⟩
+  · exact .inl ho
 
 theorem process_of_trim_error (hck : s.checkAck cx src dst repr = .ok ()) {o : Outcome}
     (h : s.trimToWindow cx src dst repr = .error o) : s.process cx src dst repr = o := by
@@ -253,7 +272,8 @@ theorem process_of_trim_ok (hck : s.checkAck cx src dst repr = .ok ()) {s₁ : S
   | error o => rfl
   | ok tr =>
     dsimp only
-    split <;> rename_i h1 <;> split at h1 <;> cases h1 <;> simp_all
+    cases s₁.challengedInLastAck (s₁.ackedBy repr) <;> cases s₁.finAfterGap repr p off <;>
+      simp only [Bool.false_eq_true, ↓reduceIte, pure, Except.pure]
 
 /-- The relation does not read the last sequence number received. -/
 theorem RelatedParts.lastSeq (h : RelatedParts s t) (x : Option SeqNum) :
@@ -489,7 +509,8 @@ theorem simulates_delivered (h : RelatedParts s t) (hs : s.synReceived = true)
       ((tr.acked cx repr n all).delivered cx src dst repr payload offset tm) x ∈
         t.arriveOther kept cx.now (.ofRepr src dst repr)) {o : Outcome}
     (ho : o = (tr.acked cx repr n all).receive cx src dst repr payload offset ∨
-      payload.size = 0 ∧ o = (tr.acked cx repr n all).challengeAckReply cx src dst repr)
+      payload.size = 0 ∧ (o = (tr.acked cx repr n all).challengeAckReply cx src dst repr ∨
+        o = (tr.acked cx repr n all).ackReply cx src dst repr))
     (hi : o.1.invariants.all (·.2) = true) :
     Simulates t (processLabels cx src dst repr o.2) o.1 := by
   have key : ∀ tm, let v := (tr.acked cx repr n all).delivered cx src dst repr payload offset tm
@@ -520,8 +541,9 @@ theorem simulates_delivered (h : RelatedParts s t) (hs : s.synReceived = true)
       unfold delivered
       rw [receive_of_empty h0]
     rw [hv] at k1 k2 k3 k4 hst
-    rw [ho] at hi ⊢
-    exact simulates_challengeAckReply k4 k1 k3 k2 hm hst hi
+    rcases ho with ho | ho <;> rw [ho] at hi ⊢
+    · exact simulates_challengeAckReply k4 k1 k3 k2 hm hst hi
+    · exact simulates_ackReply k4 k1 k3 k2 hm hst hi
 
 /-- Where a segment that is taken leads from a synchronized state: `ofFin` if it
 acknowledges our FIN, and `fin` if the peer's FIN is taken. -/
@@ -727,8 +749,10 @@ theorem simulates_connected (h : RelatedParts s t) (hcap : s.txBuffer.capacity �
         .ok { s with state := .closed, tuple := none } := by
       rw [hf, hof]; simp only [transition, hq]; rfl
     have hch : s.challengedInLastAck (s.ackedBy repr) = false := by simp [challengedInLastAck, hof]
+    have hg : s.finAfterGap repr (s.keptText repr) (s.keptAt repr) = false :=
+      finAfterGap_of_received (by rw [hR, hq]; rfl)
     rw [he] at hi ⊢
-    simp only [hch, Bool.false_eq_true, ↓reduceIte, receive_of_empty hp] at hi ⊢
+    simp only [hch, hg, Bool.false_eq_true, ↓reduceIte, receive_of_empty hp] at hi ⊢
     exact simulates_lastAck_closed h hcap hs hq hm hrst hsyn hck hseq hof hi
   obtain ⟨tr, he, hmv, hst, htm⟩ := transition_connected (cx := cx) (src := src) (dst := dst)
     (repr := repr) hs hsr hcq (fin := fin) (ofFin := (s.ackedBy repr).ofFin) hfr hR hT
@@ -800,10 +824,10 @@ theorem simulates_connected (h : RelatedParts s t) (hcap : s.txBuffer.capacity �
       have hq : s.state = .lastAck := by
         simp only [challengedInLastAck, Bool.and_eq_true, beq_iff_eq] at hch
         exact hch.1.1
-      refine ⟨?_, by simp only [hch, ↓reduceIte]⟩
+      refine ⟨?_, .inl (by simp only [hch, ↓reduceIte])⟩
       simpa [show s.rxFinReceived = true by rw [hR, hq]; rfl] using hfit
-    · left
-      simp only [hch, Bool.false_eq_true, ↓reduceIte]
+    · simp only [hch, Bool.false_eq_true, ↓reduceIte]
+      exact receive_or_ackReply rfl
 
 /-! ## SYN-RECEIVED -/
 
@@ -881,8 +905,8 @@ theorem simulates_synReceived (h : RelatedParts s t) (hasm : 0 < s.assembler.cap
       have hk : kept.contains .closeAfterSynAcked = true := by decide
       cases hcs : s.closeQueued <;> cases hf : fin <;> cases t' <;>
         simp_all [Tcb.carryOutClose, Tcb.withFin, State.toSpec, SeqNum.add_zero]
-  · left
-    simp only [hch, Bool.false_eq_true, ↓reduceIte]
+  · simp only [hch, Bool.false_eq_true, ↓reduceIte]
+    exact receive_or_ackReply rfl
 
 /-! ## The theorems -/
 

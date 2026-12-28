@@ -213,6 +213,7 @@ theorem process_cases {s : Socket} {cx : Context} {src dst : IPAddr} {repr : Tcp
           let u := (t.takeAck cx repr (s'.ackedBy repr).len).updateTimers cx repr
             (s'.ackedBy repr).len (s'.ackedBy repr).all
           if s'.challengedInLastAck (s'.ackedBy repr) then P (u.challengeAckReply cx src dst repr)
+          else if s'.finAfterGap repr p off then P (u.ackReply cx src dst repr)
           else P (u.receive cx src dst repr p off)) :
     P (s.process cx src dst repr) := by
   unfold process processPhases
@@ -234,7 +235,9 @@ theorem process_cases {s : Socket} {cx : Context} {src dst : IPAddr} {repr : Tcp
       | error o => exact id
       | ok t =>
         dsimp only
-        split <;> exact id
+        split
+        · exact id
+        · split <;> exact id
 
 end Socket
 
