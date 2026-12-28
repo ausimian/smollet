@@ -5,7 +5,7 @@ import Smollet.TCP.Invariants.SendSequence
 
 Every segment `prepare` builds with data is the transmit buffer's bytes at
 its sequence number, within what is queued, and inside the peer's window
-but for a zero-window probe and a fast retransmission
+but for a zero-window probe and what a fast retransmission sends again
 (`sendsQueuedData`), for a transmit buffer of at most 2³⁰ bytes.
 
 `prepare` reads the data with `RingBuffer.getAllocated`, from SND.UNA for a
@@ -25,17 +25,18 @@ open Smollet.Storage Smollet.Wire Std.WP SeqNum
 
 /-! ## What a segment needs -/
 
-/-- `sendsQueuedData` as a function of what it reads: SND.UNA, the transmit
-buffer and the peer's window, and the segment's control, sequence number,
-payload and flags. -/
-def queuedOk (L : SeqNum) (tx : RingBuffer) (W : Nat) (control : Control) (seq : SeqNum)
+/-- `sendsQueuedData` as a function of what it reads: SND.UNA, how far past it
+sending has got, the transmit buffer and the peer's window, and the segment's
+control, sequence number, payload and flags. -/
+def queuedOk (L : SeqNum) (M : Nat) (tx : RingBuffer) (W : Nat) (control : Control) (seq : SeqNum)
     (payload : ByteArray) (zwp ka fr : Bool) : Bool :=
   if ka || payload.isEmpty then true
   else
     let start := L.add (if control == .syn then 1 else 0)
     let offset := seq.diff start
     (SeqNum.sle start seq && payload == tx.readAllocated offset payload.size &&
-      offset + payload.size ≤ tx.len) && (zwp || fr || offset + payload.size ≤ W)
+      offset + payload.size ≤ tx.len) && (zwp || offset + payload.size ≤ W ||
+        (fr && offset + payload.size ≤ M))
 
 theorem sendsQueuedData_mk (p : Socket) (src dst : Std.Net.IPAddr) (hop : UInt8)
     (sp dp : UInt16) (control : Control) (seq : SeqNum) (ack : Option SeqNum) (win : UInt16)
@@ -43,20 +44,20 @@ theorem sendsQueuedData_mk (p : Socket) (src dst : Std.Net.IPAddr) (hop : UInt8)
     (ts : Option Timestamp) (payload : ByteArray) (zwp ka fr : Bool) :
     p.sendsQueuedData ⟨⟨src, dst, hop, ⟨sp, dp, control, seq, ack, win, ws, mss, sackP, sackR, ts,
       payload⟩⟩, zwp, ka, fr⟩ =
-      queuedOk p.localSeqNo p.txBuffer p.remoteWinLen control seq payload zwp ka fr := rfl
+      queuedOk p.localSeqNo p.sentLen p.txBuffer p.remoteWinLen control seq payload zwp ka fr := rfl
 
-theorem queuedOk_keepAlive {L : SeqNum} {tx : RingBuffer} {W : Nat} {c : Control} {seq : SeqNum}
-    {pl : ByteArray} {zwp ka fr : Bool} (h : ka = true) : queuedOk L tx W c seq pl zwp ka fr := by
+theorem queuedOk_keepAlive {L : SeqNum} {M W : Nat} {tx : RingBuffer} {c : Control} {seq : SeqNum}
+    {pl : ByteArray} {zwp ka fr : Bool} (h : ka = true) : queuedOk L M tx W c seq pl zwp ka fr := by
   simp [queuedOk, h]
 
-theorem queuedOk_empty {L : SeqNum} {tx : RingBuffer} {W : Nat} {c : Control} {seq : SeqNum}
-    {zwp ka fr : Bool} : queuedOk L tx W c seq .empty zwp ka fr := by
+theorem queuedOk_empty {L : SeqNum} {M W : Nat} {tx : RingBuffer} {c : Control} {seq : SeqNum}
+    {zwp ka fr : Bool} : queuedOk L M tx W c seq .empty zwp ka fr := by
   simp [queuedOk, ByteArray.isEmpty]
 
 /-- Our FIN as the zero-window probe goes with no data. -/
-theorem queuedOk_finProbe {t : Socket} {L : SeqNum} {tx : RingBuffer} {W : Nat} {c : Control}
+theorem queuedOk_finProbe {t : Socket} {L : SeqNum} {M W : Nat} {tx : RingBuffer} {c : Control}
     {seq : SeqNum} {pl : ByteArray} {zwp ka fr : Bool} (h : (t.wantsFin && pl.isEmpty) = true) :
-    queuedOk L tx W c seq pl zwp ka fr := by
+    queuedOk L M tx W c seq pl zwp ka fr := by
   simp only [Bool.and_eq_true] at h
   simp [queuedOk, h.2]
 
@@ -68,19 +69,23 @@ theorem getAllocated_end (b : RingBuffer) (off sz : Nat)
   simp only [ByteArray.isEmpty, beq_eq_false_iff_ne, ne_eq] at h
   omega
 
-/-- A fast retransmission: queued data from SND.UNA. -/
-theorem queuedOk_retx {L : SeqNum} {tx : RingBuffer} {W : Nat} {c : Control} {sz : Nat}
-    {zwp ka : Bool} (hc : c ≠ .syn) : queuedOk L tx W c L (tx.getAllocated 0 sz) zwp ka true := by
+/-- A fast retransmission: queued data from SND.UNA, as much as was sent
+before or the window allows. -/
+theorem queuedOk_retx {L : SeqNum} {M W : Nat} {tx : RingBuffer} {c : Control} {sz : Nat}
+    {zwp ka : Bool} (hc : c ≠ .syn) (hsz : sz ≤ max M W) :
+    queuedOk L M tx W c L (tx.getAllocated 0 sz) zwp ka true := by
   have hc' : (c == .syn) = false := by simpa using hc
+  have hsize := RingBuffer.size_getAllocated tx 0 sz
   unfold queuedOk
   simp only [hc', Bool.false_eq_true, ite_false, SeqNum.add_zero, SeqNum.diff, dist_self,
-    sle_refl, RingBuffer.readAllocated_getAllocated, beq_self_eq_true, Bool.true_and,
-    Bool.or_true, Bool.and_true]
+    sle_refl, RingBuffer.readAllocated_getAllocated, beq_self_eq_true, Bool.true_and]
   split
   · rfl
   · rename_i hne
     simp only [Bool.or_eq_true, not_or, Bool.not_eq_true] at hne
-    simpa using getAllocated_end _ _ _ hne.2
+    have hend := getAllocated_end _ _ _ hne.2
+    simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq]
+    omega
 
 /-- Data from SND.NXT, as much as the window from there allows, or a
 zero-window probe. -/
@@ -89,7 +94,7 @@ theorem queuedOk_data {t : Socket} {c : Control} {sz : Nat} {zwp ka fr : Bool}
     (hsz : zwp = true ∨
       sz ≤ if (t.localSeqNo.add t.remoteWinLen).sge t.remoteLastSeq = true then
         (t.localSeqNo.add t.remoteWinLen).diff t.remoteLastSeq else 0) :
-    queuedOk t.localSeqNo t.txBuffer t.remoteWinLen c t.remoteLastSeq
+    queuedOk t.localSeqNo t.sentLen t.txBuffer t.remoteWinLen c t.remoteLastSeq
       (t.txBuffer.getAllocated t.flightSize sz) zwp ka fr := by
   have hc' : (c == .syn) = false := by simpa using hc
   unfold queuedOk flightSize
@@ -110,7 +115,7 @@ theorem queuedOk_data {t : Socket} {c : Control} {sz : Nat} {zwp ka fr : Bool}
   refine ⟨(sle_iff_dist _ _).mpr (by omega), ?_⟩
   rcases hsz with hz | hsz
   · exact Or.inl (Or.inl hz)
-  right
+  refine Or.inl (Or.inr ?_)
   -- SND.NXT is `d` past SND.UNA, and the window's limit from there is what
   -- is left of it.
   split at hsz
@@ -141,7 +146,8 @@ theorem prepare_sendsQueuedData_of_len (s : Socket) (cx : Context) (hL : s.txBuf
   all_goals simp +zetaDelta only [ite_true, ite_false, Bool.false_eq_true, sendsQueuedData_mk]
   all_goals first
     | with_reducible exact queuedOk_empty
-    | (with_reducible apply queuedOk_retx; decide)
+    -- `sentLen` does not read the flag `prepare` clears, but has to be unfolded.
+    | ((with_reducible apply queuedOk_retx) <;> first | decide | exact Nat.min_le_right _ _)
     | (with_reducible have h := ‹(wantsFin _ && ByteArray.isEmpty _) = true›
        exact queuedOk_finProbe h)
     | (with_reducible apply queuedOk_data hL <;> first
@@ -153,9 +159,9 @@ theorem prepare_sendsQueuedData_of_len (s : Socket) (cx : Context) (hL : s.txBuf
        simp +zetaDelta only [↓reduceIte, Bool.false_eq_true] at h
        with_reducible exact h)
 /-- Every data segment `prepare` builds is the queued bytes at its sequence
-number, inside the peer's window but for a zero-window probe and a fast
-retransmission, for a transmit buffer of at most 2³⁰ bytes, as `Stack.new`
-ensures, and well formed, so that what is queued fits it. -/
+number, inside the peer's window but for a zero-window probe and what a fast
+retransmission sends again, for a transmit buffer of at most 2³⁰ bytes, as
+`Stack.new` ensures, and well formed, so that what is queued fits it. -/
 theorem prepare_sendsQueuedData {s p : Socket} {cx : Context} {sent : Sent}
     (hcap : s.txBuffer.capacity ≤ 2 ^ 30) (hbuf : s.buffersWellFormed)
     (h : s.prepare cx = (p, some sent)) : p.sendsQueuedData sent := by

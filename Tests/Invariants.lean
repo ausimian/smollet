@@ -134,8 +134,21 @@ def eachInvariantBites : TestM Unit := do
   check "sendsQueuedData passes queued data inside the window" (s.sendsQueuedData (send "ab"))
   check "sendsQueuedData flags data that is not queued" !(s.sendsQueuedData (send "aX"))
   check "sendsQueuedData flags data outside the window" !(s.sendsQueuedData (send "abc"))
-  check "sendsQueuedData lets a fast retransmission past the window"
-    (s.sendsQueuedData { send "abc" with isFastRetransmit := true })
+  -- Past it, a fast retransmission holds only what was sent before.
+  check "sendsQueuedData flags a fast retransmission of new data outside the window"
+    !(s.sendsQueuedData { send "abc" with isFastRetransmit := true })
+  let sent := { s with sndMax := s.localSeqNo.add 3 }
+  check "sendsQueuedData lets a fast retransmission of what was sent past the window"
+    (sent.sendsQueuedData { send "abc" with isFastRetransmit := true })
+  check "sendsQueuedData flags new data behind what was sent"
+    !(sent.sendsQueuedData { send "abcd" with isFastRetransmit := true })
+  check "sendsQueuedData lets only a fast retransmission past the window"
+    !(sent.sendsQueuedData (send "abc"))
+  -- No step leaves `sndMax` behind SND.UNA, but no invariant says so.
+  for n in [1, 2 ^ 31 - 1] do
+    let behind := { s with sndMax := s.localSeqNo.sub n }
+    check s!"sendsQueuedData flags new data past the window with `sndMax` {n} behind SND.UNA"
+      !(behind.sendsQueuedData { send "abc" with isFastRetransmit := true })
 
 def cx0 : TCP.Context :=
   { now := ⟨0⟩, addresses := [{ address := here, prefixLen := 24 }], isn := ⟨10000⟩ }
@@ -945,6 +958,41 @@ def finInWindow : TestM Unit := do
   let some t := due s 10 | check "FIN: nothing due after the window closed" false
   checkEq "FIN: again at a zero window" (sends s t).2 (fin 10007)
 
+/-- A fast retransmission sends no new data past the peer's window (#140). RFC
+7323 §2.4: "The initial transmission MUST be within the window announced by the
+most recent <ACK>". What was sent before may go again past it (RFC 9293 §3.8.6,
+MAY-7), and new data inside it may go along, as in smoltcp, which sends up to
+an MSS whatever the window. -/
+def fastRetransmitInWindow : TestM Unit := do
+  let queue (s : TCP.Socket) (text : String) : TCP.Socket :=
+    ((s.sendSlice text.toUTF8).toOption.map (·.1)).getD s
+  -- The first of these changes the window, unless it was `wnd` already.
+  let dups (s : TCP.Socket) (wnd : UInt16) : TCP.Socket :=
+    (List.range 4).foldl (fun s _ => peerAck s 10 10001 wnd) s
+  -- Ten bytes queued at a window of 4: four go, and only they go again.
+  let (s, p) := sends (queue (peerAck finSocket 0 10001 4) "abcdefghij") 0
+  checkEq "fast retransmission: the window's worth goes" p (some (.none, 10001, "abcd"))
+  let (r, p) := sends (dups s 4) 20
+  checkEq "fast retransmission: nothing past the window" p (some (.none, 10001, "abcd"))
+  checkEq "fast retransmission: SND.NXT stays, and the timer is set"
+    (r.remoteLastSeq.val, r.sndMax.val, r.timer.isRetransmit) (10005, 10005, true)
+  checkEq "fast retransmission: the rest goes as the window opens"
+    (sends (peerAck r 30 10005 1000) 30).2 (some (.psh, 10005, "efghij"))
+  -- The window has shrunk below what was sent: all of that goes again, and
+  -- nothing queued since.
+  let (s, p) := sends (queue finSocket "abcdef") 0
+  checkEq "fast retransmission: six go" p (some (.psh, 10001, "abcdef"))
+  for wnd in [(3 : UInt16), 0] do
+    checkEq s!"fast retransmission: what was sent goes past a window of {wnd}"
+      (sends (dups (queue s "ghij") wnd) 20).2 (some (.none, 10001, "abcdef"))
+  -- The window has grown, though not to all that is queued: new data goes
+  -- along, up to its edge.
+  checkEq "fast retransmission: new data inside the window goes along"
+    (sends (dups (queue s "ghij") 8) 20).2 (some (.none, 10001, "abcdefgh"))
+  let behind := { established with sndMax := ⟨10000⟩, timer := Timer.setForFastRetransmit }
+  checkEq "fast retransmission: keeps to the window with `sndMax` behind SND.UNA"
+    (sends behind 0).2 (some (.none, 10001, "ab"))
+
 /-- ABORT in CLOSED answers an error and changes nothing (#105). RFC
 9293 §3.10.5, CLOSED STATE: "Otherwise, return "error: connection does not
 exist"". Every other state answers ok. -/
@@ -1142,6 +1190,7 @@ def suite : TestM Unit := do
   resendsAfterPartialAck
   resendsFinAfterDuplicateAcks
   finInWindow
+  fastRetransmitInWindow
   abortInClosed
   openInTimeWait
   resetAtSndNxt

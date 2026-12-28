@@ -92,8 +92,8 @@
   refines the spec in the same way (`Smollet.TCP.Refinement.ArriveOpen`).
 - A proof that every data segment the engine sends is the queued data at
   its sequence number, inside the peer's window but for zero-window probes
-  and fast retransmissions (for transmit buffers of at most 2³⁰ bytes,
-  while both buffers are well formed).
+  and what fast retransmissions send again (for transmit buffers of at most
+  2³⁰ bytes, while both buffers are well formed).
 - The TCP engine takes `Std.Net.IPAddr` addresses of either family, as
   smoltcp's takes `IpAddress`: a connection's endpoints, a listener's
   endpoint, and the interface's addresses (`Cidr`, whose prefix length must
@@ -221,6 +221,11 @@
   flight, as data is. smoltcp 0.14.0 sends nothing then and turns its
   retransmission timer off, so if the FIN was lost, the socket stayed in
   FIN-WAIT-1 or CLOSING until a user timeout, if one was set.
+- A fast retransmission sends no new data past the peer's window, as RFC
+  7323 requires. smoltcp 0.14.0 sends up to an MSS of whatever is queued, so
+  when less than that was in flight, three duplicate ACKs sent data the peer
+  had no room for. What was sent before still goes again whatever the
+  window.
 - A segment whose ACK is older than one already taken keeps its data: the
   ACK is ignored and the data received, as RFC 9293 asks. smoltcp 0.14.0
   drops the segment, so when both ends were sending and segments were
