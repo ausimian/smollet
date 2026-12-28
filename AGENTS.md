@@ -290,6 +290,11 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
     byte carries no FIN. The spec counts the FIN in `emitAck`'s window
     test. One vector step in each set changes: step 9 of
     `test_fin_wait_1_retransmit_reset_after_ack`.
+29. Merged: #140. A fast retransmission sends again what was sent before
+    (`Socket.sentLen`), whatever the peer's window, and new data only inside the
+    window (`prepare`), where smoltcp sends up to an MSS of what is queued.
+    `sendsQueuedData` holds fast retransmissions to this, where it
+    exempted them. No vector step changes.
 
 M4 (refinement against RFC 9293, ADR 0017, #94) is under way, in six
 slices, each its own PR into `main`. Fixes M4 finds in the engine have an

@@ -28,9 +28,10 @@ def timedOut (s : Socket) (now : Instant) : Bool :=
 /-- Whether there is data, a SYN or a FIN to send now. smoltcp unwraps the
 tuple here; callers only ask with one. -/
 def seqToTransmit (s : Socket) (cx : Context) : Bool := Id.run do
-  -- A fast retransmission goes whatever the windows say. It may be of our FIN
-  -- alone. smoltcp asks only for data, so three duplicate ACKs stop such a
-  -- FIN: nothing goes, and the timer is left idle (#135).
+  -- A fast retransmission goes whatever the windows say, though it takes new
+  -- data only from inside the peer's (`prepare`). It may be of our FIN alone.
+  -- smoltcp asks only for data, so three duplicate ACKs stop such a FIN:
+  -- nothing goes, and the timer is left idle (#135).
   if s.pendingFastRetransmit && (!s.txBuffer.isEmpty || s.wantsFin) then return true
   let optionsLen := if s.timestampsEnabled then 12 else 0
   let localAddr := match s.tuple with
@@ -100,7 +101,8 @@ structure Sent where
   packet : Packet
   isZeroWindowProbe : Bool
   isKeepAlive : Bool
-  /-- A fast retransmission, which ignores the peer's window. -/
+  /-- A fast retransmission, which may send again what was sent before,
+  whatever the peer's window. -/
   isFastRetransmit : Bool
 
 /-- The first part of `prepare`: start the timeout clock, give up on a
@@ -176,7 +178,10 @@ def prepare (s : Socket) (cx : Context) : Socket × Option Sent := Id.run do
     let effectiveMss := s.effectiveMss cx tuple.localEp.addr (repr.headerLen - tcpHeaderLen)
     let mut offset := 0
     if s.pendingFastRetransmit then
-      let size := min effectiveMss s.txBuffer.len
+      -- What was sent before may go again whatever the peer's window (RFC 9293
+      -- §3.8.6, MAY-7), but new data only inside it (RFC 7323 §2.4). smoltcp
+      -- does not look at the window (#140).
+      let size := min (min effectiveMss s.txBuffer.len) (max s.sentLen s.remoteWinLen)
       repr := { repr with seqNumber := s.localSeqNo, payload := s.txBuffer.getAllocated 0 size }
       s := { s with pendingFastRetransmit := false }
       isFastRetransmit := true

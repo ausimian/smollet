@@ -101,7 +101,9 @@ segment directly.
 **Left out on purpose.** ADR 0003's example `SND.NXT ≤ SND.UNA + SND.WND` is
 not an invariant of smoltcp: the peer may shrink its window below what has
 been sent. `sendsQueuedData` states the part that holds, that new data is
-sent inside the window.
+sent inside the window, but for a zero-window probe's byte. It holds a fast
+retransmission to that too: past the window, one sends only what was sent
+before (#140).
 
 **The receive window's edge moves right only, proved of an ACK alone.**
 RFC 7323 §2.4 asks that data an earlier ACK allowed still be taken (#100).

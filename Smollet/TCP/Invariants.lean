@@ -165,7 +165,9 @@ def broken (s : Socket) : List String := (s.invariants.filter (!·.2)).map (·.1
 
 /-- A data segment `prepare` builds is the queued data at its sequence
 number, and stays inside the peer's window, but for a zero-window probe's
-one byte and a fast retransmission. Keep-alives are not data. -/
+one byte and what a fast retransmission sends again: past the window, that
+holds nothing beyond the highest sequence number sent (`sentLen`, #140).
+Keep-alives are not data. -/
 def sendsQueuedData (s : Socket) (sent : Sent) : Bool :=
   let seg := sent.packet.segment
   if sent.isKeepAlive || seg.payload.isEmpty then true
@@ -175,8 +177,8 @@ def sendsQueuedData (s : Socket) (sent : Sent) : Bool :=
     let inBuffer := SeqNum.sle start seg.seqNumber &&
       seg.payload == s.txBuffer.readAllocated offset seg.payload.size &&
       offset + seg.payload.size ≤ s.txBuffer.len
-    let inWindow := sent.isZeroWindowProbe || sent.isFastRetransmit ||
-      offset + seg.payload.size ≤ s.remoteWinLen
+    let inWindow := sent.isZeroWindowProbe || offset + seg.payload.size ≤ s.remoteWinLen ||
+      (sent.isFastRetransmit && offset + seg.payload.size ≤ s.sentLen)
     inBuffer && inWindow
 
 end Socket

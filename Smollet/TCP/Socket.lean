@@ -567,6 +567,12 @@ def wantsFin (s : Socket) : Bool :=
   | .finWait1 | .closing | .lastAck => true
   | _ => false
 
+/-- How far past SND.UNA sending has got, a retransmission timeout or not: what
+may go again whatever the peer's window (`prepare`, #140). It is 0 if `sndMax`
+is behind SND.UNA, which no step leaves it (`checkAck`). -/
+def sentLen (s : Socket) : Nat :=
+  if SeqNum.sge s.sndMax s.localSeqNo then s.sndMax.diff s.localSeqNo else 0
+
 /-- Whether our FIN may go with, or after, the last of the text. The FIN takes
 the sequence number after the text (RFC 9293 §3.4), and RFC 7323 §2.4 has it
 that "The initial transmission MUST be within the window announced by the most

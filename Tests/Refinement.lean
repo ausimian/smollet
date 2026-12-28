@@ -527,6 +527,11 @@ def witnesses : List Witness := [
       call 0 "close", dispatch 0] ++ List.replicate 4 (seg 10 .none 1001 (some 10001) (wnd := 6)) ++
       [dispatch 20]
     rejects := none },
+  { name := "a fast retransmission sends no new data past the window (#140)"
+    actions := accepted ++ [seg 0 .none 1001 (some 10001) (wnd := 4), sendText 0 "abcdefghij",
+      dispatch 0] ++ List.replicate 3 (seg 10 .none 1001 (some 10001) (wnd := 4)) ++
+      [dispatch 20, seg 30 .none 1001 (some 10005), dispatch 30]
+    rejects := none },
   { name := "a SYN and a SYN,ACK sent again offer the same window scale"
     engine := engine 131072 64
     actions := [connect, dispatch 0, dispatch 2000, call 0 "reset", listen,
