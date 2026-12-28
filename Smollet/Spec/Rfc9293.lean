@@ -86,11 +86,12 @@ the clause. The main ones:
   valid if its sequence number is in the window" (§3.5.3). An RST may carry
   text (SHLD-2), and Table 6 would accept or refuse it by where the text
   lies. So the first step tests an RST by SEG.SEQ alone.
-- **TIME-WAIT's timer** restarts on "a retransmission of the remote FIN"
-  (§3.10.7.4, fifth step). The FIN lies before RCV.NXT, so the first step
-  drops it, and that is where the timer restarts. Another segment the
-  first step drops in TIME-WAIT, but an RST, may restart it or not, and so
-  may another FIN in the window (the eighth step). Nothing else of
+- **TIME-WAIT's timer.** The RFC restarts it on "a retransmission of the
+  remote FIN" (§3.10.7.4, fifth step), with no requirement ID. TIME-WAIT
+  lasts 2×MSL with the restart or without it, so either is allowed. The FIN
+  lies before RCV.NXT, so this is decided where the first step drops it. The
+  same choice is allowed for any other segment dropped there, except an RST,
+  and for a second FIN in the window (the eighth step). Nothing else of
   ESTABLISHED's processing of the ACK applies in TIME-WAIT.
 - **A second FIN**, in the window after the peer's FIN was received, is
   ignored, and the rest of its segment is processed. Read literally, the
@@ -935,15 +936,12 @@ window may be dropped, or processed with its text and FIN trimmed off.
 In TIME-WAIT, a retransmission of the peer's FIN lies before RCV.NXT, and
 is dropped here: "The only thing that can arrive in this state is a
 retransmission of the remote FIN. Acknowledge it, and restart the 2 MSL
-timeout" (fifth step). Dropping it restarts the time-wait timer. Any other
-segment but an RST dropped here may restart it or not: the RFC says
-nothing of them, and restarting only lengthens TIME-WAIT. -/
+timeout" (fifth step). Dropping it, or any other segment but an RST, may
+restart the time-wait timer or not (the module's note). -/
 def checkSeq (now : Instant) (t : Tcb) (seg : Seg) : List Phase :=
   let restarted := { t with timeWaitFrom := now }
   let dropped : List Phase :=
-    if t.state != .timeWait then [.done t]
-    else if seg.fin then [.done restarted]
-    else [.done restarted, .done t]
+    if t.state == .timeWait then [.done restarted, .done t] else [.done t]
   if seg.rst then (if t.rstValid seg then [.more t] else [.done t])
   else if t.acceptable seg then [.more t]
   else if t.rcvWnd == 0 && seg.seq == t.rcvNxt then dropped ++ [.more t]

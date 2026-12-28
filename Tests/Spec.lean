@@ -429,8 +429,9 @@ def relaxations : TestM Unit := do
      l0 (arriving { seq := sq 1001, ack := some (sq 5002), fin := true, wnd := 2000 })]
   let restartsOn (seg : Seg) :=
     tw.map fun t => (next [] t (atMs 5000 (arriving seg))).map (·.timeWaitFrom == .ofMillis 5000)
-  checkEq "TIME-WAIT: the peer's FIN again must restart the timer"
-    (restartsOn { seq := sq 1001, ack := some (sq 5002), fin := true, wnd := 2000 }) (some [true])
+  checkEq "TIME-WAIT: the peer's FIN again may restart the timer or not"
+    (restartsOn { seq := sq 1001, ack := some (sq 5002), fin := true, wnd := 2000 })
+    (some [true, false])
   checkEq "TIME-WAIT: old text dropped may restart the timer or not"
     (restartsOn { seq := sq 1000, ack := some (sq 5002), wnd := 2000, text := bytes "a" })
     (some [true, false])

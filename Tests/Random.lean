@@ -230,17 +230,8 @@ def misreadPastEdge : Departure where
     return { c with labels, tcb := { c.tcb with rcvNxt := seg.seq }
                     finish := fun t => { c.finish t with rcvNxt := c.tcb.rcvNxt } }
 
-/-- In TIME-WAIT, a segment with a FIN may leave the timer as it was. -/
-def timeWaitKept : Departure where
-  name := "a FIN in TIME-WAIT does not restart the timer"
-  triage := "the spec's reading is to be widened (#94, slice 5)"
-  repair c := do
-    let seg ← c.arrival
-    guard (seg.fin && c.before.state == .timeWait && c.after.state == .timeWait)
-    return { c with finish := fun t => { c.finish t with timeWaitFrom := c.tcb.timeWaitFrom } }
-
 def departures : List Departure :=
-  [overlapReplaces, synAckShrinks, finPastEdge, misreadPastEdge, timeWaitKept]
+  [overlapReplaces, synAckShrinks, finPastEdge, misreadPastEdge]
 
 /-- Up to `n` of `xs` at once, fewest first. -/
 def choices {α : Type} (xs : List α) (n : Nat) : List (List α) :=

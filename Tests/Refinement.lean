@@ -636,13 +636,13 @@ def witnesses : List Witness := [
     rejects := none },
   { name := "check order: in TIME-WAIT, the peer's FIN again with an ACK below MAY-12's leaves the timer"
     actions := timeWait ++ [seg 5000 .fin 1001 (some 9001)]
-    rejects := some (7, "SEGMENT ARRIVES FIN,ACK, then send ACK in TIME-WAIT: not related by TIME-WAIT") },
+    rejects := none },
   { name := "check order: in TIME-WAIT, the peer's FIN again with no ACK leaves the timer"
     actions := timeWait ++ [seg 5000 .fin 1001 none]
-    rejects := some (7, "SEGMENT ARRIVES FIN in TIME-WAIT: not related by TIME-WAIT") },
+    rejects := none },
   { name := "check order: in TIME-WAIT, the peer's FIN again with an ACK past SND.NXT leaves the timer"
     actions := timeWait ++ [seg 5000 .fin 1001 (some 20000)]
-    rejects := some (7, "SEGMENT ARRIVES FIN,ACK, then send ACK in TIME-WAIT: not related by TIME-WAIT") },
+    rejects := none },
   { name := "an MSS option below 48 is taken as 48 (ADR 0021)"
     actions := [listen, seg 0 .syn 1000 none (mss := some 10), dispatch 0]
     rejects := some (1, "SEGMENT ARRIVES SYN in LISTEN: not related by send MSS")
