@@ -921,6 +921,31 @@ def resendsFinAfterDuplicateAcks : TestM Unit := do
     checkEq s!"FIN: again when the timer expires, {repr state}" (sends s 60000).2
       (some (.fin, ack, ""))
 
+/-- The peer's FIN is no duplicate ACK (#139): RFC 5681 §2 (c) asks that "the
+SYN and FIN bits are both off". Like text, it starts the count again. smoltcp
+counts a bare FIN, so that two duplicate ACKs and the FIN are taken for a loss. -/
+def finNoDuplicate : TestM Unit := do
+  let .ok (s, _) := finSocket.sendSlice "abc".toUTF8 | check "peer's FIN: send" false
+  let (s, p) := sends s 0
+  checkEq "peer's FIN: data in flight" p (some (.psh, 10001, "abc"))
+  let count (s : TCP.Socket) := (s.state, s.localRxDupAcks, s.timer == .fastRetransmit)
+  let from_ (s : TCP.Socket) (control : Wire.Control) (seq : Nat) :=
+    (s.process (at_ 10) peer here (seg control seq (some 10001) .empty)).1
+  let two := from_ (from_ s .none 1001) .none 1001
+  checkEq "peer's FIN: two duplicates" (count two) (.established, 2, false)
+  let fin := from_ two .fin 1001
+  checkEq "peer's FIN: taken, and not counted" (count fin) (.closeWait, 0, false)
+  check "peer's FIN: the data does not go again" ((sends fin 20).2.all (·.2.2 != "abc"))
+  -- Nor is one that waits for text before it.
+  let early := from_ two .fin 1005
+  checkEq "peer's FIN: not taken yet, and not counted" (count early) (.established, 0, false)
+  -- Three duplicates after it are a loss.
+  let dup (s : TCP.Socket) := from_ s .none 1002
+  checkEq "peer's FIN: two duplicates after it" (count (dup (dup fin))) (.closeWait, 2, false)
+  let lost := dup (dup (dup fin))
+  checkEq "peer's FIN: three duplicates after it" (count lost) (.closeWait, 3, true)
+  checkEq "peer's FIN: then the data goes again" (sends lost 20).2 (some (.psh, 10001, "abc"))
+
 /-- Our FIN goes for the first time only inside the peer's window, or alone as
 the zero-window probe (#130). RFC 9293 §3.4 counts it in the segment's length,
 and RFC 7323 §2.4 has it that "The initial transmission MUST be within the
@@ -1447,6 +1472,7 @@ def suite : TestM Unit := do
   probesAfterTimeout
   resendsAfterPartialAck
   resendsFinAfterDuplicateAcks
+  finNoDuplicate
   finInWindow
   fastRetransmitInWindow
   windowUpdateInLastAck

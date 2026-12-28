@@ -498,9 +498,12 @@ def takeAck (s : Socket) (cx : Context) (repr : TcpRepr) (ackLen : Nat) : Socket
   if ackLen > 0 then
     s := { s with txBuffer := s.txBuffer.dequeueAllocated ackLen }
   if let some a := ack then
-    let duplicate := match s.localRxLastAck with
-      | some last => repr.payload.isEmpty && last == a && SeqNum.slt a s.remoteLastSeq &&
-          !isWindowUpdate
+    -- RFC 5681 §2 (c): in a duplicate ACK "the SYN and FIN bits are both off".
+    -- smoltcp counts the peer's bare FIN (#139). It starts the count again, as
+    -- text does. No SYN comes here with data in flight (`checkAck`).
+    let duplicate : Bool := match s.localRxLastAck with
+      | some last => repr.payload.isEmpty && repr.control != .fin && last == a &&
+          SeqNum.slt a s.remoteLastSeq && !isWindowUpdate
       | none => false
     if duplicate then
       let dups := if s.localRxDupAcks == 255 then 255 else s.localRxDupAcks + 1
