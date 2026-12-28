@@ -673,6 +673,50 @@ def oldSegmentWindow : TestM Unit := do
   checkEq "old window: an older ACK at the same SEG.SEQ is not"
     (s3.remoteWinLen, s3.localSeqNo.val) (30, 10004)
 
+/-- #148: the segment that completes SYN-RECEIVED gives its window, even one
+that starts before the peer's SYN. RFC 9293 §3.10.7.4: "enter ESTABLISHED state
+and continue processing with the variables below set to: SND.WND <- SEG.WND,
+SND.WL1 <- SEG.SEQ, SND.WL2 <- SEG.ACK", with no test of SND.WL1. -/
+def completingWindow : TestM Unit := do
+  let window (s : TCP.Socket) :=
+    (s.state, s.remoteWinLen, s.maxSndWnd, s.sndWl1.val, s.sndWl2.val)
+  let syn := { seg .syn 1000 none .empty with windowLen := 5 }
+  -- "bcd" of the text lies after the SYN, and reaches into the window.
+  let early (control : Wire.Control) :=
+    { seg control 999 (some 10001) "abcd".toUTF8 with windowLen := 77 }
+  let .ok l := (Socket.new 64 64).listen { port := 80 } | check "completing window: listen" false
+  let (l, _) := l.process cx0 peer here syn
+  let (l, _) := l.dispatch cx0
+  checkEq "completing window: the SYN's" (window l) (.synReceived, 5, 5, 1000, 10000)
+  let (s, _) := l.process cx0 peer here (early .none)
+  checkEq "completing window: a segment before the SYN gives its window"
+    (window s, s.rxBuffer.len) ((.established, 77, 77, 999, 10001), 2)
+  let (s, _) := l.process cx0 peer here (early .fin)
+  checkEq "completing window: so does one with a FIN"
+    (window s, s.rxBuffer.len) ((.closeWait, 77, 77, 999, 10001), 2)
+  -- With a close queued.
+  let (s, _) := l.close.process cx0 peer here (early .none)
+  checkEq "completing window: and one that carries out a close" (window s)
+    (.finWait1, 77, 77, 999, 10001)
+  -- A smaller window is taken too, and MAX.SND.WND stays the SYN's.
+  let (s, _) := l.process cx0 peer here { early .none with windowLen := 0 }
+  checkEq "completing window: a zero window" (window s) (.established, 0, 5, 999, 10001)
+  -- A simultaneous open.
+  let .ok a := (Socket.new 64 64).connect cx0 { addr := peer, port := 49500 } { port := 80 }
+    | check "completing window: connect" false
+  let (a, _) := a.dispatch cx0
+  let (a, _) := a.process cx0 peer here syn
+  checkEq "completing window: a simultaneous open" a.state .synReceived
+  let (a, _) := a.dispatch cx0
+  let (a, _) := a.process cx0 peer here (early .none)
+  checkEq "completing window: a simultaneous open's is taken" (window a)
+    (.established, 77, 77, 999, 10001)
+  -- From then on an old segment's window is not taken (#86).
+  let (s, _) := l.process cx0 peer here (seg .none 1001 (some 10001) .empty)
+  let (s, _) := s.process cx0 peer here (early .none)
+  checkEq "completing window: once synchronized, an old segment's is not" (window s)
+    (.established, 1000, 1000, 1001, 10001)
+
 /-- #99: an ACK below SND.UNA is ignored, and the segment's text taken. RFC
 9293 §3.10.7.4: "If the ACK is a duplicate (SEG.ACK =< SND.UNA), it can be
 ignored." RFC 5961's check, there, discards the segment and answers it with
@@ -1398,6 +1442,7 @@ def suite : TestM Unit := do
   windowScaleClamped
   ackOfUnsentData
   oldSegmentWindow
+  completingWindow
   oldAck
   probesAfterTimeout
   resendsAfterPartialAck

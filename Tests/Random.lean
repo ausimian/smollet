@@ -171,19 +171,6 @@ structure Departure where
   /-- The step without the departure, if it may show it. -/
   repair : Case → Option Case
 
-/-- The segment that completes SYN-RECEIVED starts before the peer's SYN, and
-its window is not taken. -/
-def synReceivedWindow : Departure where
-  name := "SYN-RECEIVED completed without its window"
-  triage := "engine bug, #148"
-  repair c := do
-    let seg ← c.arrival
-    guard (c.before.state == .synReceived && SeqNum.slt seg.seq c.before.sndWl1 &&
-      c.after.sndWl1 == c.before.sndWl1)
-    return { c with finish := fun t => { c.finish t with
-      sndWnd := some c.before.remoteWinLen, sndWl1 := c.before.sndWl1, sndWl2 := c.before.sndWl2
-      maxSndWnd := c.before.maxSndWnd } }
-
 /-- Text that overlaps octets held out of order replaces them, where the spec
 keeps the ones held. -/
 def overlapReplaces : Departure where
@@ -265,8 +252,7 @@ def timeWaitKept : Departure where
     return { c with finish := fun t => { c.finish t with timeWaitFrom := c.tcb.timeWaitFrom } }
 
 def departures : List Departure :=
-  [synReceivedWindow, overlapReplaces, synAckShrinks, finPastEdge, misreadPastEdge, secondFin,
-    timeWaitKept]
+  [overlapReplaces, synAckShrinks, finPastEdge, misreadPastEdge, secondFin, timeWaitKept]
 
 /-- Up to `n` of `xs` at once, fewest first. -/
 def choices {α : Type} (xs : List α) (n : Nat) : List (List α) :=

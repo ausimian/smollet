@@ -202,7 +202,8 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
     last taken from, by RFC 9293's SND.WL1 and SND.WL2 test (`sndWl1`,
     `sndWl2`), where smoltcp takes every acceptable segment's window. A
     state decoded from a vector takes its window from an older segment,
-    so the next segment's window is taken. No vector step changes.
+    so the next segment's window is taken. Item 35 takes the window of the
+    segment that completes SYN-RECEIVED always. No vector step changes.
 13. Merged: #102. `Socket.closeErrorCheck` gives the error RFC 9293
     §3.10.4 answers a CLOSE that changes nothing: `invalidState` in
     CLOSED, `closing` in CLOSING, LAST-ACK and TIME-WAIT, where smoltcp's
@@ -331,6 +332,11 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
     first (ADR 0019). The spec returned to LISTEN for the peer's own SYN with
     text that reaches into the window, and no longer does (`checkSyn`). No
     vector step changes.
+35. Merged: #148. The segment that completes SYN-RECEIVED gives its window
+    wherever it starts, as RFC 9293 §3.10.7.4 asks: `transition` sets
+    SND.WL1 and SND.WL2 there so that `windowFresh` allows it. Since item 12
+    one that started before the peer's SYN did not. smoltcp takes every
+    acceptable segment's window. No vector step changes.
 
 M4 (refinement against RFC 9293, ADR 0017, #94) is under way, in six
 slices, each its own PR into `main`. Fixes M4 finds in the engine have an
