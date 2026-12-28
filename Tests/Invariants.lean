@@ -382,15 +382,15 @@ def finAfterCutText : TestM Unit := do
   let (o, _) := finSend s .psh 1005 2
   checkEq "FIN: before text already held, not taken" (finHolds (finSend o .fin 1001 4).1)
     (.established, 1007, 6, [])
-  -- After the FIN text is ignored, whatever comes with it (ADR 0011). A second
-  -- FIN there drops its segment, the ACK included, as before (#94, slice 5).
+  -- After the FIN text is ignored, whatever comes with it (ADR 0011), and so
+  -- is another FIN, but not the ACK they come with (#151).
   let (a, _) := finSend four .fin 1005 0
   let .ok (a, _) := a.sendSlice "abc".toUTF8 | check "FIN: send" false
   let (a, _) := a.dispatch cx0
   let (t, r) := finSend a .fin 1006 2 10004
   checkEq "FIN: another, after text past the first"
     (finHolds t, t.localSeqNo.val, t.txBuffer.len, r.isNone)
-    ((.closeWait, 1006, 4, []), 10001, 3, true)
+    ((.closeWait, 1006, 4, []), 10004, 0, true)
   let (t, _) := finSend a .fin 1008 2 10004
   checkEq "FIN: another, after a hole past the first" (finHolds t, t.localSeqNo.val, t.txBuffer.len)
     ((.closeWait, 1006, 4, []), 10004, 0)
@@ -443,6 +443,53 @@ def finAfterOldText : TestM Unit := do
     checkEq s!"FIN: again in TIME-WAIT, {what}"
       (finHolds t, t.timer == Timer.setForClose late.now, finAcks r)
       ((.timeWait, 1006, 4, []), true, some (.none, some 1006, 60))
+
+/-- Another FIN after the peer's is ignored, and the rest of its segment
+processed (#151): RFC 9293 §3.10.7.4 checks the ACK before the FIN. smoltcp drops
+the segment, or refuses it if it starts before RCV.NXT. -/
+def secondFin : TestM Unit := do
+  let taken (s : TCP.Socket) := (finHolds s, s.localSeqNo.val, s.remoteWinLen)
+  let four := (finSend finSocket .fin 1001 4).1
+  let .ok (wait, _) := four.sendSlice "abc".toUTF8 | check "second FIN: send" false
+  let (wait, _) := wait.dispatch cx0
+  let (closing, _) := (finSend (finSocket.close.dispatch cx0).1 .fin 1001 4).1.dispatch finSoon
+  let (last, _) := four.close.dispatch cx0
+  -- Alone, after text already received, and after more text.
+  for (what, seq, n) in [("alone", 1006, 0), ("after old text", 1004, 2), ("after more", 1006, 2)] do
+    let fin (s : TCP.Socket) (ack : Nat) := (s.process cx0 peer here
+      { seg .fin seq (some ack) (finText (seq - 1001) n) with windowLen := 77 }).1
+    checkEq s!"second FIN: in CLOSE-WAIT, {what}" (taken (fin wait 10004))
+      ((.closeWait, 1006, 4, []), 10004, 77)
+    checkEq s!"second FIN: in CLOSING, {what}" (taken (fin closing 10001))
+      ((.closing, 1006, 4, []), 10001, 77)
+    checkEq s!"second FIN: in CLOSING, with the ACK of ours, {what}" (fin closing 10002).state
+      .timeWait
+    checkEq s!"second FIN: in LAST-ACK, {what}" (taken (fin last 10001))
+      ((.lastAck, 1006, 4, []), 10001, 77)
+    checkEq s!"second FIN: in LAST-ACK, with the ACK of ours, {what}" (fin last 10002).state .closed
+  -- From before RCV.NXT to just past the window, 1066, no segment is acceptable:
+  -- neither end of it lies in the window. One octet less, and its FIN does.
+  for (n, state) in [(61, TCP.State.lastAck), (60, .closed)] do
+    checkEq s!"second FIN: in LAST-ACK, after {n} octets from before RCV.NXT"
+      (finSend last .fin 1005 n 10002).1.state state
+  -- At a zero window the ACK is taken: "special allowance should be made to
+  -- accept valid ACKs".
+  let (full, _) := (finSend finSocket .psh 1001 64).1.dispatch finSoon
+  let (full, _) := (finSend full .fin 1065 0).1.close.dispatch finSoon
+  checkEq "second FIN: at a zero window" (full.state, full.receiveWindow.1 == full.receiveWindow.2,
+    (finSend full .fin 1066 0 10002).1.state) (.lastAck, true, .closed)
+  -- The first FIN just past a zero window leaves the edge behind RCV.NXT: a FIN
+  -- half the sequence space on is not in the window.
+  let (past, _) := (finSend finSocket .psh 1001 64).1.dispatch finSoon
+  let (past, _) := finSend (past.close.dispatch finSoon).1 .fin 1065 0
+  checkEq "second FIN: far from a window whose edge is behind RCV.NXT"
+    (past.state, past.receiveWindow.1.val.toNat, past.receiveWindow.2.val.toNat,
+      (finSend past .fin (1066 + 2 ^ 31 - 2) 0 10002).1.state) (.closing, 1066, 1065, .closing)
+  -- The peer's own FIN again lies before RCV.NXT, and is answered with an ACK.
+  let (t, r) := wait.process cx0 peer here
+    { seg .fin 1005 (some 10004) .empty with windowLen := 77 }
+  checkEq "second FIN: the peer's own again" (taken t, finAcks r)
+    (((.closeWait, 1006, 4, []), 10001, 1000), some (.none, some 1006, 60))
 
 /-- An RST is taken or dropped by its sequence number alone, whatever text it
 carries (#128). RFC 9293 §3.5.3: "A reset is valid if its sequence number is
@@ -1488,6 +1535,7 @@ def suite : TestM Unit := do
   textAfterFin
   finAfterCutText
   finAfterOldText
+  secondFin
   resetBySeq
   closeInSynReceived
   windowScaleClamped

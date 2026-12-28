@@ -268,6 +268,7 @@ theorem trimToWindow_fits {s : Socket} {cx : Context} {src dst : IPAddr} {repr :
     split
     · exact Or.inl (by simp)
     rename_i hfin
+    rw [laterFinLen_eq_zero hfin, SeqNum.add_zero] at hin
     have hroom := ((advertisedFitsBuffer_iff s).mp hadv).2
     unfold receiveWindow at hin ⊢
     revert hin

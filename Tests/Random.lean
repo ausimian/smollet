@@ -230,18 +230,6 @@ def misreadPastEdge : Departure where
     return { c with labels, tcb := { c.tcb with rcvNxt := seg.seq }
                     finish := fun t => { c.finish t with rcvNxt := c.tcb.rcvNxt } }
 
-/-- After the peer's FIN, a segment with another at RCV.NXT or past it is
-dropped whole, unless it starts past RCV.NXT. -/
-def secondFin : Departure where
-  name := "a segment with a second FIN is dropped"
-  triage := "engine bug, #151; the spec is to ignore the FIN too"
-  repair c := do
-    let seg ← c.arrival
-    let next := c.before.rcvNxt
-    guard (seg.fin && c.before.rxFinReceived && SeqNum.sle seg.seq next &&
-      SeqNum.sle next (seg.seq.add seg.text.length))
-    return c.dropped
-
 /-- In TIME-WAIT, a segment with a FIN may leave the timer as it was. -/
 def timeWaitKept : Departure where
   name := "a FIN in TIME-WAIT does not restart the timer"
@@ -252,7 +240,7 @@ def timeWaitKept : Departure where
     return { c with finish := fun t => { c.finish t with timeWaitFrom := c.tcb.timeWaitFrom } }
 
 def departures : List Departure :=
-  [overlapReplaces, synAckShrinks, finPastEdge, misreadPastEdge, secondFin, timeWaitKept]
+  [overlapReplaces, synAckShrinks, finPastEdge, misreadPastEdge, timeWaitKept]
 
 /-- Up to `n` of `xs` at once, fewest first. -/
 def choices {α : Type} (xs : List α) (n : Nat) : List (List α) :=

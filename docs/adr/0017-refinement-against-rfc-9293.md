@@ -441,6 +441,14 @@ actual segments ... by trimming off any portions that lie outside the window
 (including SYN and FIN)" lets such a SYN be trimmed off and the rest
 processed, or the segment be dropped, as the engine does. Either is allowed.
 
+#151 changed the reading of a second FIN at RCV.NXT, after the peer's FIN has
+been received. The eighth step says "advance RCV.NXT over the FIN" whatever the
+state, and the spec did so, which moved RCV.NXT past the end of the peer's stream
+a second time. But "Remain in the CLOSE-WAIT state" fits only a retransmission of
+the first FIN, which lies before RCV.NXT. The spec now ignores a second FIN and
+processes the rest of its segment. The engine used to drop the segment, and now
+does the same.
+
 A review of the spec before slice 5 found two clauses of sending that
 allowed too much. Neither was a choice the engine makes.
 

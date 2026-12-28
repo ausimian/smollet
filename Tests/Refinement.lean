@@ -730,14 +730,28 @@ def witnesses : List Witness := [
     actions := [listen, connect]
     rejects := some (1, "refuses OPEN active, error connection already exists in LISTEN")
     relaxes := some .activeOpenInListenRefused },
-  { name := "a second FIN at RCV.NXT in CLOSE-WAIT is dropped"
-    actions := accepted ++ [seg 0 .fin 1001 (some 10001), seg 0 .fin 1002 (some 10001)]
-    rejects := some (5, "SEGMENT ARRIVES FIN,ACK in CLOSE-WAIT: not related by SND.WND, SND.WL1, \
-      SND.WL2, RCV.NXT, RCV.WND") },
-  { name := "a second FIN at RCV.NXT in TIME-WAIT is dropped"
+  { name := "a second FIN at RCV.NXT in CLOSE-WAIT is ignored, its window taken (#151)"
+    actions := accepted ++ [seg 0 .fin 1001 (some 10001), seg 0 .fin 1002 (some 10001) (wnd := 77),
+      dispatch 20]
+    rejects := none },
+  { name := "a second FIN at RCV.NXT, after old text or in CLOSING and LAST-ACK, is ignored (#151)"
+    actions := accepted ++ [seg 0 .fin 1001 (some 10001) "ab", sendText 0 "abc", dispatch 0,
+      seg 0 .fin 1002 (some 10004) "bc", call 0 "reset"] ++
+      closing ++ [seg 0 .fin 1002 (some 10002), call 0 "reset"] ++
+      lastAck ++ [dispatch 0, seg 0 .fin 1002 (some 10002)]
+    rejects := none },
+  { name := "a second FIN just past the window, from before RCV.NXT, has its segment dropped (#151)"
+    actions := accepted ++ [seg 0 .fin 1001 (some 10001) "abcd", call 0 "close", dispatch 20,
+      seg 20 .fin 1005 (some 10002) ("".pushn 'x' 61),
+      seg 20 .fin 1005 (some 10002) ("".pushn 'x' 60)]
+    rejects := none },
+  { name := "a second FIN at a zero window has its ACK taken (#151)"
+    actions := accepted ++ [sendText 0 "abc", dispatch 0,
+      seg 0 .fin 1001 (some 10001) ("".pushn 'x' 63), seg 0 .fin 1065 (some 10004)]
+    rejects := none },
+  { name := "a second FIN at RCV.NXT in TIME-WAIT is ignored (#151)"
     actions := timeWait ++ [seg 5000 .fin 1002 (some 10002)]
-    rejects := some (7, "SEGMENT ARRIVES FIN,ACK in TIME-WAIT: not related by RCV.NXT, RCV.WND, \
-      TIME-WAIT") },
+    rejects := none },
   { name := "a FIN after text already received is taken (#112)"
     actions := accepted ++ [seg 0 .psh 1001 (some 10001) "abcd", seg 0 .fin 1003 (some 10001) "cd",
       dispatch 20, recvSlice 20 8]
@@ -789,11 +803,10 @@ def witnesses : List Witness := [
     actions := accepted ++ [seg 0 .psh 1005 (some 10001) "ef", seg 0 .fin 1001 (some 10001) "abcd",
       dispatch 20]
     rejects := none },
-  { name := "a second FIN after more text in CLOSE-WAIT is dropped, with its ACK"
+  { name := "a second FIN after more text in CLOSE-WAIT is ignored, its ACK taken (#151)"
     actions := accepted ++ [seg 0 .fin 1001 (some 10001), sendText 0 "abc", dispatch 0,
       seg 0 .fin 1002 (some 10004) "xy"]
-    rejects := some (7, "SEGMENT ARRIVES FIN,ACK+text in CLOSE-WAIT: not related by SND.UNA, \
-      SND.WND, SND.WL1, SND.WL2, send queue") },
+    rejects := none },
   { name := "a FIN after text already received, at a zero window, is dropped"
     actions := accepted ++ [seg 0 .psh 1001 (some 10001) ("".pushn 'a' 64), dispatch 20,
       seg 20 .fin 1063 (some 10001) "aa"]
