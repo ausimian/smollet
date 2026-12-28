@@ -379,6 +379,14 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
     this either. One vector step in each set changes: step 3 of
     `test_time_wait_retransmit`, which sends the same ACK but leaves the limit's
     timer alone.
+43. Merged: #177. A fast retransmission that `prepare` builds and that is not
+    sent, as when `Interface.egress` runs out of budget, stays to go
+    (`pendingFastRetransmit`) until `afterSend` records it as sent, or
+    `takeAck` finds everything sent acknowledged. smoltcp forgets it in
+    `prepare`, with the retransmission timer idle, so the data never goes
+    again. A keep-alive goes only with nothing outstanding, as RFC 9293 §3.8.4
+    asks (MUST-26), where smoltcp sends one after such a loss. No vector step
+    changes.
 
 M4 (refinement against RFC 9293, ADR 0017, #94) is under way, in six
 slices, each its own PR into `main`. Fixes M4 finds in the engine have an

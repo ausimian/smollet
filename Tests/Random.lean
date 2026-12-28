@@ -50,6 +50,10 @@ structure Family where
   /-- Whether an octet's value depends on its sequence number alone, so that
   segments that overlap agree. -/
   agree : Bool := true
+  /-- Whether the peer often repeats its last ACK, and what is due is often
+  built and not sent. Together these leave a fast retransmission unsent
+  (#177), which the other families hardly ever do. -/
+  stalled : Bool := false
   traces : Nat
   deriving Inhabited
 
@@ -91,11 +95,30 @@ inductive Move where
   | act (a : Action)
   | prepare (time : UInt64)
 
+/-- A step that leads to a fast retransmission built and not sent, at `t`: an
+equal ACK, `prepare` alone once three have come, or keep-alives turned on. -/
+def genStall (s : TCP.Socket) (t : UInt64) : Gen (Option Move) := do
+  if s.tuple.isNone || !s.synReceived || !s.synAcked then return none
+  let n ← between 0 99
+  if s.timer == .fastRetransmit then return if n < 60 then some (.prepare t) else none
+  if s.sndMax != s.localSeqNo && n < 50 then
+    return some (.act (.input t peer here
+      { srcPort := 49500, dstPort := 80, control := .none, seqNumber := s.rcvNxt
+        ackNumber := some s.localSeqNo
+        windowLen := (s.remoteWinLen >>> (s.remoteWinScale.getD 0).toNat).toUInt16, windowScale := none
+        maxSegSize := none, sackPermitted := false, sackRanges := [], timestamp := none
+        payload := .empty } none))
+  if s.keepAlive.isNone && n < 60 then
+    return some (.act (.call t "set_keep_alive" (Json.mkObj [("interval", (1000000 : Nat))]) Json.null))
+  return none
+
 /-- The next step from `s`, some time after `now`. -/
 def genMove (f : Family) (s : TCP.Socket) (now : UInt64) : Gen (Move × UInt64) := do
   let wait ← pick [0, 0, 0, 1, 10, 50, 300, 1000, 3000, 20000]
   let wait := if s.state == .timeWait && (← between 0 5) == 0 then 240000 else wait
   let t := now + ms wait
+  if f.stalled then
+    if let some move ← genStall s t then return (move, t)
   let user (name : String) (args : List (String × Json) := []) : Move :=
     .act (.call t name (Json.mkObj args) Json.null)
   let anyPort80 := Json.mkObj [("addr", Json.null), ("port", (80 : Nat))]
@@ -249,7 +272,8 @@ def families : List Family := [
   { name := "small buffers", rx := [8, 16, 16, 64], traces := 6000 },
   { name := "text that disagrees where it overlaps", rx := [8, 16, 16, 64], agree := false,
     traces := 3000 },
-  { name := "a scaled window", rx := [70000, 131072], traces := 600 }]
+  { name := "a scaled window", rx := [70000, 131072], traces := 600 },
+  { name := "segments built and not sent", rx := [16, 64], stalled := true, traces := 1500 }]
 
 /-- Faults for the check to catch, which no departure may explain. -/
 def faults : List (String × (TCP.Socket → TCP.Socket)) := [

@@ -318,6 +318,8 @@ structure Socket where
   localRxLastSeq : Option SeqNum
   localRxLastAck : Option SeqNum
   localRxDupAcks : UInt8
+  /-- A fast retransmission is still to go. It stays so until the segment is
+  sent (`afterSend`) or everything sent is acknowledged (`takeAck`). -/
   pendingFastRetransmit : Bool
   ackDelay : Option Duration
   ackDelayTimer : AckDelayTimer
