@@ -40,10 +40,10 @@ do not tag or release it until the maintainer asks.
    shows only as throughput falling as they grow (ADR 0008).
 
 M3 (the step invariants proved) has merged, in five slices, each its own
-PR: all ten invariants are proved for every step. `Smollet.TCP.Socket.Step`
-lists what a step is; each invariant's proof is in
-`Smollet/TCP/Invariants/`, and `PROOF_DEBT.md` lists what the proofs
-assume.
+PR: its ten invariants are proved for every step, and so are the six M4
+added. `Smollet.TCP.Socket.Step` lists what a step is; each invariant's
+proof is in `Smollet/TCP/Invariants/`, and `PROOF_DEBT.md` lists what the
+proofs assume.
 
 1. Merged: `buffersWellFormed`, `windowScalesInRange` (then for receive
    buffers under 2³⁰ bytes, until #27) and `remoteMssInRange`, with
@@ -196,7 +196,8 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
     a retransmission timeout), answering it with a challenge ACK, where
     smoltcp takes an ACK for anything queued and drops unsent data as
     delivered. A state decoded from a vector takes everything queued as
-    sent, but where item 32 can tell, so the vectors keep smoltcp's bound. No vector step changes.
+    sent, but where item 32 can tell and for a passive open's SYN,ACK that
+    is still to go, so the vectors keep smoltcp's bound. No vector step changes.
 12. Merged: #86. `takeAck` takes the peer's window only from a segment
     `windowFresh` allows: a SYN, or one no older than the segment it was
     last taken from, by RFC 9293's SND.WL1 and SND.WL2 test (`sndWl1`,
@@ -446,6 +447,13 @@ on an `m4` branch, merged in #126 and since deleted.
    does. It assumes `0 < s.assembler.capacity`, which the second PR has to
    discharge (`PROOF_DEBT.md`). `finInOrder_eq` and `receive_rcvNxt` give
    RCV.NXT afterwards, for the FIN. The second PR is the states themselves.
+   Its first commit adds six step invariants, as the theorem is false of
+   sockets that break them, though the engine reaches none:
+   `sentFitsQueue`, `queuesMatchState` and `maxSndWndInRange`
+   (`Smollet.TCP.Invariants.SentQueue`), and `windowFitsScale`,
+   `heldBeforeEdge` and `passiveOpenAcked`
+   (`Smollet.TCP.Invariants.HeldData`). `Step.assembler_capacity` says that no
+   step changes the assembler's capacity.
 
 `Tests/Random.lean` follows made-up traces through the spec, and lists each
 departure not settled yet with a repair that explains it. A fix, or a new
@@ -454,7 +462,8 @@ proof: `SMOLLET_RANDOM=20 lake test`.
 
 Next: slice 5's second PR, the states themselves. The departures it meets
 are settled, the last by ADR 0027, and the spec now follows all 835 vector
-steps in each set. One departure is left, #150, which is slice 6's.
+steps in each set that start from a socket that keeps the invariants. One
+departure is left, #150, which is slice 6's.
 
 Update this section when a slice or milestone merges.
 

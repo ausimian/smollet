@@ -2,9 +2,11 @@ import Smollet.Storage.RingBufferContents
 import Smollet.TCP.Invariants.Assembler
 import Smollet.TCP.Invariants.Buffers
 import Smollet.TCP.Invariants.ReceiveSequence
+import Smollet.TCP.Invariants.HeldData
 import Smollet.TCP.Invariants.ReceiveWindow
 import Smollet.TCP.Invariants.RemoteMss
 import Smollet.TCP.Invariants.SendSequence
+import Smollet.TCP.Invariants.SentQueue
 import Smollet.TCP.Invariants.State
 import Smollet.TCP.Invariants.WindowScale
 import Smollet.TCP.Refinement
@@ -84,12 +86,14 @@ theorem refines_iff {s : Socket} {t : Spec.Tcb} : s.Refines t ↔ RelatedParts s
 
 /-! ## The invariants -/
 
-/-- The ten invariants, one by one. -/
+/-- The invariants, one by one. -/
 theorem invariants_iff {s : Socket} : s.invariants.all (·.2) = true ↔
     s.buffersWellFormed = true ∧ s.assemblerWellFormed = true ∧ s.assemblerFitsWindow = true ∧
       s.advertisedFitsBuffer = true ∧ s.sendSequence = true ∧ s.receiveSequence = true ∧
       s.windowScalesInRange = true ∧ s.remoteMssInRange = true ∧ s.tupleMatchesState = true ∧
-      s.finMatchesState = true := by
+      s.finMatchesState = true ∧ s.sentFitsQueue = true ∧ s.maxSndWndInRange = true ∧
+      s.windowFitsScale = true ∧ s.heldBeforeEdge = true ∧ s.queuesMatchState = true ∧
+      s.passiveOpenAcked = true := by
   simp [Socket.invariants]
 
 /-- Every step keeps every invariant, with a transmit buffer of at most 2³⁰
@@ -97,10 +101,13 @@ bytes, as `Stack.new` ensures. -/
 theorem Step.invariants {s s' : Socket} (h : Step s s') (hcap : s.txBuffer.capacity ≤ 2 ^ 30)
     (hi : s.invariants.all (·.2) = true) : s'.invariants.all (·.2) = true := by
   rw [invariants_iff] at hi ⊢
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩ := hi
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16⟩ := hi
   exact ⟨h.buffersWellFormed h1, h.assemblerWellFormed h2, h.assemblerFitsWindow h7 h10 h6 h4 h3,
     h.advertisedFitsBuffer h7 h10 h6 h4, h.sendSequence hcap h1 h5, h.receiveSequence h7 h10 h6,
-    h.windowScalesInRange h7, h.remoteMssInRange h8, h.tupleMatchesState h9, h.finMatchesState h10⟩
+    h.windowScalesInRange h7, h.remoteMssInRange h8, h.tupleMatchesState h9, h.finMatchesState h10,
+    h.sentFitsQueue hcap h1 h5 h15 h11, h.maxSndWndInRange h7 h12,
+    h.windowFitsScale h7 h10 h6 h4 h15 h14 h13, h.heldBeforeEdge h7 h10 h6 h4 h15 h13 h14,
+    h.queuesMatchState hcap h1 h5 h11 h15, h.passiveOpenAcked h11 h15 h16⟩
 
 theorem LStep.invariants {s s' : Socket} {ls : List Spec.Label} (h : LStep s ls s')
     (hcap : s.txBuffer.capacity ≤ 2 ^ 30) (hi : s.invariants.all (·.2) = true) :
@@ -133,7 +140,7 @@ theorem tupleMatches (h : RelatedParts s t) : s.tupleMatchesState = true :=
   (invariants_iff.mp h.invariants).2.2.2.2.2.2.2.2.1
 
 theorem finMatches (h : RelatedParts s t) : s.finMatchesState = true :=
-  (invariants_iff.mp h.invariants).2.2.2.2.2.2.2.2.2
+  (invariants_iff.mp h.invariants).2.2.2.2.2.2.2.2.2.1
 
 /-- Nothing is received before ESTABLISHED. -/
 theorem received_nil (h : RelatedParts s t)

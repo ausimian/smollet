@@ -72,6 +72,13 @@ elab "#check_smollet_axioms " headlines:ident* : command => do
   Smollet.TCP.Socket.Step.sendSequence
   Smollet.TCP.Socket.Step.advertisedFitsBuffer
   Smollet.TCP.Socket.Step.assemblerFitsWindow
+  Smollet.TCP.Socket.Step.sentFitsQueue
+  Smollet.TCP.Socket.Step.maxSndWndInRange
+  Smollet.TCP.Socket.Step.windowFitsScale
+  Smollet.TCP.Socket.Step.heldBeforeEdge
+  Smollet.TCP.Socket.Step.queuesMatchState
+  Smollet.TCP.Socket.Step.passiveOpenAcked
+  Smollet.TCP.Socket.Step.assembler_capacity
   Smollet.TCP.Socket.prepare_sendsQueuedData
   Smollet.TCP.Socket.prepare_idle
   Smollet.TCP.Socket.prepare_before_pollAt
@@ -86,3 +93,9 @@ elab "#check_smollet_axioms " headlines:ident* : command => do
   Smollet.TCP.Socket.new_sendSequence
   Smollet.TCP.Socket.new_advertisedFitsBuffer
   Smollet.TCP.Socket.new_assemblerFitsWindow
+  Smollet.TCP.Socket.new_sentFitsQueue
+  Smollet.TCP.Socket.new_maxSndWndInRange
+  Smollet.TCP.Socket.new_windowFitsScale
+  Smollet.TCP.Socket.new_heldBeforeEdge
+  Smollet.TCP.Socket.new_queuesMatchState
+  Smollet.TCP.Socket.new_passiveOpenAcked

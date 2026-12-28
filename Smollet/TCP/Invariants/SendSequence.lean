@@ -670,7 +670,7 @@ theorem EndsInBound.ack {p : Socket} {ka : Bool} {a seq : SeqNum} {r : TcpRepr} 
 resumes, or than the queued data and the SYN and FIN the state allows. Left
 out are the segments that do not move where sending resumes: the RST of a
 closed connection, after which the peer is forgotten, a keep-alive, and an ACK
-alone. They go at SND.NXT, which no invariant bounds. -/
+alone. They go at SND.NXT, which `sentFitsQueue` bounds. -/
 theorem prepare_segEnd (s : Socket) (cx : Context) (hL : s.txBuffer.len ≤ 2 ^ 30) :
     ∀ sent, (s.prepare cx).2 = some sent → EndsInBound (s.prepare cx).1
       sent.isKeepAlive sent.packet.segment.seqNumber sent.packet.segment.segmentLen := by

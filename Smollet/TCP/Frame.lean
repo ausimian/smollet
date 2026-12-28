@@ -495,6 +495,157 @@ variable {s cx repr}
 
 end
 
+/-! ## The highest sequence number sent, and the largest window taken
+
+Of the phases, `takeAck` raises MAX.SND.WND, and only `afterSend` raises
+SND.NXT (`sndMax`). -/
+
+section
+variable {s cx repr src dst}
+
+theorem takeMss_sndMax : (s.takeMss repr).sndMax = s.sndMax ∧
+    (s.takeMss repr).localSeqNo = s.localSeqNo ∧ (s.takeMss repr).maxSndWnd = s.maxSndWnd := by
+  unfold takeMss
+  split <;> (try split) <;> exact ⟨rfl, rfl, rfl⟩
+
+@[simp] theorem takeAck_sndMax {n : Nat} : (s.takeAck cx repr n).sndMax = s.sndMax := by
+  generalize h : s.takeAck cx repr n = r'
+  apply Id.of_run_eq_wp h
+  vcgen [takeAck] <;> simp_all +zetaDelta
+
+theorem takeAck_maxSndWnd {n : Nat} :
+    (s.takeAck cx repr n).maxSndWnd =
+      if s.windowFresh repr then max s.maxSndWnd (repr.windowLen.toNat <<<
+        (if repr.control == .syn then 0 else (s.remoteWinScale.getD 0).toNat))
+      else s.maxSndWnd := by
+  have hf : { s with remoteLastTs := some cx.now }.windowFresh repr = s.windowFresh repr := rfl
+  generalize h : s.takeAck cx repr n = r'
+  apply Id.of_run_eq_wp h
+  vcgen [takeAck] <;> simp_all +zetaDelta
+
+theorem updateTimers_sndMax {n : Nat} {all : Bool} :
+    (s.updateTimers cx repr n all).sndMax = s.sndMax ∧
+      (s.updateTimers cx repr n all).localSeqNo = s.localSeqNo ∧
+      (s.updateTimers cx repr n all).maxSndWnd = s.maxSndWnd := by
+  generalize h : s.updateTimers cx repr n all = r'
+  apply Id.of_run_eq_wp h
+  vcgen [updateTimers] <;> simp_all +zetaDelta
+
+theorem receive_sndMax {payload : ByteArray} {offset : Nat} :
+    (s.receive cx src dst repr payload offset).1.sndMax = s.sndMax ∧
+      (s.receive cx src dst repr payload offset).1.localSeqNo = s.localSeqNo ∧
+      (s.receive cx src dst repr payload offset).1.maxSndWnd = s.maxSndWnd := by
+  simp only [receive]
+  repeat' split
+  all_goals simp_all [ackReply]
+
+theorem runTimers_sndMax {now : Instant} :
+    (s.runTimers now).sndMax = s.sndMax ∧ (s.runTimers now).maxSndWnd = s.maxSndWnd := by
+  unfold runTimers
+  simp only [Id.run, pure]
+  repeat' split
+  all_goals exact ⟨rfl, rfl⟩
+
+theorem afterSend_sndMax {sent : Sent} :
+    (s.afterSend cx sent).sndMax =
+        s.sndMax.max (sent.packet.segment.seqNumber.add sent.packet.segment.segmentLen) ∧
+      (s.afterSend cx sent).localSeqNo = s.localSeqNo ∧
+      (s.afterSend cx sent).maxSndWnd = s.maxSndWnd := by
+  unfold afterSend
+  simp only [Id.run, pure]
+  repeat' split
+  all_goals exact ⟨rfl, rfl, rfl⟩
+
+end
+
+/-! ## How a phase ends processing
+
+What each phase of `process` leaves of the socket when it ends processing, for
+proofs that take `process` apart with `process_cases`. -/
+
+section
+variable {s cx repr src dst}
+
+/-- The sockets a phase can end processing with, other than by a reset. -/
+inductive Ends (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr) : Socket → Prop
+  /-- The segment is dropped, or answered with an RST. -/
+  | drop : Ends s cx src dst repr s
+  | challenge : Ends s cx src dst repr (s.challengeAckReply cx src dst repr).1
+  | ack : Ends s cx src dst repr (s.ackReply cx src dst repr).1
+  /-- An unacceptable segment in TIME-WAIT, which restarts its timer. -/
+  | challengeTimeWait {tm : Timer} : s.state = .timeWait →
+      Ends s cx src dst repr ({ s with timer := tm }.challengeAckReply cx src dst repr).1
+  | ackTimeWait {tm : Timer} : s.state = .timeWait →
+      Ends s cx src dst repr ({ s with timer := tm }.ackReply cx src dst repr).1
+  | leave : s.state = .synReceived → Ends s cx src dst repr s.leaveSynReceived
+  | closed : Ends s cx src dst repr { s with state := .closed, tuple := none }
+
+theorem checkAck_ends {o : Outcome} (h : s.checkAck cx src dst repr = .error o) :
+    Ends s cx src dst repr o.1 := by
+  unfold checkAck at h
+  dsimp only at h
+  repeat' split at h
+  all_goals first
+    | (cases h; done)
+    | (cases h
+       first
+         | exact .drop
+         | exact .challenge
+         | exact .leave ‹_›)
+
+theorem trimToWindow_ends {o : Outcome} (h : s.trimToWindow cx src dst repr = .error o) :
+    Ends s cx src dst repr o.1 := by
+  unfold trimToWindow at h
+  dsimp only at h
+  repeat' split at h
+  all_goals first
+    | (cases h; done)
+    | (cases h
+       first
+         | exact .drop
+         | exact .challenge
+         | exact .ack
+         | exact .challengeTimeWait (by simpa using ‹(s.state == .timeWait) = true›)
+         | exact .ackTimeWait (by simpa using ‹(s.state == .timeWait) = true›))
+
+/-- When `trimToWindow` goes on, it has recorded the segment at most, and it
+keeps no text before the peer's SYN. -/
+theorem trimToWindow_ok {s' : Socket} {p : ByteArray} {off : Nat}
+    (h : s.trimToWindow cx src dst repr = .ok (s', p, off)) :
+    (∃ last, s' = { s with localRxLastSeq := last }) ∧
+      (s.state = .listen ∨ s.state = .synSent → p = .empty) := by
+  unfold trimToWindow at h
+  split at h
+  · cases h; exact ⟨⟨_, rfl⟩, fun _ => rfl⟩
+  · cases h; exact ⟨⟨_, rfl⟩, fun _ => rfl⟩
+  rename_i hl hs
+  have hno : ¬(s.state = .listen ∨ s.state = .synSent) := fun h => h.elim hl hs
+  dsimp only at h
+  repeat' split at h
+  all_goals first
+    | (cases h; done)
+    | (cases h; exact ⟨⟨_, rfl⟩, fun h => absurd h hno⟩)
+
+theorem transition_ends {c : Control} {f : Bool} {o : Outcome}
+    (h : s.transition cx src dst repr c f = .error o) : Ends s cx src dst repr o.1 := by
+  unfold transition at h
+  dsimp only at h
+  split at h
+  all_goals first
+    | (cases h; done)
+    | (cases h
+       first
+         | exact .drop
+         | exact .leave ‹_›
+         | exact .closed)
+
+theorem leaveSynReceived_sndMax : s.leaveSynReceived.sndMax = s.sndMax ∧
+    s.leaveSynReceived.maxSndWnd = s.maxSndWnd := by
+  unfold leaveSynReceived
+  split <;> exact ⟨rfl, rfl⟩
+
+end
+
 end Smollet.TCP.Socket
 
 namespace Smollet.TCP.Socket

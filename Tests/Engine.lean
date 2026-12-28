@@ -197,10 +197,14 @@ def decodeEngine (cx : Vectors.Context) (now : Instant) (tsval : UInt32) (j : Ve
   -- recorded state is taken to have sent all of it, so that the ACKs
   -- smoltcp takes there are taken. But for our FIN: the estimator says
   -- whether it has gone, which decides whether it may go past the peer's
-  -- window (#130).
+  -- window (#130). And but for the SYN,ACK of a passive open: before it goes no
+  -- ACK has, and sending is still at the ISS.
   let (sentSyn, wantsFin) := TCP.Socket.sentFlags socket.state
   let sentFin := wantsFin && socket.rtte.maxSeqSent.all
     (SeqNum.sgt · (socket.localSeqNo.add socket.txBuffer.len))
+  let sentSyn := sentSyn && !(socket.state == .synReceived && socket.listenEndpoint.port != 0 &&
+    socket.remoteLastAck.isNone && socket.rtte.maxSeqSent.isNone &&
+    socket.remoteLastSeq == socket.localSeqNo)
   let queuedEnd := socket.localSeqNo.add
     (socket.txBuffer.len + (if sentSyn then 1 else 0) + (if sentFin then 1 else 0))
   let sentEnd := (socket.rtte.maxSeqSent.filter fun m =>

@@ -188,6 +188,54 @@ theorem process_of_wp {s : Socket} {cx : Context} {src dst : IPAddr} {repr : Tcp
   generalize s.processPhases cx src dst repr = r
   cases r <;> exact id
 
+/-- The control `transition` sees: PSH removed, and a FIN removed unless it lies
+at RCV.NXT once the text kept is queued. -/
+def takenControl (s : Socket) (repr : TcpRepr) (payload : ByteArray) (offset : Nat) : Control :=
+  if repr.control.quashPsh == .fin && !s.finInOrder repr payload offset then .none
+  else repr.control.quashPsh
+
+theorem takenControl_rst {s : Socket} {repr : TcpRepr} {payload : ByteArray} {offset : Nat}
+    (h : repr.control = .rst) : s.takenControl repr payload offset = .rst := by
+  simp [takenControl, h, Control.quashPsh]
+
+/-- `process` ends in one of its phases, so what holds of each phase's outcome
+holds of `process`'s. Unlike `process_of_wp` it leaves the phases whole. -/
+theorem process_cases {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpRepr}
+    (P : Outcome → Prop)
+    (hcheck : ∀ o, s.checkAck cx src dst repr = .error o → P o)
+    (htrim : s.checkAck cx src dst repr = .ok () →
+      ∀ o, s.trimToWindow cx src dst repr = .error o → P o)
+    (htrans : s.checkAck cx src dst repr = .ok () →
+      ∀ s' p off, s.trimToWindow cx src dst repr = .ok (s', p, off) →
+        match s'.transition cx src dst repr (s'.takenControl repr p off) (s'.ackedBy repr).ofFin with
+        | .error o => P o
+        | .ok t =>
+          let u := (t.takeAck cx repr (s'.ackedBy repr).len).updateTimers cx repr
+            (s'.ackedBy repr).len (s'.ackedBy repr).all
+          if s'.challengedInLastAck (s'.ackedBy repr) then P (u.challengeAckReply cx src dst repr)
+          else P (u.receive cx src dst repr p off)) :
+    P (s.process cx src dst repr) := by
+  unfold process processPhases
+  revert hcheck htrim htrans
+  cases s.checkAck cx src dst repr with
+  | error o => intro h _ _; exact h o rfl
+  | ok _ =>
+    cases s.trimToWindow cx src dst repr with
+    | error o => intro _ h _; exact h rfl o rfl
+    | ok r =>
+      obtain ⟨s', p, off⟩ := r
+      intro _ _ h
+      replace h := h rfl s' p off rfl
+      simp only [takenControl] at h
+      simp only [bind, Except.bind, pure, Except.pure]
+      revert h
+      generalize s'.transition cx src dst repr _ _ = r
+      cases r with
+      | error o => exact id
+      | ok t =>
+        dsimp only
+        split <;> exact id
+
 end Socket
 
 end Smollet.TCP

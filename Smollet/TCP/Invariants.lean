@@ -10,9 +10,9 @@ every step of every replayed test vector (`Tests/Invariants.lean`), and
 milestone 3 proves them, for every step `Socket.Step` lists, some given
 others (`PROOF_DEBT.md` lists what each proof assumes). The proofs are in
 `Smollet.TCP.Invariants.Buffers`, `.Assembler`, `.WindowScale`,
-`.RemoteMss`, `.State`, `.ReceiveSequence`, `.SendSequence` and
-`.ReceiveWindow`; `.QueuedData` proves `sendsQueuedData` of every segment
-`prepare` builds.
+`.RemoteMss`, `.State`, `.ReceiveSequence`, `.SendSequence`,
+`.ReceiveWindow`, `.SentQueue` and `.HeldData`; `.QueuedData` proves
+`sendsQueuedData` of every segment `prepare` builds.
 
 The engine never calls them: they cost a running stack nothing.
 
@@ -115,6 +115,43 @@ def advertisedFitsBuffer (s : Socket) : Bool :=
     let (start, edge) := s.receiveWindow
     (!SeqNum.slt start edge || edge.diff start ≤ s.rxBuffer.window)
 
+/-- With a peer, the highest sequence number sent (`sndMax`) is no further
+from SND.UNA than what is queued, with our SYN or FIN if the state has one
+unacknowledged. `sendSequence` says the same of where sending resumes, which a
+retransmission timeout rewinds.
+
+It is the bound `checkAck` puts on an ACK. Without it, an ACK of something
+sent could lie past that bound, and be refused. -/
+def sentFitsQueue (s : Socket) : Bool :=
+  match s.state with
+  | .closed | .listen => true
+  | st =>
+    let (sentSyn, sentFin) := sentFlags st
+    s.localSeqNo.dist s.sndMax ≤
+      s.txBuffer.len + (if sentSyn then 1 else 0) + (if sentFin then 1 else 0)
+
+/-- The largest window taken from the peer is one a segment can carry: 16 bits,
+scaled by at most 14. `checkAck` measures from it how far below SND.UNA an old
+ACK may lie, so it must stay well under 2³¹. -/
+def maxSndWndInRange (s : Socket) : Bool := s.maxSndWnd ≤ 0xFFFF <<< 14
+
+/-- What is left of the window advertised is no more than an ACK can offer: 16
+bits, scaled by our shift. So the next ACK never offers less than is left, but
+for what scaling rounds off. -/
+def windowFitsScale (s : Socket) : Bool :=
+  let (start, edge) := s.receiveWindow
+  !SeqNum.slt start edge || edge.diff start ≤ 0xFFFF <<< s.remoteWinShift.toNat
+
+/-- The data held out of order lies before the window's right edge, until the
+peer's FIN. So once it is queued, RCV.NXT is still no further than the edge.
+
+After the FIN nothing more is queued. The FIN itself moves RCV.NXT one on, and
+data that no peer should have sent may then be held one past the edge. -/
+def heldBeforeEdge (s : Socket) : Bool :=
+  let (start, edge) := s.receiveWindow
+  s.rxFinReceived || (s.assembler.contigs.map Contig.total).sum ≤
+    (if SeqNum.slt start edge then edge.diff start else 0)
+
 /-! ## Connection state -/
 
 /-- RFC 7323 caps window scaling at 14. smoltcp breaks this for a receive
@@ -143,6 +180,30 @@ def finMatchesState (s : Socket) : Bool :=
   | .closed => true
   | _ => !s.rxFinReceived
 
+/-- Nothing is queued to send before ESTABLISHED, nor in FIN-WAIT-2 and
+TIME-WAIT, where our FIN is acknowledged, and so all the data before it.
+Nothing is held out of order before ESTABLISHED. CLOSED keeps what it had. -/
+def queuesMatchState (s : Socket) : Bool :=
+  match s.state with
+  | .listen | .synSent | .synReceived => s.txBuffer.len == 0 && s.assembler.isEmpty
+  | .finWait2 | .timeWait => s.txBuffer.len == 0
+  | _ => true
+
+/-- After a passive open, no ACK goes before our SYN, and while we wait for our
+SYN to be acknowledged the last ACK sent is of RCV.NXT. So in SYN-RECEIVED no
+ACK is owed once our SYN has gone, and the window is empty before.
+
+SYN-SENT is never reached from LISTEN, so a listening endpoint there would
+make a simultaneous open look like a passive one. -/
+def passiveOpenAcked (s : Socket) : Bool :=
+  s.listenEndpoint.port == 0 ||
+  match s.state with
+  | .synSent => false
+  | .synReceived =>
+    if s.sndMax == s.localSeqNo then s.remoteLastAck.isNone
+    else s.remoteLastAck == some s.rcvNxt
+  | _ => true
+
 /-! ## All of them -/
 
 /-- Every invariant, by name. -/
@@ -156,7 +217,13 @@ def invariants (s : Socket) : List (String × Bool) := [
   ("window scales in range", s.windowScalesInRange),
   ("remote MSS in range", s.remoteMssInRange),
   ("tuple matches state", s.tupleMatchesState),
-  ("FIN matches state", s.finMatchesState)]
+  ("FIN matches state", s.finMatchesState),
+  ("sent data fits the queue", s.sentFitsQueue),
+  ("largest send window in range", s.maxSndWndInRange),
+  ("window fits its scale", s.windowFitsScale),
+  ("held data lies before the edge", s.heldBeforeEdge),
+  ("queues match state", s.queuesMatchState),
+  ("passive open acknowledged", s.passiveOpenAcked)]
 
 /-- The names of the invariants `s` breaks. -/
 def broken (s : Socket) : List String := (s.invariants.filter (!·.2)).map (·.1)
