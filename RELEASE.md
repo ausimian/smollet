@@ -242,6 +242,9 @@
   flight, as data is. smoltcp 0.14.0 sends nothing then and turns its
   retransmission timer off, so if the FIN was lost, the socket stayed in
   FIN-WAIT-1 or CLOSING until a user timeout, if one was set.
+- A FIN from the peer is not counted as a duplicate ACK, as RFC 5681 asks.
+  smoltcp 0.14.0 counts one with no data, so two duplicate ACKs and a FIN
+  sent data again, and shrank the congestion window, with no sign of a loss.
 - A fast retransmission sends no new data past the peer's window, as RFC
   7323 requires. smoltcp 0.14.0 sends up to an MSS of whatever is queued, so
   when less than that was in flight, three duplicate ACKs sent data the peer

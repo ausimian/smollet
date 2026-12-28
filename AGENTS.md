@@ -337,6 +337,11 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
     SND.WL1 and SND.WL2 there so that `windowFresh` allows it. Since item 12
     one that started before the peer's SYN did not. smoltcp takes every
     acceptable segment's window. No vector step changes.
+36. Merged: #139. The peer's FIN is no duplicate ACK (`takeAck`), as RFC 5681
+    §2 (c) asks, and starts their count again, as text does. smoltcp counts
+    one with no text. The refinement check cannot see this: a retransmission
+    is always allowed, and congestion control is outside the spec. No vector
+    step changes.
 
 M4 (refinement against RFC 9293, ADR 0017, #94) is under way, in six
 slices, each its own PR into `main`. Fixes M4 finds in the engine have an
