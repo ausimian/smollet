@@ -171,19 +171,6 @@ structure Departure where
   /-- The step without the departure, if it may show it. -/
   repair : Case → Option Case
 
-/-- Text that overlaps octets held out of order replaces them, where the spec
-keeps the ones held. -/
-def overlapReplaces : Departure where
-  name := "overlapping text replaces the octets held"
-  triage := "the spec's reading is to be widened, #149"
-  repair c := do
-    let seg ← c.arrival
-    let held := c.tcb.held.zipIdx.map fun (x, i) =>
-      let at_ := SeqNum.dist seg.seq (c.tcb.rcvNxt.add i)
-      if x.isSome && at_ < seg.text.length then seg.text[at_]? else x
-    guard (!seg.syn && held != c.tcb.held)
-    return { c with tcb := { c.tcb with held } }
-
 /-- A SYN,ACK sent again after an ACK with a scaled window offers less than
 the ACK did: its window field is not scaled, and holds at most 65,535. -/
 def synAckShrinks : Departure where
@@ -231,7 +218,7 @@ def misreadPastEdge : Departure where
                     finish := fun t => { c.finish t with rcvNxt := c.tcb.rcvNxt } }
 
 def departures : List Departure :=
-  [overlapReplaces, synAckShrinks, finPastEdge, misreadPastEdge]
+  [synAckShrinks, finPastEdge, misreadPastEdge]
 
 /-- Up to `n` of `xs` at once, fewest first. -/
 def choices {α : Type} (xs : List α) (n : Nat) : List (List α) :=

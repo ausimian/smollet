@@ -115,6 +115,10 @@ the clause. The main ones:
 - **Overlapping text.** "When a segment overlaps other already received
   segments, we reconstruct the segment to contain just the new data"
   (§3.10): an octet already held is kept, and a later copy of it ignored.
+  The sentence describes "a natural way to think about processing incoming
+  segments" and has no requirement ID. A peer that follows the RFC never
+  sends two different octets with one sequence number. So a segment may
+  also replace the octets it overlaps.
 - **The receive window.** RCV.NXT + RCV.WND is the furthest right edge
   advertised. §3.10.7.4 asks that "the total of RCV.NXT and RCV.WND
   should not be reduced", and RFC 7323 §2.4 that "the receiver MUST honor,
@@ -1086,6 +1090,24 @@ def overlay (held : List (Option UInt8)) (off : Nat) (bytes : List UInt8) :
     let padded := held ++ List.replicate (off - held.length) none
     padded.take off ++ fill (padded.drop off) bytes
 
+/-- Hold `bytes`, `off` octets past RCV.NXT, replacing any octets already held
+there. -/
+def overwrite (held : List (Option UInt8)) (off : Nat) (bytes : List UInt8) :
+    List (Option UInt8) :=
+  if bytes.isEmpty then held
+  else
+    let padded := held ++ List.replicate (off - held.length) none
+    padded.take off ++ bytes.map some ++ padded.drop (off + bytes.length)
+
+/-- What may be held once `bytes` arrive `off` octets past RCV.NXT. Where they
+disagree with the octets held, the segment replaces all of those or none of them
+(the module's note). -/
+def overlays (held : List (Option UInt8)) (off : Nat) (bytes : List UInt8) :
+    List (List (Option UInt8)) :=
+  let kept := overlay held off bytes
+  let replaced := overwrite held off bytes
+  if replaced == kept then [kept] else [kept, replaced]
+
 /-- The octets held from RCV.NXT on without a gap, and the rest. -/
 def contiguous : List (Option UInt8) → List UInt8 × List (Option UInt8)
   | some b :: rest =>
@@ -1102,15 +1124,15 @@ def deliver (t : Tcb) : Tcb :=
 
 /-- Seventh, process the segment text (the sixth, URG, is left out with
 urgent data). In ESTABLISHED, FIN-WAIT-1 and FIN-WAIT-2, text at RCV.NXT
-is taken, with any held text it joins. Text past RCV.NXT "SHOULD be held
-for later processing" (SHLD-31), and may be dropped (RFC 1122 §4.2.2.20).
-The ACK this owes may go in any later send step. In the other states,
-"Ignore the segment text". -/
+is taken, with any held text it joins (`overlays`). Text past RCV.NXT
+"SHOULD be held for later processing" (SHLD-31), and may be dropped (RFC
+1122 §4.2.2.20). The ACK this owes may go in any later send step. In the
+other states, "Ignore the segment text". -/
 def processText (tr : Trimmed) (t : Tcb) : List Phase :=
   if !t.state.takesText then [.more t]
-  else if tr.off == 0 || tr.text.isEmpty then
-    [.more (deliver { t with held := overlay t.held 0 tr.text })]
-  else [.more (deliver { t with held := overlay t.held tr.off tr.text }), .more t]
+  else
+    let taken := (overlays t.held tr.off tr.text).map fun held => .more (deliver { t with held })
+    if tr.off == 0 || tr.text.isEmpty then taken else taken ++ [.more t]
 
 /-- Eighth, check the FIN bit, if the FIN lies in the window and all text
 before it has been taken: advance RCV.NXT over it, and

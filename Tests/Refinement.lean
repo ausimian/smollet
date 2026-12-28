@@ -605,6 +605,13 @@ def witnesses : List Witness := [
     actions := accepted (some 0) ++ [dispatch 0, seg 0 .psh 1002 (some 10001) "bc",
       seg 0 .psh 1001 (some 10001) "a", seg 0 .psh 132070 (some 10001) "xyz"]
     rejects := none },
+  { name := "text that fills a hole replaces octets held past it (#149)"
+    actions := accepted ++ [seg 0 .psh 1003 (some 10001) "XX", seg 0 .psh 1001 (some 10001) "abcd"]
+    rejects := none },
+  { name := "text past a hole replaces some of the octets held there (#149)"
+    actions := accepted ++ [seg 0 .psh 1005 (some 10001) "wxyz", seg 0 .psh 1003 (some 10001) "cdeX",
+      seg 0 .psh 1001 (some 10001) "ab"]
+    rejects := none },
   { name := "text on a SYN|ACK is dropped (ADR 0020)"
     actions := [connect, dispatch 0, seg 0 .syn 1000 (some 10001) "abc"]
     rejects := some (2, "SEGMENT ARRIVES SYN,ACK+text in SYN-SENT: not related by RCV.NXT, RCV.WND, \

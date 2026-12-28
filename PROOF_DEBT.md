@@ -177,12 +177,10 @@ none. `Tests/Refinement.lean` labels the vector steps by hand, as
 same on every run, from `Socket.new` through segments near the edges of the
 sequence space, `prepare` with and without its segment going, and user calls.
 A step the spec rejects passes only if repairing departures the test lists
-makes the spec follow it, and each must still be found. It lists four:
-one that #94 already gives to slice 5 (the FIN just past the window), and three
+makes the spec follow it, and each must still be found. It lists three:
+one that #94 already gives to slice 5 (the FIN just past the window), and two
 that only these traces showed:
 
-- text that overlaps octets held out of order replaces them, where the spec
-  keeps the ones held (#149);
 - a SYN,ACK sent again after an ACK with a scaled window offers less (#150);
 - after a FIN just past the window, and until the next ACK goes, the window
   of 0 is taken for one with room (#153).

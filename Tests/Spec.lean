@@ -187,12 +187,19 @@ def receiveData : TestM Unit := do
   let held := (walk [] t [ooo]).getD {}
   check "out of order: held past a gap"
     (held.held == [none, none, some 102, some 103] && held.rcvNxt == sq 1004)
-  let filled := (walk [] held
-    [l0 (arriving { seq := sq 1004, ack := some (sq 5001), wnd := 2000, text := bytes "deXY" })]).getD {}
-  check "out of order: the gap filled, held octets kept"
-    (filled.received == bytes "abcdefg" && filled.rcvNxt == sq 1008 && filled.held.isEmpty)
-  check "out of order: RCV.NXT + RCV.WND stays"
-    (filled.rcvNxt.add filled.rcvWnd == sq 2001)
+  let after (seq : Nat) (text : String) := next [] held
+    (l0 (arriving { seq := sq seq, ack := some (sq 5001), wnd := 2000, text := bytes text }))
+  checkEq "out of order: the gap filled" ((after 1004 "defg").map (·.received)) [bytes "abcdefg"]
+  let filled := after 1004 "deXY"
+  checkEq "overlap: the gap filled, the octets held kept or replaced (#149)"
+    (filled.map (·.received)) [bytes "abcdefg", bytes "abcdeXY"]
+  check "out of order: RCV.NXT + RCV.WND stays" (filled.all fun t =>
+    t.rcvNxt == sq 1008 && t.held.isEmpty && t.rcvNxt.add t.rcvWnd == sq 2001)
+  -- Past the gap: "X" at 1005 and "Y" at 1006, where "f" is held.
+  checkEq "overlap: still past the gap, kept, replaced or the text dropped (#149)"
+    ((after 1005 "XY").map (·.held))
+    [[none, some 88, some 102, some 103], [none, some 88, some 89, some 103],
+     [none, none, some 102, some 103]]
   check "acceptability: past the window is dropped"
     (next [] t (l0 (arriving { seq := sq 3000, ack := some (sq 5001), wnd := 2000, text := [1] })) == [t])
 

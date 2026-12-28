@@ -111,7 +111,7 @@ theorem step_arrive_synSent_synAck {ack : SeqNum} (hrs : rs.contains .synAckText
   have hrs : .synAckTextDropped ∈ rs := by simpa using hrs
   simp [Step, next, Tcb.arrive, Tcb.arriveSynSent, Tcb.synInSynSent, h, hm, ha, hb, hr, hs, hrs,
     Tcb.andThen, Tcb.trim, Tcb.takeWindow, Tcb.processText, Tcb.processFin, State.takesText,
-    Tcb.deliver, Tcb.overlay, hh, hf, Tcb.Phase.tcb, SeqNum.add_zero,
+    Tcb.deliver, Tcb.overlays, Tcb.overlay, Tcb.overwrite, hh, hf, Tcb.Phase.tcb, SeqNum.add_zero,
     SeqNum.sle_refl, SeqNum.dist_self]
 
 /-! ## Sending a segment owed -/

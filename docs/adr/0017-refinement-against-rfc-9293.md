@@ -455,6 +455,14 @@ before its sequence number, so it drops a FIN with a missing or unacceptable ACK
 without restarting the timer. The RFC gives "restart the 2 MSL timeout" no
 requirement ID. MUST-13, which asks for a TIME-WAIT of 2×MSL, is met either way.
 
+#149 changed the reading of text that overlaps octets already held and disagrees
+with them. §3.10 has the segment reconstructed "to contain just the new data",
+and the spec kept the octets held. The engine, like smoltcp, writes the new ones
+over them. The RFC calls its description "a natural way to think about processing
+incoming segments", and gives it no requirement ID. A peer that follows the RFC
+never sends two different octets with one sequence number. So the spec now allows
+a segment to replace the octets it overlaps, all of them or none.
+
 A review of the spec before slice 5 found two clauses of sending that
 allowed too much. Neither was a choice the engine makes.
 
