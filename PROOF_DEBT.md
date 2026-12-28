@@ -196,10 +196,9 @@ was made, and no step changes either:
 **Not proved: that a reply owed is sent.** The spec is about safety alone. A
 segment that the engine drops, where the RFC asks for an ACK, refines the spec all
 the same. Neither the proof nor the check can see such a drop, as with #123, #147,
-#167 and #169. Only reading the code against the RFC finds one. Reading it for
-slice 5 found two that are still open: a segment outside the window with no ACK
-field (#170), and a FIN sent again with no text within a second of the last
-challenge ACK (#171).
+#167, #169 and #171. Only reading the code against the RFC finds one. Reading it
+for slice 5 found one that is still open: a segment outside the window with no ACK
+field (#170).
 
 **Not yet proved: sending and the timers**, that is `prepare` and `dispatch`, and so
 `Socket.refines` itself. The theorems above start from a socket that refines a TCB,

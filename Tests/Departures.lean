@@ -148,7 +148,10 @@ def departures : List Departure :=
       fun (test, what) =>
       { set := set.name, test, socket := 0, step := 6, issue := 161,
         instead := s!"{what} that repeats the last ACK leaves the count of duplicate ACKs alone",
-        state := Json.mkObj [("local_rx_dup_acks", (2 : Nat))] })
+        state := Json.mkObj [("local_rx_dup_acks", (2 : Nat))] }) ++
+    [{ set := set.name, test := "test_time_wait_retransmit", socket := 0, step := 3, issue := 171,
+       instead := "the ACK of the peer's FIN sent again leaves the limit on challenge ACKs alone",
+       state := Json.mkObj [("challenge_ack_timer", (0 : Nat))] }]
 
 /-- The departures in one vector socket. -/
 def of (set test : String) (socket : Nat) : List Departure :=

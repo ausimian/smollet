@@ -371,6 +371,14 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
     5681 §3.2 asks, where smoltcp sends nothing. A FIN after the peer's own is
     not answered this way (#151), and one with text is answered by `receive`.
     The refinement check cannot see this either. No vector step changes.
+42. Merged: #171. A FIN outside the window is answered with an ACK every time,
+    with text or without (`trimToWindow`), as RFC 9293 §3.10.7.4 asks. smoltcp
+    limits one with no text to one ACK a second, with its challenge ACKs. A
+    keep-alive and any other empty segment stay limited, so that two peers out
+    of step do not answer each other for ever. The refinement check cannot see
+    this either. One vector step in each set changes: step 3 of
+    `test_time_wait_retransmit`, which sends the same ACK but leaves the limit's
+    timer alone.
 
 M4 (refinement against RFC 9293, ADR 0017, #94) is under way, in six
 slices, each its own PR into `main`. Fixes M4 finds in the engine have an

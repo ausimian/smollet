@@ -1152,6 +1152,45 @@ def finAfterGapAcked : TestM Unit := do
     (some (some ⟨1002⟩))
   checkEq "FIN past a gap: and no other within the second" (reply (take s .fin 1006 "").2) none
 
+/-- The peer's FIN sent again is answered every time, with text or without, and
+not at most once a second (#171). RFC 9293 §3.10.7.4 answers a segment outside the
+window with an ACK, and gives no limit. smoltcp limits a FIN with no text, as it
+does a challenge ACK. An empty segment with no FIN is still limited: a keep-alive
+looks the same as any other. -/
+def resentFinAcked : TestM Unit := do
+  let take (s : TCP.Socket) (control : Wire.Control) (seq ack : Nat) (ms : Nat) :=
+    s.process (at_ ms) peer here (seg control seq (some ack) .empty)
+  let acks (r : Option TCP.Packet) := (r.map (·.segment.ackNumber.map (·.val.toNat))).join
+  let (closeWait, _) := take finSocket .fin 1001 10001 10
+  let (lastAck, _) := sends closeWait.close 10
+  let (wait1, _) := sends finSocket.close 0
+  let (closing, _) := take wait1 .fin 1001 10001 10
+  let (timeWait, _) := take wait1 .fin 1001 10002 10
+  for (s, state, ack) in [(closeWait, TCP.State.closeWait, 10001), (lastAck, .lastAck, 10001),
+      (closing, .closing, 10001), (timeWait, .timeWait, 10002)] do
+    let what := s!"FIN sent again in {(reprStr state).splitOn "." |>.getLast!}"
+    checkEq s!"{what}: the state" s.state state
+    let (one, r) := take s .fin 1001 ack 20
+    checkEq s!"{what}: is answered" (acks r) (some 1002)
+    let (two, r) := take one .fin 1001 ack 20
+    checkEq s!"{what}: is answered again at the same instant" (acks r) (some 1002)
+    checkEq s!"{what}: changes nothing else" (two.state, two.rcvNxt.val.toNat, two.broken)
+      (state, 1002, [])
+    -- It neither waits for the limit nor uses it up.
+    let (three, r) := take two .none 1001 ack 20
+    checkEq s!"{what}: leaves the next challenge ACK" (acks r) (some 1002)
+    checkEq s!"{what}: is answered after a challenge ACK" (acks (take three .fin 1001 ack 20).2)
+      (some 1002)
+  -- In TIME-WAIT each one restarts the timer.
+  let (s, _) := take timeWait .fin 1001 10002 20
+  let (s, _) := take s .fin 1001 10002 500
+  checkEq "FIN sent again in TIME-WAIT: restarts the timer" s.timer (.close ⟨240500000⟩)
+  -- A keep-alive: no text, just before RCV.NXT.
+  let (s, r) := take finSocket .none 1000 10001 20
+  checkEq "keep-alive: is answered" (acks r) (some 1001)
+  checkEq "keep-alive: not again within the second" (acks (take s .none 1000 10001 1019).2) none
+  checkEq "keep-alive: again after a second" (acks (take s .none 1000 10001 1020).2) (some 1001)
+
 /-- Our FIN goes for the first time only inside the peer's window, or alone as
 the zero-window probe (#130). RFC 9293 §3.4 counts it in the segment's length,
 and RFC 7323 §2.4 has it that "The initial transmission MUST be within the
@@ -1684,6 +1723,7 @@ def suite : TestM Unit := do
   duplicatesInterrupted
   refusedTextAcked
   finAfterGapAcked
+  resentFinAcked
   finInWindow
   fastRetransmitInWindow
   windowUpdateInLastAck

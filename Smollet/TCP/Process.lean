@@ -344,9 +344,20 @@ def trimToWindow (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr)
       else
         -- The peer may not know we closed: restart TIME-WAIT.
         let s := if s.state == .timeWait then { s with timer := Timer.setForClose cx.now } else s
-        -- Data (and FIN) is answered with an ACK, without rate limiting.
-        if !repr.payload.isEmpty && (repr.control == .none || repr.control == .psh ||
-            repr.control == .fin) then
+        -- RFC 9293 (3.10.7.4): "If an incoming segment is not acceptable, an
+        -- acknowledgment should be sent in reply". A FIN or text is answered
+        -- every time. The peer sends either again because our ACK was lost, and
+        -- its retransmission timer sets the pace. Our ACK has no FIN and no
+        -- text, so it cannot start a loop of ACKs.
+        --
+        -- Any other segment is answered at most once a second. A keep-alive
+        -- looks the same as any other empty ACK, and two peers out of step
+        -- could answer each other's empty ACKs for ever.
+        --
+        -- smoltcp limits a FIN with no text too, though its comment says that a
+        -- FIN is exempt (#171).
+        if repr.control == .fin ||
+            !repr.payload.isEmpty && (repr.control == .none || repr.control == .psh) then
           throw (s.ackReply cx src dst repr)
         throw (s.challengeAckReply cx src dst repr)
 
