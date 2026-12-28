@@ -682,6 +682,14 @@ def witnesses : List Witness := [
       seg 0 .syn 1005 none, seg 2000 .syn 1005 (some 10001), seg 4000 .syn 1000 (some 10001) "abc",
       seg 4000 .none 1001 (some 10001) "abc"]
     rejects := none },
+  { name := "a segment that starts before the peer's SYN completes SYN-RECEIVED and gives its window (#148)"
+    actions := [listen, seg 0 .syn 1000 none (wnd := 5), dispatch 0,
+      seg 0 .none 999 (some 10001) "abcd" (wnd := 77), call 0 "reset",
+      listen, seg 0 .syn 1000 none (wnd := 5), dispatch 0, call 0 "close",
+      seg 0 .fin 999 (some 10001) "abcd" (wnd := 77), call 0 "reset",
+      connect, dispatch 0, seg 0 .syn 1000 none (wnd := 5), dispatch 0,
+      seg 0 .none 999 (some 10001) "abcd" (wnd := 77)]
+    rejects := none },
   { name := "ABORT in CLOSED answers connection does not exist"
     actions := [call 0 "abort", connect, dispatch 0, call 0 "abort", call 0 "abort", dispatch 0,
       call 0 "abort"]
