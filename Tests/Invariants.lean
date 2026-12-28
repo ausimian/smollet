@@ -1036,6 +1036,42 @@ def duplicatesInterrupted : TestM Unit := do
   checkEq "duplicates: an ACK of new data" (count (from_ two 1001 10002)) (0, false)
   checkEq "duplicates: text with an ACK of new data" (count (from_ two 1001 10002 "xy")) (0, false)
 
+/-- Text the assembler has no room for is dropped, and answered at once with a
+duplicate ACK (#167). RFC 5681 §4.2: "the receiver SHOULD send an immediate
+duplicate ACK when it receives a data segment above a gap in the sequence
+space". smoltcp drops such text without an answer. -/
+def refusedTextAcked : TestM Unit := do
+  let take (s : TCP.Socket) (seq : Nat) (text : String) :=
+    s.process (at_ 10) peer here (seg .psh seq (some 10001) text.toUTF8)
+  let reply (r : Option TCP.Packet) := r.map fun p =>
+    (p.segment.control, p.segment.seqNumber.val.toNat, p.segment.ackNumber.map (·.val.toNat),
+      p.segment.windowLen)
+  let ack := some (Wire.Control.none, 10001, some 1001, 64)
+  -- Four octets, each after a gap, are all the ranges the assembler holds.
+  let mut full := finSocket
+  for seq in [1003, 1005, 1007, 1009] do
+    let (s, r) := take full seq "x"
+    checkEq s!"refused text: SEQ {seq} is held, and answered" (reply r) ack
+    full := s
+  let held := [(2, 3), (4, 5), (6, 7), (8, 9)]
+  checkEq "refused text: the ranges held" full.assembler.ranges held
+  for (what, s) in [("", full), (", delaying ACKs", full.setAckDelay (some (Duration.ofMillis 10)))] do
+    let (s, r) := take s 1011 "x"
+    checkEq s!"refused text: is answered{what}" (reply r) ack
+    checkEq s!"refused text: is dropped{what}" (s.assembler.ranges, s.rxBuffer.len, s.broken)
+      (held, 0, [])
+    checkEq s!"refused text: is answered once{what}" (sends s 30).2 none
+    -- The text before the first gap is still taken.
+    let (s, r) := take s 1001 "ab"
+    checkEq s!"refused text: the next text is taken{what}" (s.rxBuffer.len, (reply r).map (·.2.2.1))
+      (3, some (some 1004))
+  -- A SACK block reports text that is held, and never the text refused.
+  let (_, r) := take { full with remoteHasSack := true } 1011 "x"
+  checkEq "refused text: the SACK block" (r.map (·.segment.sackRanges)) (some [(1003, 1004)])
+  -- A FIN after refused text waits, as it does after any gap.
+  let (s, r) := full.process (at_ 10) peer here (seg .fin 1011 (some 10001) "x".toUTF8)
+  checkEq "refused text: a FIN after it is not taken" (s.state, reply r) (.established, ack)
+
 /-- Our FIN goes for the first time only inside the peer's window, or alone as
 the zero-window probe (#130). RFC 9293 §3.4 counts it in the segment's length,
 and RFC 7323 §2.4 has it that "The initial transmission MUST be within the
@@ -1566,6 +1602,7 @@ def suite : TestM Unit := do
   resendsFinAfterDuplicateAcks
   finNoDuplicate
   duplicatesInterrupted
+  refusedTextAcked
   finInWindow
   fastRetransmitInWindow
   windowUpdateInLastAck

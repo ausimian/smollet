@@ -222,11 +222,11 @@ theorem receive_of_empty (h : payload.size = 0) :
     s.receive cx src dst repr payload offset = (s, none) := by
   simp [receive, h]
 
-theorem receive_of_error {e : TooManyHoles}
+/-- Text the assembler refuses is dropped, and answered with an ACK. -/
+theorem receive_of_error {e : TooManyHoles} (hs : payload.size ≠ 0)
     (h : s.assembler.addThenRemoveFront offset payload.size = .error e) :
-    s.receive cx src dst repr payload offset = (s, none) := by
-  simp only [receive, h]
-  split <;> rfl
+    s.receive cx src dst repr payload offset = s.ackReply cx src dst repr := by
+  simp only [receive, beq_iff_eq, hs, ↓reduceIte, h]
 
 /-- The assembler and the receive buffer that `receive` leaves when it takes the
 text. The sequence number the buffer starts at stays. -/
@@ -273,8 +273,9 @@ theorem receive_text (hrx : s.rxBuffer.wellFormed = true) (hwf : s.assembler.wel
   · cases h : s.assembler.addThenRemoveFront offset payload.size with
     | error e =>
       refine ⟨s.heldOctets, .inr ⟨rfl, hs, Assembler.addThenRemoveFront_error hcap h⟩, ?_⟩
-      rw [receive_of_error h, contiguous_heldOctets hwf, queuedBy, h]
-      simp
+      have hh : (s.ackReply cx src dst repr).1.heldOctets = s.heldOctets := rfl
+      rw [receive_of_error hs h, hh, contiguous_heldOctets hwf, queuedBy, h]
+      simp [ackReply_fst]
     | ok r =>
       obtain ⟨a', n⟩ := r
       obtain ⟨ha, hb, -⟩ := receive_of_ok (cx := cx) (src := src) (dst := dst) (repr := repr) hs h
@@ -331,7 +332,7 @@ theorem receive_rcvNxt (hwf : s.assembler.wellFormed = true) (hf : s.assemblerFi
     exact (SeqNum.add_zero _).symm
   · cases h : s.assembler.addThenRemoveFront offset payload.size with
     | error e =>
-      rw [receive_of_error h, queuedBy, h]
+      rw [receive_of_error hs h, queuedBy, h]
       exact (SeqNum.add_zero _).symm
     | ok r =>
       obtain ⟨a', n⟩ := r

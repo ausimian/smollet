@@ -263,7 +263,7 @@ theorem receive_receiveSequence {s : Socket} {cx : Context} {src dst : IPAddr}
   rcases hfit with hz | ⟨hss, -, hfit⟩
   · exact absurd hz hsize
   split
-  · exact h
+  · rw [ackReply_receiveSequence _ _ _ _ _ hw]; simp [hss]
   rename_i assembler contigLen hok
   have hrx := RingBuffer.len_writeUnallocated s.rxBuffer offset payload
   dsimp only

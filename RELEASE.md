@@ -258,6 +258,10 @@
   again, as RFC 5681 asks. smoltcp 0.14.0 starts it again on any segment
   that is not a duplicate, so when both ends were sending, lost data could
   wait for the retransmission timer.
+- Out-of-order data that smollet has no room to track is answered at once with
+  a duplicate ACK, as RFC 5681 asks. A connection tracks four separate ranges,
+  and drops data that would need a fifth. smoltcp 0.14.0 drops it without an
+  answer, which can slow the peer's recovery from a loss.
 - A fast retransmission sends no new data past the peer's window, as RFC
   7323 requires. smoltcp 0.14.0 sends up to an MSS of whatever is queued, so
   when less than that was in flight, three duplicate ACKs sent data the peer
