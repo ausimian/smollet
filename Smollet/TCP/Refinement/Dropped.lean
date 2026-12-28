@@ -288,7 +288,7 @@ theorem simulates_checkFails (h : RelatedParts s t) (hcap : s.txBuffer.capacity 
   have htsr : t.state = .synReceived → s.state = .synReceived := by
     rw [h.state]; cases s.state <;> simp [State.toSpec]
   have hpass : s.listenEndpoint.port ≠ 0 → PassiveOk s := fun _ => by
-    obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, h16⟩ := invariants_iff.mp h.invariants
+    obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, h16, -⟩ := invariants_iff.mp h.invariants
     exact (passiveOpenAcked_iff s).mp h16
   -- The spec's fourth step drops a SYN, unless it ends SYN-RECEIVED.
   have synDone : repr.control = .syn → (s.state = .synReceived →

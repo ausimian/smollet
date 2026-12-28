@@ -537,9 +537,20 @@ theorem refines_setKeepAlive {interval : Option Duration} (h : s.Refines t) :
   split
   · have hr := refines_iff.mp h
     refine refines_iff.mpr { hr with
-      timeWait := fun hs => ?_ }
-    have := hr.timeWait hs
-    cases ht : s.timer <;> simp_all [Timer.setKeepAlive]
+      timeWait := fun hs => ?_
+      invariants := ?_ }
+    · have := hr.timeWait hs
+      cases ht : s.timer <;> simp_all [Timer.setKeepAlive]
+    -- Only the last two invariants look at the timer.
+    · have := invariants_iff.mp hr.invariants
+      rw [invariants_iff]
+      obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18⟩ :=
+        this
+      refine ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, ?_, ?_⟩
+      · simpa only [setKeepAlive, ‹interval.isSome = true›, ↓reduceIte] using
+          (Step.setKeepAlive (interval := interval)).closeTimerMatchesState h17 h18
+      · simpa only [setKeepAlive, ‹interval.isSome = true›, ↓reduceIte] using
+          (Step.setKeepAlive (interval := interval)).probeTimerMatchesWindow h17 h18
   · exact h
 
 theorem refines_bind {ep : ListenEndpoint} (h : s.Refines t) (hc : s.state = .closed) :
@@ -552,8 +563,8 @@ theorem refines_bind {ep : ListenEndpoint} (h : s.Refines t) (hc : s.state = .cl
   · simp [hc] at hs
   · have := hr.invariants
     rw [invariants_iff] at this ⊢
-    obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, _, h10, h11, h12, h13, h14, h15, _⟩ := this
+    obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, _, h10, h11, h12, h13, h14, h15, _, h17, h18⟩ := this
     exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, by simp [tupleMatchesState, hc], h10, h11, h12, h13,
-      h14, h15, by simp [passiveOpenAcked, hc]⟩
+      h14, h15, by simp [passiveOpenAcked, hc], h17, h18⟩
 
 end Smollet.TCP.Socket

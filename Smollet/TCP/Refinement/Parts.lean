@@ -8,6 +8,7 @@ import Smollet.TCP.Invariants.RemoteMss
 import Smollet.TCP.Invariants.SendSequence
 import Smollet.TCP.Invariants.SentQueue
 import Smollet.TCP.Invariants.State
+import Smollet.TCP.Invariants.Timers
 import Smollet.TCP.Invariants.WindowScale
 import Smollet.TCP.Refinement
 
@@ -99,7 +100,8 @@ theorem invariants_iff {s : Socket} : s.invariants.all (·.2) = true ↔
       s.windowScalesInRange = true ∧ s.remoteMssInRange = true ∧ s.tupleMatchesState = true ∧
       s.finMatchesState = true ∧ s.sentFitsQueue = true ∧ s.maxSndWndInRange = true ∧
       s.windowFitsScale = true ∧ s.heldBeforeEdge = true ∧ s.queuesMatchState = true ∧
-      s.passiveOpenAcked = true := by
+      s.passiveOpenAcked = true ∧ s.closeTimerMatchesState = true ∧
+      s.probeTimerMatchesWindow = true := by
   simp [Socket.invariants]
 
 /-- Every step keeps every invariant, with a transmit buffer of at most 2³⁰
@@ -107,13 +109,14 @@ bytes, as `Stack.new` ensures. -/
 theorem Step.invariants {s s' : Socket} (h : Step s s') (hcap : s.txBuffer.capacity ≤ 2 ^ 30)
     (hi : s.invariants.all (·.2) = true) : s'.invariants.all (·.2) = true := by
   rw [invariants_iff] at hi ⊢
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16⟩ := hi
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18⟩ := hi
   exact ⟨h.buffersWellFormed h1, h.assemblerWellFormed h2, h.assemblerFitsWindow h7 h10 h6 h4 h3,
     h.advertisedFitsBuffer h7 h10 h6 h4, h.sendSequence hcap h1 h5, h.receiveSequence h7 h10 h6,
     h.windowScalesInRange h7, h.remoteMssInRange h8, h.tupleMatchesState h9, h.finMatchesState h10,
     h.sentFitsQueue hcap h1 h5 h15 h11, h.maxSndWndInRange h7 h12,
     h.windowFitsScale h7 h10 h6 h4 h15 h14 h13, h.heldBeforeEdge h7 h10 h6 h4 h15 h13 h14,
-    h.queuesMatchState hcap h1 h5 h11 h15, h.passiveOpenAcked h11 h15 h16⟩
+    h.queuesMatchState hcap h1 h5 h11 h15, h.passiveOpenAcked h11 h15 h16,
+    h.closeTimerMatchesState h17 h18, h.probeTimerMatchesWindow h17 h18⟩
 
 theorem LStep.invariants {s s' : Socket} {ls : List Spec.Label} (h : LStep s ls s')
     (hcap : s.txBuffer.capacity ≤ 2 ^ 30) (hi : s.invariants.all (·.2) = true) :

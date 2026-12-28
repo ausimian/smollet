@@ -145,7 +145,10 @@ def eachInvariantBites : TestM Unit := do
       state := .synReceived, listenEndpoint := { port := 80 }
       sndMax := s.localSeqNo.add 1, remoteLastAck := none }),
     ("passive open acknowledged", { opening with
-      state := .synSent, listenEndpoint := { port := 80 } })]
+      state := .synSent, listenEndpoint := { port := 80 } }),
+    ("close timer matches state", { s with timer := .close ⟨0⟩ }),
+    -- The peer's window is 2.
+    ("probe timer matches window", { s with timer := .zeroWindowProbe ⟨0⟩ ⟨1000000⟩ })]
   for (name, broken) in cases do
     checkEq s!"{name} flags a socket breaking it" broken.broken [name]
   -- The peer's window allows two of the four queued bytes.

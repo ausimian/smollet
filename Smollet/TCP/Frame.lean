@@ -573,10 +573,10 @@ inductive Ends (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr) :
   | challenge : Ends s cx src dst repr (s.challengeAckReply cx src dst repr).1
   | ack : Ends s cx src dst repr (s.ackReply cx src dst repr).1
   /-- An unacceptable segment in TIME-WAIT, which restarts its timer. -/
-  | challengeTimeWait {tm : Timer} : s.state = .timeWait →
-      Ends s cx src dst repr ({ s with timer := tm }.challengeAckReply cx src dst repr).1
-  | ackTimeWait {tm : Timer} : s.state = .timeWait →
-      Ends s cx src dst repr ({ s with timer := tm }.ackReply cx src dst repr).1
+  | challengeTimeWait {e : Instant} : s.state = .timeWait →
+      Ends s cx src dst repr ({ s with timer := .close e }.challengeAckReply cx src dst repr).1
+  | ackTimeWait {e : Instant} : s.state = .timeWait →
+      Ends s cx src dst repr ({ s with timer := .close e }.ackReply cx src dst repr).1
   | leave : s.state = .synReceived → Ends s cx src dst repr s.leaveSynReceived
   | closed : Ends s cx src dst repr { s with state := .closed, tuple := none }
 
