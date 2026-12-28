@@ -4,7 +4,9 @@
 
 Accepted. Keeps a departure from RFC 9293 §3.10.7.4 for good, under ADR
 0013, and lists it as M4's relaxation `resetBadAckInSynReceived` (ADR
-0017). Answers #94's question on the order of the checks.
+0017). Answers #94's question on the order of the checks. Amended for #152:
+the engine now returns to LISTEN on a SYN in the window with a good ACK or
+none, so of the three cases left open below, the first is settled.
 
 ## Context
 
@@ -64,7 +66,7 @@ which this ADR does not keep:
 - In SYN-RECEIVED, a SYN in the window with no ACK is dropped for want
   of one (`checkAck`), where the fourth step returns the connection to
   LISTEN. The same SYN with our SYN's ACK is dropped too, by
-  `transition`.
+  `transition`. Fixed since (#152).
 - A segment out of the window that has no ACK is dropped with no ACK,
   where the first step sends one. So was one whose ACK is below SND.UNA,
   until #99.
@@ -82,5 +84,5 @@ which this ADR does not keep:
   SYN-RECEIVED such a segment owes the reset and is dropped before the
   first step. `Spec.kept` holds it. Its witness is the trace above,
   followed with `kept` and rejected without the relaxation.
-- Strictly, a SYN with a bad ACK in SYN-RECEIVED returns the connection
-  to LISTEN. Relaxed, it keeps SYN-RECEIVED, as the engine does.
+- Strictly, a SYN in the window with a bad ACK in SYN-RECEIVED returns the
+  connection to LISTEN. Relaxed, it keeps SYN-RECEIVED, as the engine does.

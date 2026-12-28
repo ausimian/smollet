@@ -154,7 +154,7 @@ theorem checkAck_ok {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpRe
   all_goals unfold CheckOk
   all_goals first | (simp_all [acksSyn]; done) | skip
   all_goals
-    rename_i a ha hlis hss hsr _ _ _ _ _ hfst hfin hmax _
+    rename_i a ha hlis hss hsr _ _ _ _ _ _ hfst hfin hmax _
     have hd := dist_lt s.localSeqNo a
     have e := add_dist s.localSeqNo a
     generalize dist s.localSeqNo a = d at hd e ⊢
@@ -339,7 +339,8 @@ theorem transition_send {s : Socket} {cx : Context} {src dst : IPAddr} {repr : T
     all_goals simp only [pure, Except.pure, throw, throwThe, MonadExceptOf.throw]
     all_goals (repeat' split)
     all_goals (try simp only [TransSend])
-    all_goals first | exact hb | exact Or.inl rfl | contradiction
+    all_goals first | exact hb | exact Or.inl rfl | exact Or.inl s.leaveSynReceived_tuple |
+      contradiction
   -- LISTEN: a SYN starts a connection with nothing in flight.
   · rw [ackedBy_none ha]
     cases c
@@ -385,7 +386,7 @@ theorem transition_send {s : Socket} {cx : Context} {src dst : IPAddr} {repr : T
     all_goals simp only [transition, hs, pure, Except.pure, throw, throwThe, MonadExceptOf.throw]
     all_goals (repeat' split)
     all_goals simp only [TransSend]
-    all_goals first | exact hb | exact Or.inl rfl | skip
+    all_goals first | exact hb | exact Or.inl rfl | exact Or.inl s.leaveSynReceived_tuple | skip
     all_goals
       unfold SendBound
       rw [takeAck_len, (takeAck_syn cx 0 ha _ ?_).1, (takeAck_syn cx 0 ha _ ?_).2,
@@ -491,6 +492,7 @@ theorem checkAck_send {s : Socket} {cx : Context} {src dst : IPAddr} {repr : Tcp
     | trivial
     | exact h
     | exact challengeAckReply_sendBound h
+    | exact Or.inl s.leaveSynReceived_tuple
 
 /-- What `trimToWindow` must keep, if it ends processing, and otherwise
 leaves of the send side. -/

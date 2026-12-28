@@ -63,7 +63,9 @@ the clause. The main ones:
   implementing the protection described in RFC 5961", and RFC 793's to
   the rest: an RST in the window but not at RCV.NXT draws a challenge ACK,
   or resets the connection. Both are allowed. The SYN check is RFC
-  5961's: a SYN in a synchronized state draws a challenge ACK. RFC 5961's
+  5961's: a SYN in a synchronized state draws a challenge ACK. In
+  SYN-RECEIVED after a passive OPEN one in the window returns to LISTEN, and
+  one before it may be trimmed off, or the segment dropped. RFC 5961's
   ACK check (MAY-12) is allowed and not required: an ACK more than
   MAX.SND.WND below SND.UNA may discard the segment, or be ignored.
 - **Segments out of order.** The RST, SYN and ACK of every acceptable
@@ -970,12 +972,27 @@ def checkRst (seg : Seg) (t : Tcb) : List Phase :=
 SYN-RECEIVED from a passive OPEN, "return this connection to the LISTEN
 state and return" (RFC 1122 §4.2.2.20 (e)). Otherwise, as RFC 5961 asks,
 "if the SYN bit is set, irrespective of the sequence number, TCP
-endpoints MUST send a "challenge ACK"", and drop the segment. -/
+endpoints MUST send a "challenge ACK"", and drop the segment.
+
+Only a SYN in the window returns to LISTEN. The peer's own SYN, sent again
+with text, is acceptable for the text that reaches into the window, but its
+SYN lies before it: the first step has it that "One could tailor actual
+segments to fit this assumption by trimming off any portions that lie outside
+the window (including SYN and FIN)". So the rest of the segment may be
+processed without its SYN, or the segment dropped, as the other states drop
+one. Either is allowed. -/
 def checkSyn (seg : Seg) (t : Tcb) : List Phase :=
   if !seg.syn then [.more t]
   else match t.state, t.origin with
-    | .synReceived, .passive _ => t.resetConnection.map .done
+    | .synReceived, .passive _ =>
+      if t.inWindow seg.seq then t.resetConnection.map .done else [.done t, .more t]
     | _, _ => [.done t]
+
+/-- The window a segment offers: "The window field in a segment where the SYN
+bit is set (i.e., a <SYN> or <SYN,ACK>) MUST NOT be scaled" (RFC 7323 §2.2),
+even if its SYN is trimmed off (`checkSyn`). -/
+def windowOffered (t : Tcb) (seg : Seg) : Nat :=
+  if seg.syn then seg.wnd.toNat else seg.wnd.toNat <<< t.sndShift
 
 /-- ESTABLISHED's processing of the ACK field, which the other states
 share (§3.10.7.4, fifth step).
@@ -1011,7 +1028,7 @@ def ackEstablished (rs : List Relaxation) (now : Instant) (seg : Seg) (t : Tcb) 
     (t.sndWl1 == seg.seq && SeqNum.sle t.sndWl2 ack)
   let t2 :=
     if SeqNum.sle t.sndUna ack && fresh then
-      t1.takeWindow (seg.wnd.toNat <<< t.sndShift) seg.seq ack
+      t1.takeWindow (t.windowOffered seg) seg.seq ack
     else t1
   match t2.state with
   | .finWait1 => [.more (if finAcked then { t2 with state := .finWait2 } else t2)]
@@ -1047,7 +1064,7 @@ def checkAck (rs : List Relaxation) (now : Instant) (p : Packet) (t : Tcb) : Lis
             if t.closeQueued && !rs.contains .closeAfterSynAcked then
               { t with state := .finWait1, closeQueued := false }
             else { t with state := .established }
-          let est := est.takeWindow (seg.wnd.toNat <<< est.sndShift) seg.seq ack
+          let est := est.takeWindow (est.windowOffered seg) seg.seq ack
           ackEstablished rs now seg est ack
         else [.done (t.owe (p.resetFor ack))]
       | _ => ackEstablished rs now seg t ack

@@ -38,8 +38,8 @@ theorem process_assemblerWellFormed {s : Socket} {cx : Context} {src dst : IPAdd
   apply process_of_wp (fun o => o.1.assemblerWellFormed)
   vcgen [processPhases, checkAck, trimToWindow, transition]
   all_goals simp +zetaDelta only [assemblerWellFormed, assembler_ite, ite_self,
-    challengeAckReply_fst, ackReply_fst, takeMss_assembler, takeSynOptions, takeAck_assembler,
-    updateTimers_assembler, receive_assembler_wellFormed, h]
+    leaveSynReceived_assembler, challengeAckReply_fst, ackReply_fst, takeMss_assembler,
+    takeSynOptions, takeAck_assembler, updateTimers_assembler, receive_assembler_wellFormed, h]
 
 theorem prepare_assemblerWellFormed {s : Socket} {cx : Context} (h : s.assemblerWellFormed) :
     (s.prepare cx).1.assemblerWellFormed := by

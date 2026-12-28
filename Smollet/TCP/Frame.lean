@@ -57,6 +57,49 @@ theorem listenEndpoint_ite (c : Prop) [Decidable c] (a b : Socket) :
     (if c then a else b).listenEndpoint = if c then a.listenEndpoint else b.listenEndpoint := by
   split <;> rfl
 
+/-! ## Leaving SYN-RECEIVED -/
+
+@[simp] theorem leaveSynReceived_rxBuffer : s.leaveSynReceived.rxBuffer = s.rxBuffer := by
+  unfold leaveSynReceived; split <;> rfl
+
+@[simp] theorem leaveSynReceived_txBuffer : s.leaveSynReceived.txBuffer = s.txBuffer := by
+  unfold leaveSynReceived; split <;> rfl
+
+@[simp] theorem leaveSynReceived_assembler : s.leaveSynReceived.assembler = s.assembler := by
+  unfold leaveSynReceived; split <;> rfl
+
+@[simp] theorem leaveSynReceived_remoteMss : s.leaveSynReceived.remoteMss = s.remoteMss := by
+  unfold leaveSynReceived; split <;> rfl
+
+@[simp] theorem leaveSynReceived_remoteWinShift :
+    s.leaveSynReceived.remoteWinShift = s.remoteWinShift := by
+  unfold leaveSynReceived; split <;> rfl
+
+@[simp] theorem leaveSynReceived_remoteWinScale :
+    s.leaveSynReceived.remoteWinScale = s.remoteWinScale := by
+  unfold leaveSynReceived; split <;> rfl
+
+@[simp] theorem leaveSynReceived_remoteSeqNo : s.leaveSynReceived.remoteSeqNo = s.remoteSeqNo := by
+  unfold leaveSynReceived; split <;> rfl
+
+@[simp] theorem leaveSynReceived_remoteLastAck :
+    s.leaveSynReceived.remoteLastAck = s.remoteLastAck := by
+  unfold leaveSynReceived; split <;> rfl
+
+@[simp] theorem leaveSynReceived_advertisedEdge :
+    s.leaveSynReceived.advertisedEdge = s.advertisedEdge := by
+  unfold leaveSynReceived; split <;> rfl
+
+@[simp] theorem leaveSynReceived_rxFinReceived :
+    s.leaveSynReceived.rxFinReceived = s.rxFinReceived := by
+  unfold leaveSynReceived; split <;> rfl
+
+@[simp] theorem leaveSynReceived_tuple : s.leaveSynReceived.tuple = none := by
+  unfold leaveSynReceived; split <;> rfl
+
+theorem leaveSynReceived_state_ne : s.leaveSynReceived.state ≠ .synSent := by
+  unfold leaveSynReceived; split <;> simp
+
 /-! ## Replies -/
 
 theorem ackReply_fst :

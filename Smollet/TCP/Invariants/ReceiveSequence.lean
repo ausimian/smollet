@@ -429,6 +429,8 @@ theorem transition_receiveSequence {s : Socket} {cx : Context} {src dst : IPAddr
     | exact h
     | exact ⟨h, hfit⟩
     | exact recvSeq_of_state h (by simp) rfl rfl rfl rfl rfl
+    | exact recvSeq_of_state h s.leaveSynReceived_state_ne (by simp) (by simp) (by simp) (by simp)
+        (by simp)
     | exact recv_of_state h hfit (by simp) (by simp) rfl rfl rfl rfl rfl
     | exact recv_of_fin h hfit (by unfold finMatchesState at hf; split at hf <;> simp_all)
         (by simp) (by simp) rfl rfl rfl rfl rfl
@@ -491,6 +493,8 @@ theorem checkAck_keeps {s : Socket} {cx : Context} {src dst : IPAddr} {repr : Tc
     | trivial
     | exact h
     | exact challengeAckReply_receiveSequence hw h
+    | exact recvSeq_of_state h s.leaveSynReceived_state_ne (by simp) (by simp) (by simp) (by simp)
+        (by simp)
 
 theorem process_receiveSequence {s : Socket} {cx : Context} {src dst : IPAddr}
     {repr : TcpRepr} (hr : repr.received) (hw : s.remoteWinShift ≤ 14)

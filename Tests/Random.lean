@@ -255,15 +255,6 @@ def secondFin : Departure where
       SeqNum.sle next (seg.seq.add seg.text.length))
     return c.dropped
 
-/-- A SYN in SYN-RECEIVED is dropped, where the RFC returns to LISTEN. -/
-def synInSynReceived : Departure where
-  name := "a SYN in SYN-RECEIVED is dropped"
-  triage := "engine bug, #152"
-  repair c := do
-    let seg ← c.arrival
-    guard (seg.syn && c.before.state == .synReceived && c.after.state == .synReceived)
-    return c.dropped
-
 /-- In TIME-WAIT, a segment with a FIN may leave the timer as it was. -/
 def timeWaitKept : Departure where
   name := "a FIN in TIME-WAIT does not restart the timer"
@@ -275,7 +266,7 @@ def timeWaitKept : Departure where
 
 def departures : List Departure :=
   [synReceivedWindow, overlapReplaces, synAckShrinks, finPastEdge, misreadPastEdge, secondFin,
-    synInSynReceived, timeWaitKept]
+    timeWaitKept]
 
 /-- Up to `n` of `xs` at once, fewest first. -/
 def choices {α : Type} (xs : List α) (n : Nat) : List (List α) :=

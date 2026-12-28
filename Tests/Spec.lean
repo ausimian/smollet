@@ -329,6 +329,26 @@ def rfc5961 : TestM Unit := do
   check "RST in SYN-RECEIVED from LISTEN returns to LISTEN"
     ((walk [] {} (toSynReceived ++ [l0 (arriving { seq := sq 1001, rst := true })])).any
       (·.state == .listen))
+  -- SYN-RECEIVED after our SYN,ACK: SND.UNA 5000, SND.NXT 5001, RCV.NXT 1001.
+  let synAckSent := (walk [] {} (toSynReceived ++
+    [l0 (sending { seq := sq 5000, ack := some (sq 1001), syn := true, wnd := 1000 })])).getD {}
+  let states (seg : Seg) := (next [] synAckSent (l0 (arriving seg))).map (·.state)
+  checkEq "SYN in the window in SYN-RECEIVED from LISTEN returns to LISTEN"
+    (states { seq := sq 1005, syn := true }) [.listen]
+  checkEq "SYN before the window in SYN-RECEIVED changes nothing"
+    (states { seq := sq 1000, syn := true }) [.synReceived]
+  check "nor does it with text that reaches into the window"
+    ((states { seq := sq 1000, syn := true, text := bytes "abc" }).all (· == .synReceived))
+  checkEq "with an ACK of our SYN too, the segment may be dropped, or taken without its SYN"
+    ((next [] synAckSent (l0 (arriving
+      { seq := sq 1000, ack := some (sq 5001), syn := true, text := bytes "abc" }))).map
+        fun t => (t.state, t.received))
+    [(.synReceived, []), (.established, bytes "abc")]
+  let scaled := { synAckSent with peerScale := some 3, ourScale := some 0 }
+  let resent : Seg :=
+    { seq := sq 1000, ack := some (sq 5001), syn := true, wnd := 100, text := bytes "abc" }
+  checkEq "and then its window is a SYN's, unscaled (RFC 7323 §2.2)"
+    ((next [] scaled (l0 (arriving resent))).map (·.sndWnd)) [scaled.sndWnd, some 100]
   -- SND.UNA is 5001, and MAX.SND.WND 64240, the window of the peer's SYN.
   check "MAY-12: an ACK more than MAX.SND.WND below SND.UNA may discard the segment"
     (let old : Seg := { seq := sq 1001, ack := some ((sq 5001).sub 70000), wnd := 2000,
