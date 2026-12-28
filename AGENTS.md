@@ -534,7 +534,8 @@ the old one.
   spec leaves urgent data out, so it is no relaxation
 - 0019 (#94): SYN-RECEIVED resets an unacceptable ACK before checking
   the sequence number, as §3.5.2 and Linux do; M4's relaxation
-  `resetBadAckInSynReceived`
+  `resetBadAckInSynReceived`; amended to keep dropping a segment outside
+  the window with no ACK field unanswered (#170)
 - 0020 (#94): text on a SYN,ACK is dropped, and the peer resends it; M4's
   relaxation `synAckTextDropped`
 - 0021 (#94): the peer's MSS has a floor of 48, and an MSS of 0 counts as

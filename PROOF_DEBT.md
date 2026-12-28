@@ -197,8 +197,8 @@ was made, and no step changes either:
 segment that the engine drops, where the RFC asks for an ACK, refines the spec all
 the same. Neither the proof nor the check can see such a drop, as with #123, #147,
 #167, #169 and #171. Only reading the code against the RFC finds one. Reading it
-for slice 5 found one that is still open: a segment outside the window with no ACK
-field (#170).
+for slice 5 left none open. One is kept: a segment outside the window with no ACK
+field draws no ACK (#170, ADR 0019).
 
 **Not yet proved: sending and the timers**, that is `prepare` and `dispatch`, and so
 `Socket.refines` itself. The theorems above start from a socket that refines a TCB,
