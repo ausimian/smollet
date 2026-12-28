@@ -16,7 +16,7 @@ implemented and proved. The pure TCP engine, ported from smoltcp 0.14.0,
 replays the 191 of smoltcp's 195 socket tests that are recorded as vectors,
 over IPv4 and again over IPv6, and its step invariants are checked around
 every replayed step. The interface, the stack, the socket API and the
-throughput benchmark are written (milestone M2). All ten step invariants are
+throughput benchmark are written (milestone M2). Every step invariant is
 proved for every engine step (milestone M3). TCP runs over IPv6 as well as
 IPv4 (ADR 0012): the TCP core takes addresses of either family and matches
 smoltcp over IPv6, the interface carries IPv6 with ICMPv6 and hop-by-hop
@@ -53,6 +53,11 @@ SYN-SENT, are proved to refine it.
 | `Smollet.TCP.Socket.Step.sendSequence` | Every engine step keeps SND.NXT at or after SND.UNA, with no more in flight than the queued data and the SYN and FIN the state allows, for a transmit buffer of at most 2³⁰ bytes while both buffers are well formed |
 | `Smollet.TCP.Socket.Step.advertisedFitsBuffer` | Every engine step keeps the window advertised, up to its furthest edge, and in SYN-SENT the window our SYN carried, within the receive buffer's free space, while the window scales are within 14, the peer's FIN matches the state, and RCV.NXT lies between the last ACK sent and the edge |
 | `Smollet.TCP.Socket.Step.assemblerFitsWindow` | Every engine step keeps the out-of-order data the assembler holds within the receive buffer's free space, under the same conditions and while the window advertised fits it too |
+| `Smollet.TCP.Socket.Step.sentFitsQueue`, `Step.queuesMatchState` | Every engine step keeps everything sent within the queued data and the SYN and FIN the state allows, nothing queued to send in the states that can have no data, and nothing held out of order before ESTABLISHED, for a transmit buffer of at most 2³⁰ bytes while both buffers are well formed and SND.NXT is as `sendSequence` says |
+| `Smollet.TCP.Socket.Step.maxSndWndInRange` | Every engine step keeps the largest window taken from the peer to one a segment can carry, while the window scales are within 14 |
+| `Smollet.TCP.Socket.Step.windowFitsScale`, `Step.heldBeforeEdge` | Every engine step keeps what is left of the window advertised within what one ACK can offer, and the data held out of order before the window's right edge until the peer's FIN, while the receive side's other invariants hold |
+| `Smollet.TCP.Socket.Step.passiveOpenAcked` | Every engine step keeps a passive open from sending an ACK before its SYN, and owing one after it, until the SYN is acknowledged, while what was sent fits the queue |
+| `Smollet.TCP.Socket.Step.assembler_capacity` | No engine step changes how many ranges of out-of-order data the assembler can hold |
 | `Smollet.TCP.Socket.prepare_sendsQueuedData` | Every data segment `prepare` builds is the queued bytes at its sequence number, inside the peer's window but for a zero-window probe and what a fast retransmission sends again, for a transmit buffer of at most 2³⁰ bytes while both buffers are well formed |
 | `Smollet.TCP.Socket.prepare_idle` | A socket `prepare` builds no segment from builds none when asked again at the same instant, and is left as it was |
 | `Smollet.TCP.Socket.prepare_before_pollAt` | Before the instant `pollAt` gives, `prepare` builds no segment and leaves the socket as it was, while its local address is still the interface's |

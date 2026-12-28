@@ -110,18 +110,42 @@ def established : TCP.Socket :=
 def eachInvariantBites : TestM Unit := do
   checkEq "the base socket satisfies the invariants" established.broken []
   let s := established
+  let opening := { s with txBuffer := (Socket.new 64 64).txBuffer }
   let cases : List (String × TCP.Socket) := [
     ("buffers well formed", { s with txBuffer := { s.txBuffer with len := 65 } }),
     ("assembler well formed", { s with assembler := { s.assembler with contigs := [⟨0, 5⟩] } }),
-    ("assembler fits the window", { s with assembler := { s.assembler with contigs := [⟨60, 10⟩] } }),
+    -- After the peer's FIN, held data need not lie before the edge.
+    ("assembler fits the window", { s with
+      state := .closeWait, rxFinReceived := true
+      assembler := { s.assembler with contigs := [⟨60, 10⟩] } }),
     ("advertised window fits the buffer", { s with advertisedEdge := s.advertisedEdge.add 1 }),
-    ("advertised window fits the buffer", { s with state := .synSent, remoteLastWin := 65 }),
+    ("advertised window fits the buffer", { opening with state := .synSent, remoteLastWin := 65 }),
     ("send sequence", { s with remoteLastSeq := s.localSeqNo.add 5 }),
     ("receive sequence", { s with remoteLastAck := some (s.rcvNxt.add 1) }),
     ("window scales in range", { s with remoteWinShift := 15 }),
     ("remote MSS in range", { s with remoteMss := minRemoteMss - 1 }),
     ("tuple matches state", { s with tuple := none }),
-    ("FIN matches state", { s with state := .closeWait })]
+    ("FIN matches state", { s with state := .closeWait }),
+    -- Four bytes are queued.
+    ("sent data fits the queue", { s with sndMax := s.localSeqNo.add 5 }),
+    ("largest send window in range", { s with maxSndWnd := (0xFFFF <<< 14) + 1 }),
+    ("window fits its scale", { s with
+      rxBuffer := (Socket.new 70000 64).rxBuffer, advertisedEdge := s.rcvNxt.add 65536 }),
+    ("held data lies before the edge", { s with
+      advertisedEdge := s.rcvNxt.add 12
+      assembler := { s.assembler with contigs := [⟨10, 5⟩] } }),
+    ("queues match state", { s with state := .finWait2 }),
+    ("queues match state", { opening with
+      state := .synReceived, assembler := { s.assembler with contigs := [⟨10, 5⟩] } }),
+    -- Our SYN has not gone, and an ACK has.
+    ("passive open acknowledged", { opening with
+      state := .synReceived, listenEndpoint := { port := 80 } }),
+    -- Our SYN has gone, and an ACK is still owed.
+    ("passive open acknowledged", { opening with
+      state := .synReceived, listenEndpoint := { port := 80 }
+      sndMax := s.localSeqNo.add 1, remoteLastAck := none }),
+    ("passive open acknowledged", { opening with
+      state := .synSent, listenEndpoint := { port := 80 } })]
   for (name, broken) in cases do
     checkEq s!"{name} flags a socket breaking it" broken.broken [name]
   -- The peer's window allows two of the four queued bytes.
@@ -144,7 +168,8 @@ def eachInvariantBites : TestM Unit := do
     !(sent.sendsQueuedData { send "abcd" with isFastRetransmit := true })
   check "sendsQueuedData lets only a fast retransmission past the window"
     !(sent.sendsQueuedData (send "abc"))
-  -- No step leaves `sndMax` behind SND.UNA, but no invariant says so.
+  -- `sentFitsQueue` rules out `sndMax` behind SND.UNA, but the property does not
+  -- rely on it.
   for n in [1, 2 ^ 31 - 1] do
     let behind := { s with sndMax := s.localSeqNo.sub n }
     check s!"sendsQueuedData flags new data past the window with `sndMax` {n} behind SND.UNA"

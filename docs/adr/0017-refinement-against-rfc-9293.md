@@ -34,6 +34,9 @@ Amended before M4's fifth slice: a FIN just past the receive window is taken, as
 a relaxation (ADR 0027), and `Refines` lets RCV.NXT pass the window's edge for it
 (below).
 
+Amended in M4's fifth slice: six step invariants join the ten that `Refines`
+includes (below).
+
 Names below marked *proposed* do not exist yet: M4's slices add them.
 
 ## Context
@@ -502,6 +505,11 @@ counts it. A FIN with no data left before it may be the zero-window probe:
 §3.8.6.1 speaks of "at least one octet of new data (if available)", and
 without a probe a CLOSE would hang at a zero window. The engine sent its FIN
 whatever the window, and is fixed with it (#130).
+
+Slice 5 added six step invariants to the ten `Refines` held. A socket that
+breaks one of them can be related to a TCB, and SEGMENT ARRIVES then does what
+the spec does not allow. No trace from `Socket.new` reaches such a socket, and
+the invariants say so. The spec still follows 835 vector steps in each set.
 
 **Slices**, each its own PR, as in M3:
 

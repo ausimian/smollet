@@ -1,4 +1,5 @@
 import Smollet.TCP.Invariants.Buffers
+import Smollet.Storage.AssemblerCovers
 import Smollet.Storage.AssemblerWellFormed
 
 /-!
@@ -9,6 +10,9 @@ each after a hole (`assemblerWellFormed`). It needs no other invariant: of
 `process`'s phases only `receive` changes the assembler, through
 `addThenRemoveFront` (`Assembler.wellFormed_addThenRemoveFront`), and
 `reset` clears it.
+
+No step changes the assembler's capacity either (`Step.assembler_capacity`).
+`Socket.new` makes it `assemblerContigs`.
 -/
 
 set_option experimental.vcgen true
@@ -83,5 +87,57 @@ theorem Step.assemblerWellFormed : Preserves (·.assemblerWellFormed) := by
   | setHopLimit => simp only [Socket.setHopLimit]; split <;> exact hs
   | setCongestionControl => rename_i c; cases c <;> exact hs
   | _ => exact hs
+
+/-! ## Its capacity -/
+
+theorem receive_assembler_capacity {s : Socket} {cx : Context} {src dst : IPAddr}
+    {repr : TcpRepr} {payload : ByteArray} {offset : Nat} :
+    (s.receive cx src dst repr payload offset).1.assembler.capacity = s.assembler.capacity := by
+  simp only [receive]
+  split
+  · rfl
+  · split
+    · rfl
+    · rename_i hok
+      have := Assembler.capacity_addThenRemoveFront hok
+      repeat' split
+      all_goals exact this
+
+theorem process_assembler_capacity (s : Socket) (cx : Context) (src dst : IPAddr)
+    (repr : TcpRepr) :
+    (s.process cx src dst repr).1.assembler.capacity = s.assembler.capacity := by
+  apply process_of_wp (fun o => o.1.assembler.capacity = s.assembler.capacity)
+  vcgen [processPhases, checkAck, trimToWindow, transition]
+  all_goals simp +zetaDelta only [assembler_ite, ite_self, leaveSynReceived_assembler,
+    challengeAckReply_fst, ackReply_fst, takeMss_assembler, takeSynOptions,
+    takeAck_assembler, updateTimers_assembler, receive_assembler_capacity]
+
+theorem prepare_assembler_capacity (s : Socket) (cx : Context) :
+    (s.prepare cx).1.assembler.capacity = s.assembler.capacity := by
+  generalize h : s.prepare cx = r
+  apply Id.of_run_eq_wp h
+  vcgen [prepare] <;> simp +zetaDelta only [Socket.reset, Assembler.clear, runTimers_assembler]
+
+/-- No step changes how many ranges the assembler can hold. -/
+theorem Step.assembler_capacity {s s' : Socket} (h : Step s s') :
+    s'.assembler.capacity = s.assembler.capacity := by
+  cases h with
+  | process => exact s.process_assembler_capacity _ _ _ _
+  | prepare => exact s.prepare_assembler_capacity _
+  | @dispatch _ cx =>
+    have := s.prepare_assembler_capacity cx
+    unfold Socket.dispatch
+    split <;> simp_all
+  | listen h => obtain ⟨_, rfl⟩ := listen_ok h; rfl
+  | connect h => obtain ⟨_, rfl⟩ := connect_ok h; rfl
+  | sendSlice h => obtain ⟨_, _, rfl⟩ := sendSlice_ok h; rfl
+  | recv h => obtain ⟨_, rfl⟩ := recv_ok h; rfl
+  | recvSlice h => rw [recvSlice_ok h]
+  | reset => rfl
+  | close => simp only [Socket.close]; split <;> rfl
+  | setKeepAlive => simp only [Socket.setKeepAlive]; split <;> rfl
+  | setHopLimit => simp only [Socket.setHopLimit]; split <;> rfl
+  | setCongestionControl => rename_i c; cases c <;> rfl
+  | _ => rfl
 
 end Smollet.TCP.Socket

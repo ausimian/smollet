@@ -142,9 +142,9 @@ theorem advertisedFits_congr {s t : Socket} (h : s.advertisedFitsBuffer)
 /-- RCV.NXT moving `m` on, the edge staying, takes `m` off the room. -/
 theorem room_advance {s t : Socket} {m : Nat} (h : s.receiveSequence)
     (ha : t.remoteLastAck = s.remoteLastAck) (he : t.advertisedEdge = s.advertisedEdge)
-    (hn : t.rcvNxt = s.rcvNxt.add m) (hm : m ≤ 2 ^ 30 + 1) : t.room ≤ s.room - m := by
+    (hn : t.rcvNxt = s.rcvNxt.add m) (hm : m ≤ 2 ^ 30 + 1) : t.room = s.room - m := by
   cases hla : s.remoteLastAck with
-  | none => rw [room_none (ha.trans hla)]; exact Nat.zero_le _
+  | none => rw [room_none (ha.trans hla), room_none hla, Nat.zero_sub]
   | some a =>
     rw [room_measured h hla, room_some (ha.trans hla), hn, he]
     simp only [receiveSequence, hla, Bool.and_eq_true, decide_eq_true_eq] at h
@@ -249,7 +249,7 @@ assembler if it ends processing, and otherwise the socket, with data that
 fits the receive buffer's free space. -/
 def TrimFits (s : Socket) (seq : SeqNum) : Except Outcome (Socket × ByteArray × Nat) → Prop
   | .ok (s', p, off) => (s' = s ∨ s' = { s with localRxLastSeq := some seq }) ∧
-      (p.size = 0 ∨ off + p.size ≤ s.rxBuffer.window)
+      (p.size = 0 ∨ s.rxFinReceived = false ∧ off + p.size ≤ s.room)
   | .error o => o.1.advertisedFitsBuffer ∧ o.1.rxBuffer = s.rxBuffer ∧
       o.1.assembler = s.assembler
 
@@ -276,7 +276,6 @@ theorem trimToWindow_fits {s : Socket} {cx : Context} {src dst : IPAddr} {repr :
     · exact Or.inl (by simp)
     rename_i hfin
     rw [laterFinLen_eq_zero hfin, SeqNum.add_zero] at hin
-    have hroom := ((advertisedFitsBuffer_iff s).mp hadv).2
     unfold receiveWindow at hin ⊢
     revert hin
     cases hla : s.remoteLastAck with
@@ -286,11 +285,11 @@ theorem trimToWindow_fits {s : Socket} {cx : Context} {src dst : IPAddr} {repr :
       exact Or.inl (by simp [ByteArray.size_extract, this])
     | some a =>
       intro hin
-      rw [room_measured h hla] at hroom
+      rw [room_measured h hla]
       simp only [receiveSequence, hla, Bool.and_eq_true, decide_eq_true_eq] at h
       obtain ⟨-, he, hr⟩ := h
       simp only [hfin, Bool.false_eq_true, ite_false, Nat.add_zero] at hr
-      simp only [rcvNxt] at he hr hroom
+      simp only [rcvNxt] at he hr ⊢
       dsimp only at hin ⊢
       rw [max_edge a he hr] at hin ⊢
       rcases Bool.or_eq_true_iff.mp hin with hin | hin
@@ -300,7 +299,7 @@ theorem trimToWindow_fits {s : Socket} {cx : Context} {src dst : IPAddr} {repr :
         have := trim_old a _ _ _ he hr hn hin.2
         simp only [SeqNum.diff, ByteArray.size_extract]
         exact Or.inl (by omega)
-      right
+      refine Or.inr ⟨by simpa using hfin, ?_⟩
       generalize s.remoteSeqNo.add s.rxBuffer.len = w at *
       have hd : dist w s.advertisedEdge = a.dist s.advertisedEdge - a.dist w := by
         rw [← add_dist a w, ← add_dist a s.advertisedEdge, dist_at a (dist_lt _ _) (dist_lt _ _)]
@@ -393,7 +392,7 @@ theorem receive_fits {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpR
     clear hfit
     rw [advertisedFitsBuffer_iff]
     refine ⟨fun hst => absurd hst hss,
-      Nat.le_trans (room_advance (m := payload.size) h rfl rfl ?_ ?_) ?_⟩
+      Nat.le_trans (Nat.le_of_eq (room_advance (m := payload.size) h rfl rfl ?_ ?_)) ?_⟩
     · have hw : (s.rxBuffer.writeUnallocated 0 payload).1.window = s.rxBuffer.window := by
         simp only [RingBuffer.window, hrx, hcap]
       have hδ : min payload.size (s.rxBuffer.writeUnallocated 0 payload).1.window =
@@ -580,6 +579,8 @@ theorem process_fits {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpR
     | ok r =>
       obtain ⟨s', p, off⟩ := r
       intro ⟨hs', hfit⟩ ⟨_, hbytes⟩
+      replace hbytes : p.size = 0 ∨ off + p.size ≤ s.rxBuffer.window :=
+        hbytes.imp_right fun hb => Nat.le_trans hb.2 ((advertisedFitsBuffer_iff s).mp hadv).2
       have hkeep : s'.receiveSequence ∧ s'.finMatchesState ∧ s'.remoteWinShift ≤ 14 ∧
           RecvFits s' off p.size ∧ s'.advertisedFitsBuffer ∧ s'.rxBuffer = s.rxBuffer ∧
           s'.assembler = s.assembler := by

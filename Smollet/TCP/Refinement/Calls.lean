@@ -549,7 +549,8 @@ theorem refines_bind {ep : ListenEndpoint} (h : s.Refines t) (hc : s.state = .cl
   · simp [hc] at hs
   · have := hr.invariants
     rw [invariants_iff] at this ⊢
-    obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, _, h10⟩ := this
-    exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, by simp [tupleMatchesState, hc], h10⟩
+    obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, _, h10, h11, h12, h13, h14, h15, _⟩ := this
+    exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, by simp [tupleMatchesState, hc], h10, h11, h12, h13,
+      h14, h15, by simp [passiveOpenAcked, hc]⟩
 
 end Smollet.TCP.Socket

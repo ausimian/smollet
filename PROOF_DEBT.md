@@ -18,7 +18,7 @@ the rest: 102 a peer MSS below 48, 43 CLOSE-WAIT without the peer's FIN, 16
 a 6-byte receive buffer under a 64-byte window, and one endpoints at odds
 with the state. Each invariant also flags a socket built to break it.
 
-All ten are proved, for every step `Smollet.TCP.Socket.Step` lists, and are
+All of them are proved, for every step `Smollet.TCP.Socket.Step` lists, and are
 no longer debt: `buffersWellFormed` (`Step.buffersWellFormed`, closing #7),
 `assemblerWellFormed` (`Step.assemblerWellFormed`, #8),
 `windowScalesInRange` (`Step.windowScalesInRange`, #12), `remoteMssInRange`
@@ -32,6 +32,28 @@ for a transmit buffer of at most 2³⁰ bytes: see below), and
 last two hold while the window scales are within 14, the peer's FIN
 matches the state and RCV.NXT lies between the last ACK and the edge, and
 the assembler fits while the window does.
+
+Six more were added for the refinement (milestone 4), and are proved too. The
+refinement proof needs them, and the ten above allow sockets that break them,
+though no trace from `Socket.new` reaches one.
+
+- `sentFitsQueue` (`Step.sentFitsQueue`): what was sent lies within what is
+  queued and our SYN or FIN.
+- `queuesMatchState` (`Step.queuesMatchState`): nothing is queued to send
+  before ESTABLISHED, or in FIN-WAIT-2 and TIME-WAIT, and nothing is held out
+  of order before ESTABLISHED. This and the last are proved together, for a
+  transmit buffer of at most 2³⁰ bytes.
+- `maxSndWndInRange` (`Step.maxSndWndInRange`): the largest window taken from
+  the peer is one a segment can carry.
+- `windowFitsScale` (`Step.windowFitsScale`): what is left of the window
+  advertised is no more than an ACK can offer.
+- `heldBeforeEdge` (`Step.heldBeforeEdge`): the data held out of order lies
+  before the window's right edge, until the peer's FIN. This and the last are
+  proved together, while the other invariants of the receive side hold.
+- `passiveOpenAcked` (`Step.passiveOpenAcked`): after a passive open, no ACK
+  goes before our SYN, and none is owed after it until our SYN is
+  acknowledged.
+
 So is `sendsQueuedData`, a property of each segment `prepare` builds rather
 than of a step (`prepare_sendsQueuedData`, #16), for a transmit buffer of
 at most 2³⁰ bytes while both buffers are well formed.
@@ -110,10 +132,10 @@ RFC 7323 §2.4 asks that data an earlier ACK allowed still be taken (#100).
 `Socket.edgeAfter_rcvNxt` proves that an ACK of RCV.NXT leaves the furthest
 edge advertised, from a socket that keeps the invariants. When data fills a
 hole, `receive` answers with an ACK in the middle of the step, and there it
-also needs the data held to lie before the edge, which `trimToWindow` sees
-to but no invariant states. If it did not, `edgeAfter` would fall back to
-the ACK's own edge. M4's refinement check compares the edge with the spec's
-after every step, and slice 5 is to prove it.
+also needs the data held to lie before the edge. `heldBeforeEdge` says that it
+does. If it did not, `edgeAfter` would fall back to the ACK's own edge. M4's
+refinement check compares the edge with the spec's after every step, and
+slice 5 is to prove it.
 
 **What the invariants do not cover.** They are about the engine's arithmetic
 and bookkeeping, not a functional specification. Rewinding SND.NXT on a fast
@@ -159,9 +181,9 @@ It assumes that the assembler has room for at least one range
 text at RCV.NXT, which the spec does not allow. No invariant says so, as
 `Assembler.wellFormed` allows a capacity of 0 with nothing held. It is true of
 every socket the engine makes: `Socket.new` gives the assembler room for 4
-ranges (`assemblerContigs`), and no code changes that. To discharge the
-assumption, the proof for the states needs a theorem that no step changes the
-capacity, like `Step.txBuffer_capacity`.
+ranges (`assemblerContigs`), and no step changes that
+(`Step.assembler_capacity`). So, like the bound on the transmit buffer, it is
+an assumption about how the socket was made. `Socket.refines` is to take both.
 
 **Not yet proved: segments in the other states, and the timers**, that is
 the rest of `process`, `prepare` and `dispatch`, and so `Socket.refines`
