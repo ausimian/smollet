@@ -196,7 +196,7 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
     a retransmission timeout), answering it with a challenge ACK, where
     smoltcp takes an ACK for anything queued and drops unsent data as
     delivered. A state decoded from a vector takes everything queued as
-    sent, so the vectors keep smoltcp's bound. No vector step changes.
+    sent, but where item 32 can tell, so the vectors keep smoltcp's bound. No vector step changes.
 12. Merged: #86. `takeAck` takes the peer's window only from a segment
     `windowFresh` allows: a SYN, or one no older than the segment it was
     last taken from, by RFC 9293's SND.WL1 and SND.WL2 test (`sndWl1`,
@@ -307,6 +307,14 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
     either segment unread, so one that is due waits while an ACK or a
     window update is owed (`owesAck`), and a plain ACK goes first
     (ADR 0010). No vector step changes.
+32. Merged: #98. An ACK with nothing else in it goes at SND.NXT (`Socket.ackSeq`),
+    as RFC 9293 §3.10.7.4 gives it, where smoltcp sends it where sending
+    resumes, which a retransmission timeout rewinds. `afterSend` moves
+    `remoteLastSeq` only for a segment that takes sequence space, so that
+    such an ACK does not cancel a retransmission. After a zero-window probe
+    it still goes before the probe's octet (ADR 0026). A state decoded from
+    a vector takes `sndMax` from the RTT estimator where it can. No vector
+    step changes.
 
 M4 (refinement against RFC 9293, ADR 0017, #94) is under way, in six
 slices, each its own PR into `main`. Fixes M4 finds in the engine have an
@@ -382,8 +390,8 @@ departure not settled yet with a repair that explains it. A fix, or a new
 relaxation, removes its entry there. Run it at length before beginning a
 proof: `SMOLLET_RANDOM=20 lake test`.
 
-Next: settle those departures, #98 among them, then slice 5, SEGMENT ARRIVES
-in the other states. Its theorem is false until they are.
+Next: settle those departures, then slice 5, SEGMENT ARRIVES in the other
+states. Its theorem is false until they are.
 
 Update this section when a slice or milestone merges.
 
@@ -448,6 +456,9 @@ the old one.
 - 0025 (#94): the engine refuses SEND and RECEIVE before ESTABLISHED,
   where the RFC queues them and the socket API waits; M4's relaxation
   `callsRefusedBeforeEstablished`
+- 0026 (#98): an ACK after a zero-window probe goes before the probe's
+  octet, where the RFC sends it at SND.NXT, as a peer that refused the
+  octet takes no other; M4's relaxation `ackBeforeProbe`
 
 ## Porting from smoltcp
 

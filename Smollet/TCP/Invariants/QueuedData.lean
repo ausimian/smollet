@@ -61,6 +61,17 @@ theorem queuedOk_finProbe {t : Socket} {L : SeqNum} {M W : Nat} {tx : RingBuffer
   simp only [Bool.and_eq_true] at h
   simp [queuedOk, h.2]
 
+/-- An ACK alone carries no data, so its sequence number does not matter. -/
+theorem queuedOk_ack {L a seq : SeqNum} {M W : Nat} {tx : RingBuffer} {c : Control}
+    {pl : ByteArray} {r : TcpRepr} {zwp ka fr : Bool} (hp : r.payload = pl)
+    (h : queuedOk L M tx W c seq pl zwp ka fr) :
+    queuedOk L M tx W c (if r.isEmpty = true then a else seq) pl zwp ka fr := by
+  split
+  · rename_i he
+    simp only [TcpRepr.isEmpty, Bool.and_eq_true] at he
+    simp [queuedOk, ← hp, he.1]
+  · exact h
+
 /-- Bytes `getAllocated` returns end within what is queued. -/
 theorem getAllocated_end (b : RingBuffer) (off sz : Nat)
     (h : (b.getAllocated off sz).isEmpty = false) :
@@ -144,6 +155,7 @@ theorem prepare_sendsQueuedData_of_len (s : Socket) (cx : Context) (hL : s.txBuf
   vcgen [prepare]
   all_goals ((try intro _ _); rename_i hsent; cases hsent)
   all_goals simp +zetaDelta only [ite_true, ite_false, Bool.false_eq_true, sendsQueuedData_mk]
+  all_goals try with_reducible refine queuedOk_ack rfl ?_
   all_goals first
     | with_reducible exact queuedOk_empty
     -- `sentLen` does not read the flag `prepare` clears, but has to be unfolded.

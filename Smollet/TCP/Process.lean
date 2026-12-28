@@ -73,7 +73,7 @@ def ackReply (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr) : O
   let sack := if s.remoteHasSack then s.sackBlock ack else []
   ({ s with remoteLastAck := some ack, remoteLastWin := win,
              advertisedEdge := s.edgeAfter ack (win.toNat <<< s.remoteWinShift.toNat) },
-   some { p with segment.seqNumber := s.remoteLastSeq, segment.ackNumber := some ack,
+   some { p with segment.seqNumber := s.ackSeq, segment.ackNumber := some ack,
                  segment.windowLen := win, segment.sackRanges := sack, segment.timestamp := ts })
 
 /-- An ACK sent to challenge a suspicious segment, at most one a second. -/

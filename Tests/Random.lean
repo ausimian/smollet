@@ -171,23 +171,6 @@ structure Departure where
   /-- The step without the departure, if it may show it. -/
   repair : Case → Option Case
 
-/-- An ACK with no text goes where sending would resume, not at SND.NXT. -/
-def ackBelowSndNxt : Departure where
-  name := "an ACK below SND.NXT"
-  triage := "engine bug, #98; after a zero-window probe, to be kept as a relaxation"
-  repair c :=
-    let low (p : Spec.Packet) := p.seg.text.isEmpty && !p.seg.syn && !p.seg.fin && !p.seg.rst &&
-      p.seg.seq == c.after.remoteLastSeq && p.seg.seq != c.after.sndMax
-    let isLow (l : Spec.Label) := match l.event with
-      | .transmit p => low p
-      | _ => false
-    if c.labels.any isLow then
-      some { c with labels := c.labels.map fun l => match l.event with
-        | .transmit p =>
-          if low p then { l with event := .transmit { p with seg.seq := c.after.sndMax } } else l
-        | _ => l }
-    else none
-
 /-- The segment that completes SYN-RECEIVED starts before the peer's SYN, and
 its window is not taken. -/
 def synReceivedWindow : Departure where
@@ -291,8 +274,8 @@ def timeWaitKept : Departure where
     return { c with finish := fun t => { c.finish t with timeWaitFrom := c.tcb.timeWaitFrom } }
 
 def departures : List Departure :=
-  [ackBelowSndNxt, synReceivedWindow, overlapReplaces, synAckShrinks, finPastEdge,
-    misreadPastEdge, secondFin, synInSynReceived, timeWaitKept]
+  [synReceivedWindow, overlapReplaces, synAckShrinks, finPastEdge, misreadPastEdge, secondFin,
+    synInSynReceived, timeWaitKept]
 
 /-- Up to `n` of `xs` at once, fewest first. -/
 def choices {α : Type} (xs : List α) (n : Nat) : List (List α) :=

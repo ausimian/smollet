@@ -474,25 +474,28 @@ def witnesses : List Witness := [
     actions := accepted ++ [seg 0 .psh 1001 (some 10001) "abc", seg 0 .rst 1004 none,
       call 0 "reset", listen]
     rejects := none },
-  { name := "an ACK after a retransmission timeout goes at SND.UNA, not SND.NXT"
+  { name := "an ACK after a retransmission timeout goes at SND.NXT (#98)"
     actions := accepted ++
       [sendText 0 "abcdef", dispatch 0, seg 0 .none 1001 (some 10001) (wnd := 2),
        dispatch 2000, seg 2000 .none 5000 (some 10001)]
-    rejects := some (8, "refuses send ACK in ESTABLISHED") },
-  -- SND.UNA is then SND.NXT - 1, a keep-alive's sequence number (MUST-26).
-  { name := "an ACK after a retransmission timeout goes at SND.UNA, with one octet outstanding"
+    rejects := none },
+  -- The window has closed on an octet sent inside it, which the TCB cannot
+  -- tell from a probe. SND.UNA is then SND.NXT - 1, a keep-alive's sequence
+  -- number (MUST-26).
+  { name := "an ACK goes at SND.UNA, with one octet outstanding at a zero window (ADR 0026)"
     actions := accepted ++
       [sendText 0 "a", dispatch 0, seg 0 .none 1001 (some 10001) (wnd := 0),
        dispatch 2000, seg 2000 .none 5000 (some 10001)]
-    rejects := some (8, "refuses send ACK in ESTABLISHED") },
+    rejects := some (8, "refuses send ACK in ESTABLISHED")
+    relaxes := some .ackBeforeProbe },
   -- The probe's octet is sent, but `remoteLastSeq` stays before it. A peer
-  -- whose zero window refused the octet accepts only this number, so #98 may
-  -- keep it as a departure.
-  { name := "an ACK after a zero-window probe goes at SND.UNA, not SND.NXT (#98)"
+  -- whose zero window refused the octet accepts only this number.
+  { name := "an ACK after a zero-window probe goes at SND.UNA, not SND.NXT (ADR 0026)"
     actions := accepted ++
       [seg 0 .none 1001 (some 10001) (wnd := 0), sendText 0 "abcd", dispatch 0, dispatch 5000,
        seg 5010 .none 1001 (some 10001) "x" (wnd := 0), dispatch 5100]
-    rejects := some (9, "refuses send ACK in ESTABLISHED") },
+    rejects := some (9, "refuses send ACK in ESTABLISHED")
+    relaxes := some .ackBeforeProbe },
   { name := "a retransmission timeout at a zero window starts probes, not keep-alives (#129)"
     actions := accepted ++
       [call 0 "set_keep_alive" [("interval", (1000000 : Nat))], sendText 0 "abc", dispatch 0,

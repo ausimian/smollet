@@ -276,13 +276,13 @@ structure Socket where
   /-- RCV.NXT, less what is queued in `rxBuffer`: the sequence number of its
   first byte. -/
   remoteSeqNo : SeqNum
-  /-- SND.NXT: where sending resumes. A retransmission timeout rewinds it
-to SND.UNA, so it can be below what has been sent (`sndMax`). -/
+  /-- Where sending resumes. A retransmission timeout rewinds it to SND.UNA,
+  so it can be below SND.NXT (`sndMax`), where an ACK alone goes (`ackSeq`). -/
   remoteLastSeq : SeqNum
   /-- One past the highest sequence number sent, which a retransmission
-  timeout does not rewind: RFC 9293's SND.NXT for checking an ACK. Not in
-  smoltcp, which takes an ACK for anything queued, sent or not (#85,
-  `checkAck`). -/
+  timeout does not rewind: RFC 9293's SND.NXT. Not in smoltcp, which takes
+  an ACK for anything queued, sent or not (#85, `checkAck`), and sends its
+  own ACKs where sending resumes (#98, `ackSeq`). -/
   sndMax : SeqNum
   /-- The last ACK number sent. -/
   remoteLastAck : Option SeqNum
@@ -572,6 +572,23 @@ may go again whatever the peer's window (`prepare`, #140). It is 0 if `sndMax`
 is behind SND.UNA, which no step leaves it (`checkAck`). -/
 def sentLen (s : Socket) : Nat :=
   if SeqNum.sge s.sndMax s.localSeqNo then s.sndMax.diff s.localSeqNo else 0
+
+/-- Whether the peer's window is zero with one octet, or our FIN alone,
+outstanding: a zero-window probe whose answer has not come. Our SYN does not
+count. The window can also have closed on an octet sent inside it. -/
+def probeOutstanding (s : Socket) : Bool :=
+  s.state != .synSent && s.state != .synReceived && s.remoteWinLen == 0 &&
+    s.sndMax == s.localSeqNo.add 1
+
+/-- The sequence number of an ACK with nothing else in it: SND.NXT (RFC 9293
+§3.10.7.4). smoltcp sends it where sending resumes, which a retransmission
+timeout rewinds, and a peer that holds what was sent drops it there (#98).
+
+After a zero-window probe it still goes where sending resumes. A peer whose
+window refused the octet takes only that number, and one that took the octet
+answers with an ACK, as it does the probe (ADR 0026). -/
+def ackSeq (s : Socket) : SeqNum :=
+  if s.probeOutstanding then s.remoteLastSeq else s.sndMax
 
 /-- Whether our FIN may go with, or after, the last of the text. The FIN takes
 the sequence number after the text (RFC 9293 §3.4), and RFC 7323 §2.4 has it

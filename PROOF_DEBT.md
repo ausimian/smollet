@@ -162,13 +162,11 @@ lists, and one follows a departure that leaves the socket related to no
 TCB. The other 162 start from a socket a test broke, which `Refines`, as
 it includes the invariants, relates to no TCB; they are skipped, as the
 invariant check counts them. Engine traces from `Socket.new` witness the
-departures no vector shows. Seven are kept as relaxations (ADR 0019 to
-ADR 0025), one is an engine bug filed (#98: an ACK sent after a
-retransmission timeout or a zero-window probe), and eighteen are
-fixed (#99, #100, #102, #103, #105, #106, #107, #112, #113, #115,
-#116, #119, #120, #128, #129, #130, #134, #140). The rest of the
-departures the test lists are neither relaxations nor fixed until #94
-settles them.
+departures no vector shows. Eight are kept as relaxations (ADR 0019 to
+ADR 0026), and nineteen are fixed (#98, #99, #100, #102, #103, #105,
+#106, #107, #112, #113, #115, #116, #119, #120, #128, #129, #130, #134,
+#140). The rest of the departures the test lists are neither relaxations
+nor fixed until #94 settles them.
 
 The check is weaker than a proof. Of the steps followed, 242
 in each set show no label, and most runs between seeds are a step or
@@ -179,7 +177,7 @@ none. `Tests/Refinement.lean` labels the vector steps by hand, as
 same on every run, from `Socket.new` through segments near the edges of the
 sequence space, `prepare` with and without its segment going, and user calls.
 A step the spec rejects passes only if repairing departures the test lists
-makes the spec follow it, and each must still be found. It lists nine: #98,
+makes the spec follow it, and each must still be found. It lists eight:
 four that #94 already gives to slice 5 (the FIN just past the window, a second
 FIN (#151), the FIN in TIME-WAIT, and the SYN in SYN-RECEIVED (#152)), and
 four that only these traces showed:
@@ -192,9 +190,9 @@ four that only these traces showed:
   of 0 is taken for one with room (#153).
 
 All but the SYN,ACK, which `dispatch` sends, make slice 5's theorem false of
-the engine and the spec as they stand, #98 among them: most of its ACKs are
-replies `process` sends. They are to be settled before its proof. The traces
-carry no timestamps or SACK, use IPv4 alone and leave congestion control off.
+the engine and the spec as they stand. They are to be settled before its
+proof. The traces carry no timestamps or SACK, use IPv4 alone and leave
+congestion control off.
 
 The proof will inherit `Step.lean`'s claim, made by inspection, that its
 steps are the only ways the interface and the socket API change a socket.

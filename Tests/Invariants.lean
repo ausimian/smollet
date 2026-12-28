@@ -1036,6 +1036,56 @@ def probeWindowHonoured : TestM Unit := do
   checkEq "probe: the delayed ACK goes before a FIN" p (some (.none, 10001, ""))
   checkEq "probe: then the FIN" (sends s 1000).2 (some (.fin, 10001, ""))
 
+/-- An ACK alone goes at SND.NXT, whatever a retransmission timeout has rewound
+(#98). RFC 9293 §3.10.7.4: "<SEQ=SND.NXT><ACK=RCV.NXT><CTL=ACK>". smoltcp sends
+it where sending resumes, which a peer that holds the data drops. It does not
+stop the data from going again. After a zero-window probe it goes before the
+probe's octet (ADR 0026). -/
+def ackAtSndNxt : TestM Unit := do
+  let queue (s : TCP.Socket) (text : String) : TCP.Socket :=
+    ((s.sendSlice text.toUTF8).toOption.map (·.1)).getD s
+  let recv (s : TCP.Socket) (ms seq : Nat) (text : String) (wnd : UInt16) := s.process (at_ ms) peer here
+    { seg .none seq (some 10001) text.toUTF8 with windowLen := wnd }
+  let seqOf (r : Option Packet) := r.map (·.segment.seqNumber.val.toNat)
+  -- Six bytes go, and the window shrinks to two. The timeout sends two again.
+  let (s, _) := sends (queue { finSocket with nagle := false } "abcdef") 0
+  let (s, p) := sends (recv s 10 1001 "" 2).1 2000
+  checkEq "ACK: the timeout sends what fits" p (some (.none, 10001, "ab"))
+  let (r, reply) := recv s 2000 900 "x" 2
+  checkEq "ACK: the reply to a segment outside the window goes at SND.NXT" (seqOf reply) (some 10007)
+  checkEq "ACK: and leaves where sending resumes" (r.remoteLastSeq.val, r.sndMax.val) (10003, 10007)
+  let (d, p) := sends (recv s 2000 1001 "x" 2).1 2100
+  checkEq "ACK: so does a delayed ACK" p (some (.none, 10007, ""))
+  checkEq "ACK: which leaves it too" (d.remoteLastSeq.val, d.sndMax.val, d.timer.isRetransmit)
+    (10003, 10007, true)
+  -- The window opens: the rest goes again from there.
+  checkEq "ACK: the rest is still sent again" (sends (recv d 2200 1002 "" 1000).1 2200).2
+    (some (.psh, 10003, "cdef"))
+  let (_, p) := sends d 60000
+  checkEq "ACK: the timer still sends the first again" p (some (.none, 10001, "ab"))
+  checkEq "ACK: so does a challenge ACK, for an ACK of data not sent"
+    (seqOf (s.process (at_ 2000) peer here (seg .none 1001 (some 10008) .empty)).2) (some 10007)
+  -- With nothing outstanding the two numbers are one, and a keep-alive goes
+  -- before it.
+  checkEq "ACK: a keep-alive goes at SND.NXT - 1"
+    ((sends (finSocket.setKeepAlive (some (Duration.ofMillis 1000))) 0).2.map (·.2.1)) (some 10000)
+  -- A probe's octet, and our FIN alone as the probe.
+  let zero := (recv finSocket 0 1001 "" 0).1
+  let probed := (sends (queue zero "abcd") 10000).1
+  checkEq "ACK: the probe's octet has gone" (probed.remoteLastSeq.val, probed.sndMax.val) (10001, 10002)
+  checkEq "ACK: before the probe's octet at a zero window"
+    (sends (recv probed 10010 1001 "x" 0).1 10100).2 (some (.none, 10001, ""))
+  checkEq "ACK: at SND.NXT once the window opens"
+    (seqOf (recv probed 10010 900 "x" 0).2, seqOf (recv { probed with remoteWinLen := 5 } 10010 900 "x" 5).2)
+    (some 10001, some 10002)
+  -- Our SYN is no probe: the peer's SYN offered a window of zero.
+  let l := ((Socket.new 64 64).listen { port := 80 }).toOption.getD (Socket.new 64 64)
+  let (l, _) := l.process cx0 peer here { seg .syn 1000 none .empty with windowLen := 0 }
+  let (l, _) := l.dispatch cx0
+  let rewound := { l with remoteLastSeq := l.localSeqNo }
+  checkEq "ACK: after our SYN at a zero window"
+    (l.state, l.remoteWinLen, rewound.ackSeq == l.sndMax, l.sndMax.val.toNat) (.synReceived, 0, true, 10001)
+
 /-- In LAST-ACK an ACK of nothing new is taken as in the other states (#113).
 RFC 9293 §3.10.7.4: "If SND.UNA =< SEG.ACK =< SND.NXT, the send window should be
 updated". smoltcp answers it with a challenge ACK and reads no more of it. The
@@ -1269,6 +1319,7 @@ def suite : TestM Unit := do
   fastRetransmitInWindow
   windowUpdateInLastAck
   probeWindowHonoured
+  ackAtSndNxt
   abortInClosed
   openInTimeWait
   resetAtSndNxt
