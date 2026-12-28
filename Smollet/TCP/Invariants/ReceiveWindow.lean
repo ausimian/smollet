@@ -55,8 +55,15 @@ theorem room_none {s : Socket} (h : s.remoteLastAck = none) : s.room = 0 := by
 theorem room_some {s : Socket} {a : SeqNum} (h : s.remoteLastAck = some a) :
     s.room = if SeqNum.slt s.rcvNxt s.advertisedEdge then dist s.rcvNxt s.advertisedEdge
       else 0 := by
-  simp only [room, receiveWindow, h, rcvNxt, SeqNum.diff]
-  rfl
+  simp only [room, receiveWindow, h, rcvNxt, SeqNum.diff, SeqNum.max]
+  split
+  · -- The edge is behind RCV.NXT.
+    rename_i hgt
+    have : slt (s.remoteSeqNo.add s.rxBuffer.len) s.advertisedEdge = false := by
+      simp only [sgt_eq, slt_eq, decide_eq_true_eq, decide_eq_false_iff_not] at hgt ⊢
+      omega
+    simp [this, slt_irrefl]
+  · rfl
 
 /-- Just after an ACK of RCV.NXT with a window of `k`, the room is at most
 `k`. -/
@@ -284,6 +291,8 @@ theorem trimToWindow_fits {s : Socket} {cx : Context} {src dst : IPAddr} {repr :
       obtain ⟨-, he, hr⟩ := h
       simp only [hfin, Bool.false_eq_true, ite_false, Nat.add_zero] at hr
       simp only [rcvNxt] at he hr hroom
+      dsimp only at hin ⊢
+      rw [max_edge a he hr] at hin ⊢
       rcases Bool.or_eq_true_iff.mp hin with hin | hin
       case inr =>
         -- Only the FIN is new: no text is kept.

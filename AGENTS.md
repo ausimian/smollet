@@ -355,6 +355,11 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
     stream, and now ignores it too (`processFin`). It also lets TIME-WAIT's
     timer restart or not on the peer's FIN sent again; TIME-WAIT is unchanged
     in the engine. No vector step changes.
+39. Merged: #153. After a FIN just past the receive window, RCV.NXT is one
+    past the edge until the next ACK goes, and the window is empty
+    (`receiveWindow`). smoltcp takes it for one with room, so it drops the
+    peer's next segment and accepts one about 2³¹ further on. No vector step
+    changes.
 
 M4 (refinement against RFC 9293, ADR 0017, #94) is under way, in six
 slices, each its own PR into `main`. Fixes M4 finds in the engine have an

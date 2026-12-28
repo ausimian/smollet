@@ -145,16 +145,9 @@ def Case.arrival (c : Case) : Option Spec.Seg :=
     | .arrive p _ => some p.seg
     | _ => none
 
-/-- The step without its arrival: what it shows if the engine drops the
-segment. -/
-def Case.dropped (c : Case) : Case :=
-  { c with labels := c.labels.filter fun l => match l.event with
-      | .arrive .. => false
-      | _ => true }
-
 /-- The socket as the relation reads it. A FIN taken just past the window's
 edge leaves RCV.NXT one past the edge until the next ACK goes, where the
-window is measured as nearly 2³². It is 0 (`finPastEdge`). -/
+relation measures the window as nearly 2³². It is 0 (`finPastEdge`). -/
 def settled (s : TCP.Socket) : TCP.Socket :=
   if s.rxFinReceived && s.advertisedEdge.add 1 == s.rcvNxt then { s with advertisedEdge := s.rcvNxt }
   else s
@@ -193,32 +186,8 @@ def finPastEdge : Departure where
       seg.seq.add seg.text.length == c.tcb.rcvNxt.add c.tcb.rcvWnd)
     return { c with tcb := { c.tcb with rcvWnd := c.tcb.rcvWnd + 1 } }
 
-/-- While RCV.NXT is one past the edge, after such a FIN and before the next
-ACK goes, the engine takes the window for one with room
-(`segmentInWindow`). The peer's next segment in order then lies before it and
-is dropped, and one half the sequence space on lies inside it and is taken.
-The window is 0: the first is to be taken, and the second dropped. -/
-def misreadPastEdge : Departure where
-  name := "the window after a FIN past it is misread"
-  triage := "engine bug, #153"
-  repair c := do
-    let seg ← c.arrival
-    let next := c.before.rcvNxt
-    guard (c.before.rxFinReceived && c.before.advertisedEdge.add 1 == next)
-    if seg.seq == next then return c.dropped
-    guard (SeqNum.dist next seg.seq > 2 ^ 30 && SeqNum.dist seg.seq next > 2 ^ 30)
-    -- Taken as if in order: the text and the FIN are ignored, as after any FIN.
-    let labels := c.labels.map fun l => match l.event with
-      | .arrive p iss => { l with event := .arrive { p with seg.text := [], seg.fin := false } iss }
-      | .transmit p =>
-        if p.seg.ack == some next then { l with event := .transmit { p with seg.ack := some seg.seq } }
-        else l
-      | _ => l
-    return { c with labels, tcb := { c.tcb with rcvNxt := seg.seq }
-                    finish := fun t => { c.finish t with rcvNxt := c.tcb.rcvNxt } }
-
 def departures : List Departure :=
-  [synAckShrinks, finPastEdge, misreadPastEdge]
+  [synAckShrinks, finPastEdge]
 
 /-- Up to `n` of `xs` at once, fewest first. -/
 def choices {α : Type} (xs : List α) (n : Nat) : List (List α) :=

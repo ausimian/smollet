@@ -129,11 +129,16 @@ remote_win_shift)`, which is wrong after a SYN (ADR 0010). A SYN's window
 goes unscaled, so until the next ACK smoltcp accepts data up to `2 ^
 remoteWinShift` times too far (smoltcp-rs/smoltcp#1227, #6). And after a
 SYN|ACK in SYN-SENT it measures our SYN's window from the peer's SYN rather
-than from the byte after it, one short. -/
+than from the byte after it, one short.
+
+A FIN just past the window is taken, and puts RCV.NXT one past the edge until
+the next ACK goes. The window is then empty. smoltcp sees two different ends and
+takes the window for one with room: it drops the peer's next segment, and accepts
+one about 2³¹ further on (#153). -/
 def receiveWindow (s : Socket) : SeqNum × SeqNum :=
   let start := s.remoteSeqNo.add s.rxBuffer.len
   match s.remoteLastAck with
-  | some _ => (start, s.advertisedEdge)
+  | some _ => (start, start.max s.advertisedEdge)
   | none => (start, start)
 
 /-- Whether a segment's own sequence number, which a SYN takes, lies inside the
@@ -274,18 +279,15 @@ answer twice (#151):
 - a segment that starts before RCV.NXT and ends just past the window would be
   accepted.
 
-There are three cases where the FIN is not counted:
+There are two cases where the FIN is not counted:
 
 - The window is zero. Table 6 then accepts no segment that has a length, but
   the RFC adds that "special allowance should be made to accept valid ACKs".
-- RCV.NXT is past the end of the window. This happens when the first FIN was
-  just past the window and was taken. There is no room here either.
 - The connection is in TIME-WAIT, which uses neither the ACK nor the window. A
   segment whose text ends at RCV.NXT is refused, which sends an ACK and
   restarts the timer. -/
 def laterFinLen (s : Socket) (repr : TcpRepr) (winStart winEnd : SeqNum) : Nat :=
-  if repr.control == .fin && s.rxFinReceived && s.state != .timeWait &&
-      SeqNum.slt winStart winEnd then 1
+  if repr.control == .fin && s.rxFinReceived && s.state != .timeWait && winStart != winEnd then 1
   else 0
 
 /-- Whether an RST is one to take: at RCV.NXT, whatever the window, or inside

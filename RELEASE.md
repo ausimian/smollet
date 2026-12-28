@@ -246,6 +246,10 @@
   taken, as RFC 9293 asks, and the FIN ignored. smoltcp 0.14.0 drops the
   whole segment. A peer has only one FIN to send, so this matters only with
   a faulty one.
+- After a FIN that arrives when the receive window is full, the peer's next
+  ACK is taken, with its window. smoltcp 0.14.0 drops it and answers with an
+  ACK, until it has acknowledged the FIN. It also accepts a segment with a
+  sequence number about 2³¹ too high.
 - A FIN from the peer is not counted as a duplicate ACK, as RFC 5681 asks.
   smoltcp 0.14.0 counts one with no data, so two duplicate ACKs and a FIN
   sent data again, and shrank the congestion window, with no sign of a loss.

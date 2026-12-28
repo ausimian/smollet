@@ -77,6 +77,18 @@ theorem trim_empty (a ss : SeqNum) {n : Nat} (hn : n ≤ 0xFFFF)
     omega
   · simp at h
 
+/-- An edge that is not behind the window's start is its end. -/
+theorem max_edge (a : SeqNum) {ws we : SeqNum} (he : dist a we ≤ 2 ^ 30)
+    (hr : dist a ws ≤ dist a we) : ws.max we = we := by
+  have hd : dist we ws = (dist a ws + 2 ^ 32 - dist a we) % 2 ^ 32 := by
+    have := dist_add_add a (dist a we) (dist a ws)
+    rwa [add_dist, add_dist, Nat.mod_eq_of_lt (dist_lt _ _), Nat.mod_eq_of_lt (dist_lt _ _)]
+      at this
+  simp only [SeqNum.max, sgt_eq, decide_eq_true_eq]
+  split
+  · omega
+  · rfl
+
 /-- A segment whose text ends where the window starts has none to keep, in a
 window from `ws` to `we`, no further on, measured from `a`. -/
 theorem trim_old (a ws we ss : SeqNum) {n : Nat} (he : dist a we ≤ 2 ^ 30)
@@ -320,6 +332,7 @@ theorem trimToWindow_keeps {s : Socket} {cx : Context} {src dst : IPAddr} {repr 
         ByteArray.size_extract]
       intro hin he hr
       replace hr := of_decide_eq_true hr
+      rw [max_edge a he (by simpa [hfin] using hr)] at hin ⊢
       unfold RecvFits rcvNxt
       rcases Bool.or_eq_true_iff.mp hin with hin | hin
       case inr =>
