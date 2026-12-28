@@ -443,6 +443,14 @@ inductive Relaxation where
   the RFC gives a call it does not allow, "connection illegal for this
   process". -/
   | callsRefusedBeforeEstablished
+  /-- **An ACK after a zero-window probe may go before the probe's octet**
+  (ADR 0026). §3.10.7.4 sends every ACK at SND.NXT, one past the octet, where
+  a peer whose zero window refused it takes no segment. Relaxed, once
+  synchronized, while SND.WND is zero and one sequence number is
+  outstanding, an ACK may go at SND.UNA too. The TCB does not say whether a
+  probe sent what is outstanding, so an octet or a FIN on which the window
+  has since closed counts as well. -/
+  | ackBeforeProbe
   deriving DecidableEq, Repr, Inhabited
 
 /-- The timeouts of §3.10.8. -/
@@ -759,7 +767,9 @@ one of:
   counts as an octet of the segment's length (§3.4), so the window holds
   for it as for the text: sent for the first time it lies within SND.UNA +
   SND.WND, or goes alone as the zero-window probe;
-- **an ACK**, with no text, `<SEQ=SND.NXT><ACK=RCV.NXT><CTL=ACK>`;
+- **an ACK**, with no text, `<SEQ=SND.NXT><ACK=RCV.NXT><CTL=ACK>`. Relaxed
+  (`ackBeforeProbe`), it may go at SND.UNA while a zero-window probe is
+  outstanding;
 - **a keep-alive** (§3.8.4), once synchronized, at SND.NXT − 1, with one
   garbage octet (MAY-6) or none, and only "when no sent data is
   outstanding" (MUST-26). The interval MUST-26 also asks for is not
@@ -768,7 +778,7 @@ one of:
 Sending octets or a FIN past SND.NXT advances it. The window field is
 scaled by Rcv.Wind.Shift (RFC 7323 §2.3), and recorded as `advertise`
 does. -/
-def emitAck (t : Tcb) (seg : Seg) : List Tcb :=
+def emitAck (rs : List Relaxation) (t : Tcb) (seg : Seg) : List Tcb :=
   if seg.ack != some t.rcvNxt || seg.mss.isSome || seg.wscale.isSome then [] else
   let ds := t.dataStart
   let q := t.sendQueue
@@ -780,13 +790,15 @@ def emitAck (t : Tcb) (seg : Seg) : List Tcb :=
     t.sndUna == t.sndNxt
   let fromQueue := off ≤ sent && (n == 0 || off + n ≤ q.length) &&
     seg.text == (q.drop off).take n && (n != 0 || seg.fin || seg.seq == t.sndNxt)
+  let beforeProbe := rs.contains .ackBeforeProbe && t.state.synchronized && n == 0 && !seg.fin &&
+    t.sndWnd == some 0 && t.sndNxt == t.sndUna.add 1 && seg.seq == t.sndUna
   let finOk := !seg.fin || (t.state.finQueued && off + n == q.length)
   let textOk := n == 0 || (t.state.synchronized && n ≤ t.sndMss)
   let wnd := t.sndWnd.getD 0
   let len := n + (if seg.fin then 1 else 0)
   let windowOk := off + len ≤ sent || SeqNum.dist t.sndUna ds + off + len ≤ wnd ||
     (t.sndWnd == some 0 && len == 1 && off == sent)
-  if keepAlive || (fromQueue && finOk && textOk && windowOk) then
+  if keepAlive || beforeProbe || (fromQueue && finOk && textOk && windowOk) then
     let endOff := off + len
     let t := if !keepAlive && sent < endOff then { t with sndNxt := ds.add endOff } else t
     (t.advertise (seg.wnd.toNat <<< t.rcvShift) (2 ^ t.rcvShift)).toList
@@ -794,19 +806,19 @@ def emitAck (t : Tcb) (seg : Seg) : List Tcb :=
 
 /-- A segment the TCB allows, as the module's note on sending lists. An
 RST is never sent but as owed, and never in CLOSED or LISTEN. -/
-def emit (t : Tcb) (seg : Seg) : List Tcb :=
+def emit (rs : List Relaxation) (t : Tcb) (seg : Seg) : List Tcb :=
   if seg.rst then [] else
   match t.state with
   | .closed | .listen => []
   | .synSent => t.emitSyn seg
-  | _ => if seg.syn then t.emitSynAck seg else t.emitAck seg
+  | _ => if seg.syn then t.emitSynAck seg else t.emitAck rs seg
 
 /-- Send `p`: a segment owed (`Packet.pays`), or one the TCB allows. -/
-def transmit (t : Tcb) (p : Packet) : List Tcb :=
+def transmit (rs : List Relaxation) (t : Tcb) (p : Packet) : List Tcb :=
   (match t.owed.find? p.pays with
     | some q => [{ t with owed := t.owed.erase q }]
     | none => []) ++
-    (if t.sends p then t.emit p.seg else [])
+    (if t.sends p then t.emit rs p.seg else [])
 
 /-- The send MSS a SYN from `src` gives, with the relaxations `rs`:
 relaxed (`peerMssFloor`), an MSS option of 0 counts as absent, and one
@@ -1245,7 +1257,7 @@ ADR keeps for good. `Socket.refines` (slice 6) is stated against these. -/
 def kept : List Relaxation :=
   [.closeAfterSynAcked, .resetBadAckInSynReceived, .synAckTextDropped, .peerMssFloor,
     .unreadOutlastsClose, .resetOnAbandon, .activeOpenInListenRefused,
-    .callsRefusedBeforeEstablished]
+    .callsRefusedBeforeEstablished, .ackBeforeProbe]
 
 /-- Every TCB the spec may reach from `t` on `l`, with the relaxations `rs`
 enabled. -/
@@ -1259,7 +1271,7 @@ def next (rs : List Relaxation) (t : Tcb) (l : Label) : List Tcb :=
   | .abort r => t.abort rs r
   | .status r => t.status r
   | .arrive p iss => t.arrive rs l.now p iss
-  | .transmit p => t.transmit p
+  | .transmit p => t.transmit rs p
   | .timeout k => t.timeout rs l.now k
 
 /-- The spec, with the relaxations `rs`, steps from `t` to `t'` on `l`. -/

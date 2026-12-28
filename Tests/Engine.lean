@@ -192,18 +192,23 @@ def decodeEngine (cx : Vectors.Context) (now : Instant) (tsval : UInt32) (j : Ve
     timestampsEnabled := ts.isSome
     lastRemoteTsval := ← withField j "last_remote_tsval" u32 }
   -- smoltcp has no `sndMax`: it takes an ACK for anything queued (#85).
-  -- A recorded state is taken to have sent all of it, so that the ACKs
-  -- smoltcp takes there are taken. But for our FIN: where the RTT estimator
-  -- records how far sending has got, it says whether the FIN has gone, which
-  -- decides whether it may go past the peer's window (#130).
+  -- Where the RTT estimator records that sending has got past SND.UNA, it
+  -- says how far, which is where an ACK alone goes (#98). Otherwise a
+  -- recorded state is taken to have sent all of it, so that the ACKs
+  -- smoltcp takes there are taken. But for our FIN: the estimator says
+  -- whether it has gone, which decides whether it may go past the peer's
+  -- window (#130).
   let (sentSyn, wantsFin) := TCP.Socket.sentFlags socket.state
   let sentFin := wantsFin && socket.rtte.maxSeqSent.all
     (SeqNum.sgt · (socket.localSeqNo.add socket.txBuffer.len))
+  let queuedEnd := socket.localSeqNo.add
+    (socket.txBuffer.len + (if sentSyn then 1 else 0) + (if sentFin then 1 else 0))
+  let sentEnd := (socket.rtte.maxSeqSent.filter fun m =>
+    SeqNum.sgt m socket.localSeqNo && SeqNum.sle m queuedEnd).getD queuedEnd
   let socket := { socket with
     advertisedEdge := (socket.remoteLastAck.getD ⟨0⟩).add
       (socket.remoteLastWin.toNat <<< socket.remoteWinShift.toNat)
-    sndMax := socket.localSeqNo.add
-      (socket.txBuffer.len + (if sentSyn then 1 else 0) + (if sentFin then 1 else 0))
+    sndMax := sentEnd
     -- Nor SND.WL1 and SND.WL2 (#86). A recorded state is taken to have last
     -- taken the window from a segment older than any in its receive window,
     -- so that the next segment's window is taken, as smoltcp takes it.

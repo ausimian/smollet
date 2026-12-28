@@ -438,6 +438,33 @@ def relaxations : TestM Unit := do
   check "Step is decidable"
     (decide (Step kept established (l0 (.status (.ok .established))) established))
 
+/-- `ackBeforeProbe` (ADR 0026): an ACK at SND.UNA, with `out` outstanding at a
+window of `wnd`. -/
+def ackBeforeProbe : TestM Unit := do
+  let ack (rs : List Relaxation) (t : Tcb) (seq : Nat) (fin := false) : Bool :=
+    !(next rs t (l0 (sending { seq := sq seq, ack := some (sq 1001), wnd := 1000, fin }))).isEmpty
+  let strict := kept.erase .ackBeforeProbe
+  let sent (out : String) (wnd : Nat) : Tcb :=
+    { (walk [] established [l0 (.send (bytes "abcd") (.ok ())),
+        l0 (sending { seq := sq 5001, ack := some (sq 1001), wnd := 1000, text := bytes out })]).getD {}
+      with sndWnd := some wnd }
+  let probed := sent "a" 0
+  check "ACK after a probe, relaxed: at SND.UNA or SND.NXT"
+    (probed.sndNxt == sq 5002 && ack kept probed 5001 && ack kept probed 5002)
+  check "ACK after a probe, strict: at SND.NXT alone"
+    (!ack strict probed 5001 && ack strict probed 5002)
+  check "ACK after a probe: nowhere else" (!ack kept probed 5000 && !ack kept probed 5003)
+  check "ACK after a probe: SND.NXT does not move"
+    ((next kept probed (l0 (sending { seq := sq 5001, ack := some (sq 1001), wnd := 1000 }))).map
+      (·.sndNxt) == [sq 5002])
+  check "ACK before what is outstanding: not with the window open" (!ack kept (sent "a" 1) 5001)
+  check "ACK before what is outstanding: not with two octets" (!ack kept (sent "ab" 0) 5001)
+  -- Our SYN is outstanding in SYN-RECEIVED, which is no probe.
+  let synAckSent := (walk [] {} (toSynReceived ++
+    [l0 (sending { seq := sq 5000, ack := some (sq 1001), syn := true, wnd := 1000 })])).getD {}
+  check "ACK before what is outstanding: not before our SYN"
+    (!ack kept { synAckSent with sndWnd := some 0 } 5000)
+
 /-- The relaxations of the user calls (ADR 0022 to ADR 0025), each strict
 and relaxed, and the reading that lets an RST keep the unread octets. -/
 def callRelaxations : TestM Unit := do
@@ -521,6 +548,7 @@ def suite : TestM Unit := do
   closing
   rfc5961
   relaxations
+  ackBeforeProbe
   callRelaxations
   ofRepr
 

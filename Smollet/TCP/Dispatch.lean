@@ -218,6 +218,8 @@ def prepare (s : Socket) (cx : Context) : Socket × Option Sent := Id.run do
       else if !repr.payload.isEmpty then repr := { repr with control := .psh }
   -- Only ACKs for what arrives.
   | .finWait2 | .timeWait => pure ()
+  -- An ACK alone is no retransmission, and goes at SND.NXT (#98).
+  repr := { repr with seqNumber := if repr.isEmpty then s.ackSeq else repr.seqNumber }
   -- A keep-alive is needed only if nothing else would draw an ACK. RFC 1122
   -- has it carry one garbage byte, from before SND.NXT.
   let isKeepAlive := s.timer.shouldKeepAlive now && repr.isEmpty && !s.owesAck
@@ -252,9 +254,11 @@ def afterSend (s : Socket) (cx : Context) (sent : Sent) : Socket := Id.run do
   if sent.isZeroWindowProbe then
     return { s with timer := s.timer.rewindZeroWindowProbe now }
   if sent.isKeepAlive then return s
-  -- `max`, so a fast retransmission does not rewind SND.NXT.
-  s := { s with remoteLastSeq := s.remoteLastSeq.max (repr.seqNumber.add repr.segmentLen) }
+  -- An ACK alone goes at SND.NXT, ahead of what a retransmission timeout has
+  -- yet to send again, so it leaves where sending resumes (#98).
   if repr.segmentLen > 0 then
+    -- `max`, so a fast retransmission does not rewind it.
+    s := { s with remoteLastSeq := s.remoteLastSeq.max (repr.seqNumber.add repr.segmentLen) }
     s := { s with rtte := s.rtte.onSend now (repr.seqNumber.add repr.segmentLen) }
     -- RFC 6298 (5.1).
     if !s.timer.isRetransmit then

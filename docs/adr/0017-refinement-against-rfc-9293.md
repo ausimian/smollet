@@ -292,6 +292,8 @@ in the same way:
   §3.10.5 and §3.10.8 delete the TCB and send nothing.
 - **An active OPEN in LISTEN is refused** (ADR 0024), against §3.10.1's
   change "from passive to active".
+- **An ACK after a zero-window probe goes before the probe's octet** (ADR
+  0026), where §3.10.7.4 sends it at SND.NXT.
 - **SEND and RECEIVE are refused before ESTABLISHED** (ADR 0025), where
   §3.10.2 and §3.10.3 queue them.
 

@@ -217,6 +217,12 @@
   0.14.0 sends the FIN whatever the window, so a peer that keeps to its
   window drops it, and with a zero window it sends the FIN with the probe's
   byte. The last data before a FIN held back carries PSH.
+- After a retransmission timeout, an ACK sent on its own goes at the next new
+  sequence number, as RFC 9293 asks. smoltcp 0.14.0 sends it at the start of
+  the data being sent again, so a peer that already had that data dropped the
+  ACK, with the acknowledgement and window it carried. After a zero-window
+  probe it still goes before the probe's byte, since a peer that refused the
+  byte accepts nothing else (ADR 0026).
 - Our FIN is sent again after three duplicate ACKs when nothing else is in
   flight, as data is. smoltcp 0.14.0 sends nothing then and turns its
   retransmission timer off, so if the FIN was lost, the socket stayed in

@@ -570,25 +570,6 @@ theorem process_sendBound {s : Socket} {cx : Context} {src dst : IPAddr} {repr :
 
 /-! ## Sending -/
 
-theorem keepAliveByte_size : ({ data := #[0] } : ByteArray).size = 1 := rfl
-
-theorem sub_one_add_succ (a : SeqNum) (k : Nat) : (a.sub 1).add (k + 1) = a.add k := by
-  rw [sub_one, add_add]
-  cases a
-  simp only [add, SeqNum.mk.injEq]
-  apply UInt32.toNat_inj.mp
-  simp only [UInt32.toNat_add, UInt32.toNat_ofNat']
-  omega
-
-theorem sub_one_add_one (a : SeqNum) : (a.sub 1).add 1 = a := by
-  have := sub_one_add_succ a 0
-  rw [Nat.zero_add] at this
-  rw [this]
-  cases a
-  simp only [add, SeqNum.mk.injEq]
-  apply UInt32.toNat_inj.mp
-  simp
-
 section SegEnd
 variable {t : Socket} {sz : Nat} {st : State}
 
@@ -618,18 +599,6 @@ theorem end_data1 (hL : t.txBuffer.len ≤ 2 ^ 30)
   rw [dist_add_right _ _ (by omega)]
   exact Nat.le_trans (by omega) (Nat.le_max_right _ _)
 
-/-- A keep-alive after SND.NXT with a FIN. -/
-theorem end_keepAliveFin (hL : t.txBuffer.len ≤ 2 ^ 30)
-    (h : (t.flightSize + (t.txBuffer.getAllocated t.flightSize sz).size == t.txBuffer.len) = true)
-    (hs : t.state = st) (hA : 1 ≤ controlAllowance st) :
-    dist t.localSeqNo (t.remoteLastSeq.add 1) ≤
-      max (dist t.localSeqNo t.remoteLastSeq) (t.txBuffer.len + controlAllowance t.state) := by
-  have hF : t.flightSize = dist t.localSeqNo t.remoteLastSeq := rfl
-  rw [beq_iff_eq] at h
-  subst hs
-  rw [dist_add_right _ _ (by omega)]
-  exact Nat.le_trans (by omega) (Nat.le_max_right _ _)
-
 /-- A fast retransmission from SND.UNA. -/
 theorem end_retx0 :
     dist t.localSeqNo (t.localSeqNo.add (t.txBuffer.getAllocated 0 sz).size) ≤
@@ -647,7 +616,7 @@ theorem end_retx1
   subst hs
   exact Nat.le_trans (dist_self_add_le _ _) (Nat.le_trans (by omega) (Nat.le_max_right _ _))
 
-/-- A SYN, or a keep-alive before SND.UNA with a FIN. -/
+/-- A SYN, or our FIN alone, from SND.UNA. -/
 theorem end_one (hs : t.state = st) (hA : 1 ≤ controlAllowance st) :
     dist t.localSeqNo (t.localSeqNo.add 1) ≤
       max (dist t.localSeqNo t.remoteLastSeq) (t.txBuffer.len + controlAllowance t.state) := by
@@ -662,26 +631,60 @@ theorem allowance_of_wantsFin {b : Bool} (h : (t.wantsFin && b) = true) :
 
 end SegEnd
 
-/-- A segment `prepare` builds ends no further from SND.UNA than SND.NXT
-does, or than the queued data and the SYN and FIN the state allows. The RST
-of a closed connection is left out: it goes at `sndMax`, and once it has
-gone the peer is forgotten. -/
+/-- What `prepare_segEnd` says of a segment: the RST of a closed connection, a
+keep-alive, an ACK alone, or one that ends no further from SND.UNA than
+`remoteLastSeq` is, or than the queued data and the SYN and FIN the state
+allows. -/
+def EndsInBound (p : Socket) (ka : Bool) (seq : SeqNum) (len : Nat) : Prop :=
+  p.state = .closed ∨ ka = true ∨ len = 0 ∨
+    dist p.localSeqNo (seq.add len) ≤
+      max (dist p.localSeqNo p.remoteLastSeq) (p.txBuffer.len + controlAllowance p.state)
+
+theorem EndsInBound.closed {p : Socket} {ka : Bool} {seq : SeqNum} {len : Nat}
+    (h : p.state = .closed) : EndsInBound p ka seq len := Or.inl h
+
+theorem EndsInBound.keepAlive {p : Socket} {ka : Bool} {seq : SeqNum} {len : Nat}
+    (h : ka = true) : EndsInBound p ka seq len := Or.inr (Or.inl h)
+
+theorem EndsInBound.of_le {p : Socket} {ka : Bool} {seq : SeqNum} {len : Nat}
+    (h : dist p.localSeqNo (seq.add len) ≤
+      max (dist p.localSeqNo p.remoteLastSeq) (p.txBuffer.len + controlAllowance p.state)) :
+    EndsInBound p ka seq len := Or.inr (Or.inr (Or.inr h))
+
+/-- An ACK alone takes no sequence space, wherever it goes. -/
+theorem EndsInBound.ack {p : Socket} {ka : Bool} {a seq : SeqNum} {r : TcpRepr} {len : Nat}
+    (hl : r.payload.size + r.control.len = len) (h : EndsInBound p ka seq len) :
+    EndsInBound p ka (if r.isEmpty = true then a else seq) len := by
+  subst hl
+  split
+  · rename_i he
+    refine Or.inr (Or.inr (Or.inl ?_))
+    simp only [TcpRepr.isEmpty, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq,
+      ByteArray.isEmpty] at he
+    rcases he with ⟨h0, hc | hc⟩ <;> simp [Control.len, h0, hc]
+  · exact h
+
+/-- A segment `prepare` builds ends no further from SND.UNA than where sending
+resumes, or than the queued data and the SYN and FIN the state allows. Left
+out are the segments that do not move where sending resumes: the RST of a
+closed connection, after which the peer is forgotten, a keep-alive, and an ACK
+alone. They go at SND.NXT, which no invariant bounds. -/
 theorem prepare_segEnd (s : Socket) (cx : Context) (hL : s.txBuffer.len ≤ 2 ^ 30) :
-    ∀ sent, (s.prepare cx).2 = some sent → (s.prepare cx).1.state = .closed ∨
-      dist (s.prepare cx).1.localSeqNo
-          (sent.packet.segment.seqNumber.add sent.packet.segment.segmentLen) ≤
-        max (dist (s.prepare cx).1.localSeqNo (s.prepare cx).1.remoteLastSeq)
-          ((s.prepare cx).1.txBuffer.len + controlAllowance (s.prepare cx).1.state) := by
+    ∀ sent, (s.prepare cx).2 = some sent → EndsInBound (s.prepare cx).1
+      sent.isKeepAlive sent.packet.segment.seqNumber sent.packet.segment.segmentLen := by
   replace hL : (s.runTimers cx.now).txBuffer.len ≤ 2 ^ 30 := by rwa [runTimers_txBuffer]
   generalize hr : s.prepare cx = r
   apply Id.of_run_eq_wp hr
   vcgen [prepare]
   all_goals ((try intro _ _); rename_i hsent; cases hsent)
-  all_goals try (with_reducible exact Or.inl ‹_›)
-  all_goals right
+  all_goals try (with_reducible exact EndsInBound.closed ‹_›)
+  all_goals try (with_reducible exact EndsInBound.keepAlive ‹_›)
   all_goals simp +zetaDelta only [TcpRepr.segmentLen, Control.len, ite_true, ite_false,
-    Bool.false_eq_true, ByteArray.size_empty, Nat.zero_add, Nat.add_zero, keepAliveByte_size,
-    sub_one_add_succ, SeqNum.add_zero]
+    Bool.false_eq_true, ByteArray.size_empty, Nat.zero_add, Nat.add_zero]
+  all_goals try (with_reducible refine EndsInBound.ack ?_ ?_
+                 · simp only [Control.len, ByteArray.size_empty, Nat.zero_add, Nat.add_zero])
+  all_goals with_reducible refine EndsInBound.of_le ?_
+  all_goals try simp only [SeqNum.add_zero]
   all_goals try (with_reducible exact Nat.le_max_left _ _)
   all_goals try (simp only [dist_self, Nat.zero_le]; done)
   all_goals try (simp_all only [beq_self_eq_true]; done)
@@ -695,7 +698,6 @@ theorem prepare_segEnd (s : Socket) (cx : Context) (hL : s.txBuffer.len ≤ 2 ^ 
        simp +zetaDelta only [ite_true, ite_false, Bool.false_eq_true] at hA hE
        first
          | with_reducible exact end_data1 hL hE rfl hA
-         | with_reducible exact end_keepAliveFin hL hE rfl hA
          | with_reducible exact end_retx1 hE rfl hA
          | with_reducible exact end_one rfl hA)
     | (with_reducible apply end_one <;> first | with_reducible assumption | decide)
@@ -726,15 +728,27 @@ theorem prepare_sendBound {s : Socket} {cx : Context} (h : SendBound s) :
     | exact hb.congr rfl rfl rfl rfl rfl
 
 theorem afterSend_sendBound {s : Socket} {cx : Context} {sent : Sent} (h : SendBound s)
-    (hend : s.state = .closed ∨ dist s.localSeqNo
-        (sent.packet.segment.seqNumber.add sent.packet.segment.segmentLen) ≤
-      max (dist s.localSeqNo s.remoteLastSeq) (s.txBuffer.len + controlAllowance s.state)) :
+    (hend : s.EndsInBound sent.isKeepAlive sent.packet.segment.seqNumber
+      sent.packet.segment.segmentLen) :
     SendBound (s.afterSend cx sent) := by
   unfold afterSend
   simp only [Id.run, pure]
   -- A closed connection's RST has gone, and the peer is forgotten.
-  rcases hend with hc | hend
+  rcases hend with hc | hka | h0 | hend
   · repeat' split
+    all_goals first
+      | exact Or.inl rfl
+      | with_reducible exact h.congr rfl rfl rfl rfl rfl
+      | simp_all
+  -- A keep-alive and an ACK alone leave where sending resumes.
+  · simp only [hka]
+    repeat' split
+    all_goals first
+      | exact Or.inl rfl
+      | with_reducible exact h.congr rfl rfl rfl rfl rfl
+      | simp_all
+  · simp only [h0]
+    repeat' split
     all_goals first
       | exact Or.inl rfl
       | with_reducible exact h.congr rfl rfl rfl rfl rfl
