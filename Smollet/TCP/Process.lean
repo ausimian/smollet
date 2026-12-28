@@ -498,23 +498,25 @@ def takeAck (s : Socket) (cx : Context) (repr : TcpRepr) (ackLen : Nat) : Socket
   if ackLen > 0 then
     s := { s with txBuffer := s.txBuffer.dequeueAllocated ackLen }
   if let some a := ack then
-    let duplicate := match s.localRxLastAck with
-      | some last => repr.payload.isEmpty && last == a && SeqNum.slt a s.remoteLastSeq &&
-          !isWindowUpdate
+    -- RFC 5681 §2 (c): in a duplicate ACK "the SYN and FIN bits are both off".
+    -- smoltcp counts the peer's bare FIN (#139). No SYN comes here with data in
+    -- flight (`checkAck`).
+    let duplicate : Bool := match s.localRxLastAck with
+      | some last => repr.payload.isEmpty && repr.control != .fin && last == a &&
+          SeqNum.slt a s.remoteLastSeq && !isWindowUpdate
       | none => false
     if duplicate then
-      -- RFC 5681 §2 (c): in a duplicate ACK "the SYN and FIN bits are both off".
-      -- smoltcp counts the peer's bare FIN (#139). It leaves the count alone, as
-      -- §3.2 asks for three duplicates "without any intervening ACKs which move
-      -- SND.UNA". No SYN comes here with data in flight (`checkAck`).
-      if repr.control != .fin then
-        let dups := if s.localRxDupAcks == 255 then 255 else s.localRxDupAcks + 1
-        s := { s with localRxDupAcks := dups }
-        if dups == 3 then
-          s := { s with timer := Timer.setForFastRetransmit }
-        s := { s with congestion := s.congestion.onDupAck s.remoteMss }
+      let dups := if s.localRxDupAcks == 255 then 255 else s.localRxDupAcks + 1
+      s := { s with localRxDupAcks := dups }
+      if dups == 3 then
+        s := { s with timer := Timer.setForFastRetransmit }
+      s := { s with congestion := s.congestion.onDupAck s.remoteMss }
     else
-      s := { s with localRxDupAcks := 0, localRxLastAck := some a,
+      -- RFC 5681 §3.2 takes three duplicates for a loss "without any intervening
+      -- ACKs which move SND.UNA". So text, a window update or a FIN with the
+      -- same ACK leaves the count alone, where smoltcp starts it again (#161).
+      let dups := if a == s.localSeqNo then s.localRxDupAcks else 0
+      s := { s with localRxDupAcks := dups, localRxLastAck := some a,
                     rtte := s.rtte.onAck cx.now a, congestion := s.congestion.onAck ackLen }
     s := { s with localSeqNo := a }
     -- A retransmission can be overtaken by an ACK of later data, which is

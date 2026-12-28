@@ -141,7 +141,14 @@ def departures : List Departure :=
     (["test_last_ack_ack_not_of_fin", "test_last_ack_duplicate_ack_challenge_ack"].map fun test =>
       { set := set.name, test, socket := 0, step := 3, issue := 113,
         instead := "an ACK of nothing new in LAST-ACK is taken as well as answered",
-        state := Json.mkObj [("local_rx_last_ack", (10001 : Nat))] })
+        state := Json.mkObj [("local_rx_last_ack", (10001 : Nat))] }) ++
+    ([("test_fast_retransmit_duplicate_detection_with_data", "text"),
+      ("test_fast_retransmit_duplicate_detection_with_window_update", "a window update"),
+      ("test_fast_retransmit_zero_window", "an ACK that closes the window")].map
+      fun (test, what) =>
+      { set := set.name, test, socket := 0, step := 6, issue := 161,
+        instead := s!"{what} that repeats the last ACK leaves the count of duplicate ACKs alone",
+        state := Json.mkObj [("local_rx_dup_acks", (2 : Nat))] })
 
 /-- The departures in one vector socket. -/
 def of (set test : String) (socket : Nat) : List Departure :=

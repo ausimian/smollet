@@ -245,6 +245,11 @@
 - A FIN from the peer is not counted as a duplicate ACK, as RFC 5681 asks.
   smoltcp 0.14.0 counts one with no data, so two duplicate ACKs and a FIN
   sent data again, and shrank the congestion window, with no sign of a loss.
+- Text, a window update or a FIN between duplicate ACKs no longer puts off a
+  fast retransmission: only an ACK of new data starts the count of three
+  again, as RFC 5681 asks. smoltcp 0.14.0 starts it again on any segment
+  that is not a duplicate, so when both ends were sending, lost data could
+  wait for the retransmission timer.
 - A fast retransmission sends no new data past the peer's window, as RFC
   7323 requires. smoltcp 0.14.0 sends up to an MSS of whatever is queued, so
   when less than that was in flight, three duplicate ACKs sent data the peer
