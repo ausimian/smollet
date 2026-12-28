@@ -232,9 +232,10 @@ def checkAck (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr) :
     else pure ()
 
 /-- RFC 9293's segment acceptability test, as smoltcp orders its cases, for a
-segment measured by its text alone: `finAlone` counts the FIN. The
-first case, an empty segment just before the window (a keep-alive), answers
-false as the later cases would; smoltcp has it only to log the keep-alive. -/
+segment measured by its text alone. `finAlone` allows for the peer's FIN, and
+`laterFinLen` for a second one. The first case, an empty segment just before the
+window (a keep-alive), answers false as the later cases would; smoltcp has it
+only to log the keep-alive. -/
 def segmentInWindow (segStart segEnd winStart winEnd : SeqNum) : Bool :=
   if segStart == segEnd then
     if segEnd == winStart.sub 1 then false
@@ -260,6 +261,32 @@ lies. -/
 def finAlone (s : Socket) (repr : TcpRepr) (winStart winEnd : SeqNum) : Bool :=
   repr.control == .fin && !s.rxFinReceived && winStart != winEnd &&
     repr.seqNumber.add repr.payload.size == winStart
+
+/-- The length a second FIN adds to its segment in the window test: 1 if it is
+counted, and 0 if not.
+
+The FIN itself is ignored (`finInOrder`), but the segment's ACK and window are
+taken if the segment is acceptable, and RFC 9293 counts the FIN when it decides
+that (§3.4, and Table 6 in §3.10.7.4). Leaving it out would give the wrong
+answer twice (#151):
+
+- a segment whose text ends at RCV.NXT would be refused;
+- a segment that starts before RCV.NXT and ends just past the window would be
+  accepted.
+
+There are three cases where the FIN is not counted:
+
+- The window is zero. Table 6 then accepts no segment that has a length, but
+  the RFC adds that "special allowance should be made to accept valid ACKs".
+- RCV.NXT is past the end of the window. This happens when the first FIN was
+  just past the window and was taken. There is no room here either.
+- The connection is in TIME-WAIT, which uses neither the ACK nor the window. A
+  segment whose text ends at RCV.NXT is refused, which sends an ACK and
+  restarts the timer. -/
+def laterFinLen (s : Socket) (repr : TcpRepr) (winStart winEnd : SeqNum) : Nat :=
+  if repr.control == .fin && s.rxFinReceived && s.state != .timeWait &&
+      SeqNum.slt winStart winEnd then 1
+  else 0
 
 /-- Whether an RST is one to take: at RCV.NXT, whatever the window, or inside
 the window. RFC 9293 §3.5.3: "A reset is valid if its sequence number is in
@@ -301,7 +328,8 @@ def trimToWindow (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr)
       let (winStart, winEnd) := s.receiveWindow
       let segStart := repr.seqNumber
       let segEnd := repr.seqNumber.add repr.payload.size
-      if segmentInWindow segStart segEnd winStart winEnd ||
+      let finLen := s.laterFinLen repr winStart winEnd
+      if segmentInWindow segStart (segEnd.add finLen) winStart winEnd ||
           s.finAlone repr winStart winEnd then
         let overlapStart := winStart.max segStart
         let overlapEnd := winEnd.min segEnd
@@ -600,16 +628,15 @@ The rest of the segment is processed, and the peer sends the FIN again. One
 just past the window's edge, with none of its text cut, is taken, as
 smoltcp takes it.
 
-After the peer's FIN there is no other to take. One there is held to
-smoltcp's rule, that it follows no hole, and `transition` then drops the
-segment (#94, slice 5). -/
+Once the peer's FIN has been taken, its stream has ended, and a second FIN is
+ignored. The rest of its segment is still processed. smoltcp drops the whole
+segment, and loses its ACK and window (#151). -/
 def finInOrder (s : Socket) (repr : TcpRepr) (payload : ByteArray) (offset : Nat) : Bool :=
-  let next := s.remoteSeqNo.add s.rxBuffer.len
-  if s.rxFinReceived then !SeqNum.slt next repr.seqNumber else
   let queued := match s.assembler.addThenRemoveFront offset payload.size with
     | .ok (_, contigLen) => contigLen
     | .error _ => 0
-  repr.seqNumber.add repr.payload.size == next.add queued
+  !s.rxFinReceived &&
+    repr.seqNumber.add repr.payload.size == (s.remoteSeqNo.add s.rxBuffer.len).add queued
 
 /-- Whether the segment is one that smoltcp answers with a challenge ACK in
 LAST-ACK: an ACK of nothing new. smoltcp says that RFC 9293 §3.10.7.4 asks for

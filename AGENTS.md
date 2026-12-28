@@ -347,6 +347,14 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
     again on text and on a window update too, on purpose. The refinement
     check cannot see this either. `Tests/Departures.lean` lists the steps of
     three fast retransmission tests in each set.
+38. Merged: #151. Once the peer's FIN is received another is ignored
+    (`finInOrder`), and the ACK and window of its segment taken, where
+    smoltcp drops the segment, or refuses it if it starts before RCV.NXT.
+    It counts in the segment's length for the window test (`laterFinLen`).
+    The spec took the second FIN, putting RCV.NXT past the end of the peer's
+    stream, and now ignores it too (`processFin`). It also lets TIME-WAIT's
+    timer restart or not on the peer's FIN sent again; TIME-WAIT is unchanged
+    in the engine. No vector step changes.
 
 M4 (refinement against RFC 9293, ADR 0017, #94) is under way, in six
 slices, each its own PR into `main`. Fixes M4 finds in the engine have an

@@ -278,6 +278,11 @@ def TrimKeeps (s : Socket) (seq : SeqNum) : Except Outcome (Socket × ByteArray 
       RecvFits s off p.size
   | .error o => o.1.receiveSequence
 
+/-- Before the peer's FIN no FIN is a later one. -/
+theorem laterFinLen_eq_zero {s : Socket} (h : ¬s.rxFinReceived = true) (repr : TcpRepr)
+    (winStart winEnd : SeqNum) : s.laterFinLen repr winStart winEnd = 0 := by
+  simp [laterFinLen, h]
+
 theorem trimToWindow_keeps {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpRepr}
     (hw : s.remoteWinShift ≤ 14) (hn : repr.payload.size ≤ 0xFFFF) (h : s.receiveSequence) :
     TrimKeeps s repr.seqNumber (s.trimToWindow cx src dst repr) := by
@@ -299,6 +304,8 @@ theorem trimToWindow_keeps {s : Socket} {cx : Context} {src dst : IPAddr} {repr 
     -- After the peer's FIN the text is ignored.
     split
     · exact Or.inl (by simp)
+    rename_i hfin
+    rw [laterFinLen_eq_zero hfin, SeqNum.add_zero] at hin
     unfold receiveWindow at hin ⊢
     simp only [receiveSequence, rcvNxt, Bool.and_eq_true] at h
     replace h := h.2
@@ -317,8 +324,8 @@ theorem trimToWindow_keeps {s : Socket} {cx : Context} {src dst : IPAddr} {repr 
       rcases Bool.or_eq_true_iff.mp hin with hin | hin
       case inr =>
         -- Only the FIN is new: no text is kept.
-        simp only [finAlone, Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq] at hin
-        obtain ⟨⟨⟨-, hfin⟩, -⟩, hend⟩ := hin
+        simp only [finAlone, Bool.and_eq_true, beq_iff_eq] at hin
+        obtain ⟨-, hend⟩ := hin
         simp only [hfin, Bool.false_eq_true, ite_false, Nat.add_zero] at hr
         have := trim_old a _ _ _ he hr hn hend
         exact Or.inl (by omega)
@@ -327,9 +334,8 @@ theorem trimToWindow_keeps {s : Socket} {cx : Context} {src dst : IPAddr} {repr 
       · refine Or.inr ⟨hs, hl, Or.inr ⟨a, hla, ?_⟩⟩
         have hm := trim_fits' a _ _ _ he (by split at hr <;> omega) hn hin hoff
         rw [Nat.max_def] at hm
-        cases hfin : s.rxFinReceived <;>
-          simp only [hfin, Bool.false_eq_true, ite_false, ite_true, Nat.add_zero] at hr ⊢ <;>
-          split at hm <;> omega
+        simp only [hfin, Bool.false_eq_true, ite_false, Nat.add_zero] at hr ⊢
+        split at hm <;> omega
       · exact Or.inr ⟨hs, hl, Or.inl hoff⟩
   · have h₁ : (s.state != .synSent || s.rxBuffer.len == 0) = true := by
       simp only [receiveSequence, Bool.and_eq_true] at h

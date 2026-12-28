@@ -89,9 +89,13 @@ the clause. The main ones:
 - **TIME-WAIT's timer** restarts on "a retransmission of the remote FIN"
   (§3.10.7.4, fifth step). The FIN lies before RCV.NXT, so the first step
   drops it, and that is where the timer restarts. Another segment the
-  first step drops in TIME-WAIT, but an RST, may restart it or not. A FIN
-  in the window restarts it too (the eighth step). Nothing else of
+  first step drops in TIME-WAIT, but an RST, may restart it or not, and so
+  may another FIN in the window (the eighth step). Nothing else of
   ESTABLISHED's processing of the ACK applies in TIME-WAIT.
+- **A second FIN**, in the window after the peer's FIN was received, is
+  ignored, and the rest of its segment is processed. Read literally, the
+  eighth step would "advance RCV.NXT over the FIN" again, though the peer's
+  stream has already ended.
 - **Unread octets after an RST.** "All segment queues should be flushed"
   (§3.10.7.4, second step) carries no requirement ID. The octets received
   and not yet read may be flushed, or kept for a RECEIVE to return in
@@ -1117,15 +1121,24 @@ before it has been taken: advance RCV.NXT over it, and
 - FIN-WAIT-1, our FIN not yet acknowledged (or the fifth step would have
   entered FIN-WAIT-2), enters CLOSING;
 - FIN-WAIT-2 enters TIME-WAIT, starting the time-wait timer;
-- TIME-WAIT restarts it;
-- the others stay. -/
+- the others stay.
+
+In the states that stay, the peer's FIN has already been received. The RFC says
+"Remain in the CLOSE-WAIT state" (and likewise for the others), which fits a
+retransmission of that FIN. A retransmission lies before RCV.NXT. The RFC does
+not cover a second FIN at RCV.NXT, and advancing over it would move RCV.NXT past
+the end of the peer's stream twice. So it is ignored, as text is in these
+states. In TIME-WAIT it may restart the timer or not. -/
 def processFin (now : Instant) (tr : Trimmed) (t : Tcb) : List Phase :=
   if !tr.fin || tr.finSeq != t.rcvNxt then [.more t] else
+  if !t.state.takesText then
+    if t.state == .timeWait then [.done { t with timeWaitFrom := now }, .done t] else [.done t]
+  else
   let t := { t with rcvNxt := t.rcvNxt.add 1, rcvWnd := t.rcvWnd - 1 }
   match t.state with
   | .established => [.done { t with state := .closeWait }]
   | .finWait1 => [.done { t with state := .closing }]
-  | .finWait2 | .timeWait => [.done { t with state := .timeWait, timeWaitFrom := now }]
+  | .finWait2 => [.done { t with state := .timeWait, timeWaitFrom := now }]
   | _ => [.done t]
 
 /-- Relaxed (`closeAfterSynAcked`), a CLOSE queued in SYN-RECEIVED is
