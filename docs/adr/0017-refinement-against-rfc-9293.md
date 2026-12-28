@@ -449,6 +449,12 @@ the first FIN, which lies before RCV.NXT. The spec now ignores a second FIN and
 processes the rest of its segment. The engine used to drop the segment, and now
 does the same.
 
+In TIME-WAIT, a retransmission of the peer's FIN may now restart the timer or
+not, like any other segment dropped there. The engine checks a segment's ACK
+before its sequence number, so it drops a FIN with a missing or unacceptable ACK
+without restarting the timer. The RFC gives "restart the 2 MSL timeout" no
+requirement ID. MUST-13, which asks for a TIME-WAIT of 2×MSL, is met either way.
+
 A review of the spec before slice 5 found two clauses of sending that
 allowed too much. Neither was a choice the engine makes.
 
