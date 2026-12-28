@@ -157,20 +157,8 @@ structure Departure where
   /-- The step without the departure, if it may show it. -/
   repair : Case → Option Case
 
-/-- A SYN,ACK sent again after an ACK with a scaled window offers less than
-the ACK did: its window field is not scaled, and holds at most 65,535. -/
-def synAckShrinks : Departure where
-  name := "a SYN,ACK sent again offers a smaller window"
-  triage := "the spec is to allow it, as the field holds no more, #150"
-  repair c := do
-    guard (c.tcb.rcvWnd > 65535 && c.labels.any fun l => match l.event with
-      | .transmit p => p.seg.syn && p.seg.ack.isSome && p.seg.wnd == 65535
-      | _ => false)
-    return { c with tcb := { c.tcb with rcvWnd := 65535 }
-                    finish := fun t => { c.finish t with rcvWnd := c.tcb.rcvWnd } }
-
-def departures : List Departure :=
-  [synAckShrinks]
+/-- None is left. -/
+def departures : List Departure := []
 
 /-- Up to `n` of `xs` at once, fewest first. -/
 def choices {α : Type} (xs : List α) (n : Nat) : List (List α) :=

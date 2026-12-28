@@ -229,11 +229,9 @@ none. `Tests/Refinement.lean` labels the vector steps by hand, as
 same on every run, from `Socket.new` through segments near the edges of the
 sequence space, `prepare` with and without its segment going, and user calls.
 A step the spec rejects passes only if repairing departures the test lists
-makes the spec follow it, and each must still be found. It lists one: a
-SYN,ACK sent again after an ACK with a scaled window offers less (#150). Only
-these traces showed it. `dispatch` sends that segment, so it makes slice 6's
-theorem false and not slice 5's. The traces carry no timestamps or SACK, use
-IPv4 alone and leave congestion control off.
+makes the spec follow it, and each must still be found. It lists none, so the spec
+follows every step of these traces. They carry no timestamps or SACK, use IPv4
+alone and leave congestion control off.
 
 The proof will inherit `Step.lean`'s claim, made by inspection, that its
 steps are the only ways the interface and the socket API change a socket.

@@ -37,6 +37,9 @@ a relaxation (ADR 0027), and `Refines` lets RCV.NXT pass the window's edge for i
 Amended in M4's fifth slice: six step invariants join the ten that `Refines`
 includes (below).
 
+Amended before M4's sixth slice: a SYN,ACK sent again may offer 65,535 octets
+whatever was offered before it (#150) (below).
+
 Names below marked *proposed* do not exist yet: M4's slices add them.
 
 ## Context
@@ -475,6 +478,14 @@ a segment to replace the octets it overlaps, all of them or none.
 ADR 0027 settled the last departure the vectors showed, a FIN just past a zero
 window. All 835 steps in each set are now followed. `Refines` had asked that
 RCV.NXT not be past the edge advertised, and that condition is gone.
+
+Before the sixth slice, #150 changed the window a SYN,ACK may offer. RFC 7323
+§2.2 says that the window field in a SYN or SYN,ACK "MUST NOT be scaled", so it
+holds at most 65,535. An ACK sent in SYN-RECEIVED is scaled, and with a larger
+receive buffer it can offer more. The spec refused a SYN,ACK sent again after
+one, as a window that shrinks (SHLD-14). It now allows a SYN,ACK to offer 65,535
+whatever was offered before. RCV.WND keeps the furthest edge, and one that offers
+less than 65,535 is still held to SHLD-14. The engine did this already.
 
 A review of the spec before slice 5 found two clauses of sending that
 allowed too much. Neither was a choice the engine makes.

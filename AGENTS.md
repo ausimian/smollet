@@ -484,8 +484,10 @@ proof: `SMOLLET_RANDOM=20 lake test`.
 
 Next: slice 6, `prepare`, `dispatch` and the timers, and then `Socket.refines`,
 which is to take the two hypotheses of `refines_process`. The spec follows all 835
-vector steps in each set that start from a socket that keeps the invariants. One
-departure is left, #150, which slice 6 meets.
+vector steps in each set that start from a socket that keeps the invariants, and
+every step of the random traces. No departure is left to settle: the last was
+#150, where the spec refused a SYN,ACK sent again after an ACK with a scaled
+window.
 
 Update this section when a slice or milestone merges.
 
