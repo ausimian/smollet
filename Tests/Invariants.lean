@@ -478,18 +478,35 @@ def secondFin : TestM Unit := do
   let (full, _) := (finSend full .fin 1065 0).1.close.dispatch finSoon
   checkEq "second FIN: at a zero window" (full.state, full.receiveWindow.1 == full.receiveWindow.2,
     (finSend full .fin 1066 0 10002).1.state) (.lastAck, true, .closed)
-  -- The first FIN just past a zero window leaves the edge behind RCV.NXT: a FIN
-  -- half the sequence space on is not in the window.
+  -- The first FIN just past a zero window leaves the window empty: a FIN half
+  -- the sequence space on is not in it.
   let (past, _) := (finSend finSocket .psh 1001 64).1.dispatch finSoon
   let (past, _) := finSend (past.close.dispatch finSoon).1 .fin 1065 0
-  checkEq "second FIN: far from a window whose edge is behind RCV.NXT"
+  checkEq "second FIN: far from the window a FIN past it leaves"
     (past.state, past.receiveWindow.1.val.toNat, past.receiveWindow.2.val.toNat,
-      (finSend past .fin (1066 + 2 ^ 31 - 2) 0 10002).1.state) (.closing, 1066, 1065, .closing)
+      (finSend past .fin (1066 + 2 ^ 31 - 2) 0 10002).1.state) (.closing, 1066, 1066, .closing)
   -- The peer's own FIN again lies before RCV.NXT, and is answered with an ACK.
   let (t, r) := wait.process cx0 peer here
     { seg .fin 1005 (some 10004) .empty with windowLen := 77 }
   checkEq "second FIN: the peer's own again" (taken t, finAcks r)
     (((.closeWait, 1006, 4, []), 10001, 1000), some (.none, some 1006, 60))
+
+/-- After a FIN just past a full window, RCV.NXT is one past the edge until the
+next ACK goes, and the window is empty (#153). RFC 9293 §3.10.7.4, Table 6,
+accepts an empty segment at RCV.NXT there, and nothing else. smoltcp takes the
+window for one with room. It drops that segment, and accepts one 2³¹ - 1 on. -/
+def windowPastEdge : TestM Unit := do
+  let (full, _) := (finSend finSocket .psh 1001 64).1.dispatch finSoon
+  let (past, _) := finSend full .fin 1065 0
+  checkEq "window past the edge: empty"
+    (past.state, past.advertisedEdge.val.toNat, past.receiveWindow.1.val.toNat,
+      past.receiveWindow.2.val.toNat, past.broken) (.closeWait, 1065, 1066, 1066, [])
+  for (what, seq, n, window) in [("empty, at RCV.NXT", 1066, 0, 77), ("text at RCV.NXT", 1066, 1, 1000),
+      ("empty, before RCV.NXT", 1065, 0, 1000), ("empty, 2³¹ - 1 on", 1066 + 2 ^ 31 - 1, 0, 1000)] do
+    let (t, r) := past.process cx0 peer here
+      { seg .none seq (some 10001) (finText 0 n) with windowLen := 77 }
+    checkEq s!"window past the edge: {what}" (finHolds t, t.remoteWinLen, r.isNone)
+      (finHolds past, window, window == 77)
 
 /-- An RST is taken or dropped by its sequence number alone, whatever text it
 carries (#128). RFC 9293 §3.5.3: "A reset is valid if its sequence number is
@@ -1536,6 +1553,7 @@ def suite : TestM Unit := do
   finAfterCutText
   finAfterOldText
   secondFin
+  windowPastEdge
   resetBySeq
   closeInSynReceived
   windowScaleClamped
