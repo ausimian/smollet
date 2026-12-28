@@ -1274,6 +1274,55 @@ def badAckInSynSent : TestM Unit := do
         checkEq s!"{what}, no ACK is dropped" (s'.state, s'.rxBuffer.len, r.isSome)
           (.synSent, 0, false)
 
+/-- Once synchronized, a SYN is answered with a challenge ACK wherever it lies,
+and changes nothing (#147). RFC 9293 §3.10.7.4: "if the SYN bit is set,
+irrespective of the sequence number, TCP endpoints MUST send a "challenge ACK"
+to the remote peer". smoltcp drops one in the window, or with no ACK, without
+an answer. -/
+def synChallenged : TestM Unit := do
+  let states : List TCP.State :=
+    [.established, .finWait1, .finWait2, .closeWait, .closing, .lastAck, .timeWait]
+  for st in states do
+    let timer := if st == .timeWait then Timer.setForClose ⟨0⟩ else finSocket.timer
+    let s := { finSocket with state := st, timer }
+    for (place, seq) in [("at RCV.NXT", 1001), ("in the window", 1010), ("outside it", 900000)] do
+      for ack in [none, some 10001] do
+        let what := s!"SYN in {reprStr st}, {place}, {if ack.isSome then "an" else "no"} ACK"
+        let syn := seg .syn seq ack "ab".toUTF8
+        let (s', r) := s.process (at_ 2000) peer here syn
+        checkEq s!"{what}: a challenge ACK"
+          (r.map fun p => (p.segment.control, p.segment.seqNumber.val.toNat,
+            p.segment.ackNumber.map (·.val.toNat), p.segment.payload.size))
+          (some (.none, 10001, some 1001, 0))
+        check s!"{what}: nothing changes" (s'.state == st && s'.rxBuffer.len == 0 &&
+          s'.rcvNxt == s.rcvNxt && s'.remoteWinLen == s.remoteWinLen && s'.timer == s.timer)
+        -- One a second.
+        checkEq s!"{what}: not again within a second, but after it"
+          ((s'.process (at_ 2999) peer here syn).2.isSome,
+           (s'.process (at_ 3000) peer here syn).2.isSome) (false, true)
+
+/-- RFC 9293 §3.5.1, Figure 9: a peer that restarts and connects again from the
+same port finds the old connection, resets it, and connects (#147). -/
+def halfOpenDiscovery : TestM Unit := do
+  let cxA : TCP.Context :=
+    { now := ⟨0⟩, addresses := [{ address := peer, prefixLen := 24 }], isn := ⟨400⟩ }
+  let .ok a := (Socket.new 64 64).connect cxA { addr := here, port := 80 } { port := 49500 }
+    | check "half-open: connect" false
+  let (a, some syn) := a.dispatch cxA | check "half-open: our SYN" false
+  let (b, some ack) := finSocket.process (at_ 0) peer here syn.segment
+    | check "half-open: the old connection answers the SYN" false
+  let (a, some rst) := a.process cxA here peer ack.segment
+    | check "half-open: the ACK is answered" false
+  checkEq "half-open: the ACK draws a reset" (a.state, rst.segment.control) (.synSent, .rst)
+  let (b, r) := b.process (at_ 10) peer here rst.segment
+  checkEq "half-open: which ends the old connection" (b.state, r.isNone) (.closed, true)
+  -- The SYN goes again, to a listener now.
+  let (_, some syn) := a.dispatch { cxA with now := ⟨2000000⟩ } | check "half-open: the SYN again" false
+  let .ok l := (Socket.new 64 64).listen { port := 80 } | check "half-open: listen" false
+  let (l, _) := l.process (at_ 2000) peer here syn.segment
+  let (_, some synAck) := l.dispatch (at_ 2000) | check "half-open: SYN,ACK" false
+  checkEq "half-open: and the peer connects" (a.process cxA here peer synAck.segment).1.state .established
+
 /-- A SYN with no MSS option, or one of 0, gives the default MSS, whatever an
 earlier peer of the listener sent (#119). RFC 9293 §3.7.1: "If an MSS Option
 is not received at connection setup, TCP implementations MUST assume a default
@@ -1326,6 +1375,8 @@ def suite : TestM Unit := do
   mssForgottenByListener
   ackOfUnsentSyn
   badAckInSynSent
+  synChallenged
+  halfOpenDiscovery
   for set in featureSets do checkSet set
 
 end Smollet.Tests.Invariants

@@ -145,10 +145,18 @@ def checkAck (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr) :
   | .synSent, _, some a =>
     if s.acksSyn a then throw (s, none) else throw (s, some (rstReply src dst repr))
   | .synSent, _, none => throw (s, none)
-  -- Everything after the first SYN must carry an ACK.
-  | _, _, none => throw (s, none)
+  | .synReceived, _, none => throw (s, none)
   | .synReceived, _, some a =>
     if !s.acksSyn a then throw (s, some (rstReply src dst repr)) else pure ()
+  -- RFC 9293 (3.10.7.4), for the synchronized states: "if the SYN bit is set,
+  -- irrespective of the sequence number, TCP endpoints MUST send a "challenge
+  -- ACK" to the remote peer", and drop the segment. A peer that restarted and
+  -- connects again from the same port answers with an RST, which ends the old
+  -- connection. smoltcp answers only a SYN|ACK, if it is outside the window or
+  -- acknowledges something not sent (#147).
+  | _, .syn, _ => throw (s.challengeAckReply cx src dst repr)
+  -- Any other segment must carry an ACK.
+  | _, _, none => throw (s, none)
   -- An ACK must be for something sent: no more than SND.UNA plus everything
   -- queued and our FIN. One below SND.UNA is an old duplicate, as a segment
   -- that was overtaken by a later one carries: `takeAck` ignores it, and the

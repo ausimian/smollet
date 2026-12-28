@@ -315,6 +315,12 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
     it still goes before the probe's octet (ADR 0026). A state decoded from
     a vector takes `sndMax` from the RTT estimator where it can. No vector
     step changes.
+33. Merged: #147. In the synchronized states `checkAck` answers any SYN with
+    a challenge ACK, as RFC 9293 §3.10.7.4 asks (a MUST), where smoltcp
+    answers only a SYN,ACK, if it is outside the window or acknowledges
+    something not sent. A SYN no longer restarts TIME-WAIT. SYN-RECEIVED is
+    left to #152. The refinement check cannot see this: the spec is about
+    safety, so an ACK owed need never go. No vector step changes.
 
 M4 (refinement against RFC 9293, ADR 0017, #94) is under way, in six
 slices, each its own PR into `main`. Fixes M4 finds in the engine have an
