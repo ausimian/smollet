@@ -267,6 +267,11 @@
   without an answer, so when the end of a stream was lost, the peer could have
   one duplicate ACK too few to send it again before its retransmission timer
   ran out.
+- The peer's FIN sent again is answered with an ACK every time, as RFC 9293
+  asks. smoltcp 0.14.0 answers a FIN with no data at most once a second, on a
+  timer it shares with other replies, so a peer whose first ACK was lost could
+  have to wait for another timeout. Keep-alives and other empty segments are
+  still answered at most once a second.
 - A fast retransmission sends no new data past the peer's window, as RFC
   7323 requires. smoltcp 0.14.0 sends up to an MSS of whatever is queued, so
   when less than that was in flight, three duplicate ACKs sent data the peer

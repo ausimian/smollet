@@ -167,7 +167,7 @@ def keptAt (s : Socket) (repr : TcpRepr) : Nat :=
 /-- The answer to a segment outside the window. -/
 def refusal (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr) : Outcome :=
   let s := if s.state == .timeWait then { s with timer := Timer.setForClose cx.now } else s
-  if !repr.payload.isEmpty then s.ackReply cx src dst repr
+  if repr.control == .fin || !repr.payload.isEmpty then s.ackReply cx src dst repr
   else s.challengeAckReply cx src dst repr
 
 theorem trimToWindow_eq (hs : s.synReceived = true) (hr : repr.control ≠ .rst)
@@ -177,13 +177,15 @@ theorem trimToWindow_eq (hs : s.synReceived = true) (hr : repr.control ≠ .rst)
       else .error (s.refusal cx src dst repr) := by
   obtain ⟨hc, hl, hss⟩ := ne_of_synReceived hs
   have h1 : (repr.control == .rst) = false := by simp [hr]
-  have h2 : (repr.control == .none || repr.control == .psh || repr.control == .fin) = true := by
+  have h2 : (repr.control == .fin ||
+      !repr.payload.isEmpty && (repr.control == .none || repr.control == .psh)) =
+        (repr.control == .fin || !repr.payload.isEmpty) := by
     cases hk : repr.control <;> simp_all
   unfold trimToWindow
   split
   · exact absurd ‹_› hl
   · exact absurd ‹_› hss
-  simp only [h1, h2, Bool.false_eq_true, ↓reduceIte, Bool.and_true]
+  simp only [h1, h2, Bool.false_eq_true, ↓reduceIte]
   change (if s.acceptsWindow repr = true then _ else _) = _
   by_cases hA : s.acceptsWindow repr = true
   · simp only [hA, ↓reduceIte]; rfl
@@ -407,7 +409,7 @@ theorem simulates_refusal (h : RelatedParts s t) (hs : s.synReceived = true)
       (s'.state = .synReceived → s'.sndMax ≠ s'.localSeqNo) →
       t'.receives (.ofRepr src dst repr) = true →
       t' ∈ t.arriveOther kept cx.now (.ofRepr src dst repr) → ∀ o : Outcome,
-      (o = if !repr.payload.isEmpty then s'.ackReply cx src dst repr
+      (o = if repr.control == .fin || !repr.payload.isEmpty then s'.ackReply cx src dst repr
         else s'.challengeAckReply cx src dst repr) → o.1.invariants.all (·.2) = true →
       Simulates t (processLabels cx src dst repr o.2) o.1 := by
     intro s' t' h1 h2 h3 h4 h5 h6 o ho hio

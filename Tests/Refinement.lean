@@ -813,6 +813,11 @@ def witnesses : List Witness := [
     actions := accepted ++ [seg 0 .fin 1005 (some 10001), dispatch 20,
       seg 20 .psh 1001 (some 10001) "abcd", seg 20 .fin 1005 (some 10001), dispatch 40]
     rejects := none },
+  { name := "the peer's FIN sent again is answered each time, in CLOSE-WAIT and TIME-WAIT (#171)"
+    actions := accepted ++ [seg 0 .fin 1001 (some 10001), seg 20 .fin 1001 (some 10001),
+      seg 20 .fin 1001 (some 10001), call 20 "reset"] ++ timeWait ++
+      [seg 20 .fin 1001 (some 10002), seg 20 .fin 1001 (some 10002)]
+    rejects := none },
   { name := "a second FIN after more text in CLOSE-WAIT is ignored, its ACK taken (#151)"
     actions := accepted ++ [seg 0 .fin 1001 (some 10001), sendText 0 "abc", dispatch 0,
       seg 0 .fin 1002 (some 10004) "xy"]
