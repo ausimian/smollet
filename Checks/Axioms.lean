@@ -81,6 +81,8 @@ elab "#check_smollet_axioms " headlines:ident* : command => do
   Smollet.TCP.Socket.Step.closeTimerMatchesState
   Smollet.TCP.Socket.Step.probeTimerMatchesWindow
   Smollet.TCP.Socket.Step.assembler_capacity
+  Smollet.TCP.Socket.refines
+  Smollet.TCP.Socket.refines_new
   Smollet.TCP.Socket.prepare_sendsQueuedData
   Smollet.TCP.Socket.prepare_idle
   Smollet.TCP.Socket.prepare_before_pollAt

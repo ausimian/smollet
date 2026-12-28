@@ -40,7 +40,8 @@ includes (below).
 Amended before M4's sixth slice: a SYN,ACK sent again may offer 65,535 octets
 whatever was offered before it (#150) (below).
 
-Names below marked *proposed* do not exist yet: M4's slices add them.
+Amended in M4's sixth slice: two more step invariants join, about the timers,
+and `Socket.refines` is proved (below).
 
 ## Context
 
@@ -183,11 +184,13 @@ gone, are labelled USER TIMEOUT, which the spec allows in every state, so
 the check cannot show a connection dropped that way.
 
 **The refinement is a forward simulation through a relation.** The
-headline theorem, `Socket.refines` (*proposed*), says: if `Refines s t`
+headline theorem, `Socket.refines`, says: if `Refines s t`
 and `LStep s ls s'`, then there is a `t'` with `Refines s' t'` that the
 spec reaches from `t` in one step for each of the labels `ls`, in order
 (`Spec.Steps`), and none if `ls` is empty. The
-initial socket and the initial TCB are related.
+initial socket and the initial TCB are related (`Socket.refines_new`).
+It assumes a transmit buffer of at most 2³⁰ bytes and an assembler with
+room for a range, which no step changes.
 
 `Refines` is a relation, not a function of the socket, because the spec
 keeps what the engine does not: the segments it owes (above), which the
@@ -236,7 +239,7 @@ others would take machinery no engine step could use. The module's
 documentation lists each: RFC 5961's SYN check is taken rather than RFC
 793's, a FIN that arrives after a hole is never held, our SYN
 carries no data (RFC 7413), and TIME-WAIT is never reopened by a new SYN
-(MAY-2). Narrowing only strengthens what `Socket.refines` will say, and
+(MAY-2). Narrowing only strengthens what `Socket.refines` says, and
 if the engine makes one of the other choices, slice 2's check shows it.
 
 **Relaxations are named and enabled one by one.** `Spec.Relaxation`
@@ -521,6 +524,9 @@ Slice 5 added six step invariants to the ten `Refines` held. A socket that
 breaks one of them can be related to a TCB, and SEGMENT ARRIVES then does what
 the spec does not allow. No trace from `Socket.new` reaches such a socket, and
 the invariants say so. The spec still follows 835 vector steps in each set.
+
+Slice 6 added two more for the same reason. The close timer runs only in
+TIME-WAIT and CLOSED, and the zero-window probe timer only at a zero window.
 
 **Slices**, each its own PR, as in M3:
 

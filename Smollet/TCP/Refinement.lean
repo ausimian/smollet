@@ -13,7 +13,7 @@ field is added to `Socket`.
 
 `Spec.seed` gives a TCB related to a socket, and the refinement check
 (`Tests/Refinement.lean`) starts from it. `Socket.refines`, the forward
-simulation over `Socket.LStep`, is M4's later slices.
+simulation over `Socket.LStep`, is in `Smollet.TCP.Refinement.Simulation`.
 
 The map, by the field comments of `Socket`:
 

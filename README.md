@@ -23,11 +23,11 @@ smoltcp over IPv6, the interface carries IPv6 with ICMPv6 and hop-by-hop
 headers, and the stack and the socket API take both families, dual-stack
 as Lean's own sockets are. Where smoltcp departs from the RFCs, smollet
 now follows the RFCs (ADR 0013). Refinement against RFC 9293 (milestone
-M4, ADR 0017) is under way: RFC 9293's event processing is written as an
-executable relation (`Smollet.Spec`), the vector steps are checked
-against it, but for those from sockets a test wrote to break an
-invariant, and the user calls, and every segment that arrives, are proved to
-refine it. Sending and the timers are not yet.
+M4, ADR 0017) is proved: RFC 9293's event processing is written as an
+executable relation (`Smollet.Spec`), with each departure smollet keeps a
+named relaxation, and every engine step refines it. The vector steps are
+checked against it too, but for those from sockets a test wrote to break an
+invariant.
 
 ## What is proved so far
 
@@ -59,6 +59,8 @@ refine it. Sending and the timers are not yet.
 | `Smollet.TCP.Socket.Step.passiveOpenAcked` | Every engine step keeps a passive open from sending an ACK before its SYN, and owing one after it, until the SYN is acknowledged, while what was sent fits the queue |
 | `Smollet.TCP.Socket.Step.closeTimerMatchesState`, `Step.probeTimerMatchesWindow` | Every engine step runs the close timer only in TIME-WAIT and CLOSED, and the zero-window probe timer only while the peer's window is zero |
 | `Smollet.TCP.Socket.Step.assembler_capacity` | No engine step changes how many ranges of out-of-order data the assembler can hold |
+| `Smollet.TCP.Socket.refines` | Every engine step refines RFC 9293's event processing (§3.10) with the departures smollet keeps: from a socket related to a TCB, the spec allows what the step shows, and reaches a TCB related to the next socket. For a transmit buffer of at most 2³⁰ bytes and an assembler with room for a range |
+| `Smollet.TCP.Socket.refines_new` | A new socket is related to the spec's initial TCB |
 | `Smollet.TCP.Socket.prepare_sendsQueuedData` | Every data segment `prepare` builds is the queued bytes at its sequence number, inside the peer's window but for a zero-window probe and what a fast retransmission sends again, for a transmit buffer of at most 2³⁰ bytes while both buffers are well formed |
 | `Smollet.TCP.Socket.prepare_idle` | A socket `prepare` builds no segment from builds none when asked again at the same instant, and is left as it was |
 | `Smollet.TCP.Socket.prepare_before_pollAt` | Before the instant `pollAt` gives, `prepare` builds no segment and leaves the socket as it was, while its local address is still the interface's |

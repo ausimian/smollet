@@ -90,6 +90,12 @@
   buffers of at most 2³⁰ bytes).
 - A proof that what the engine does with a segment in LISTEN and SYN-SENT
   refines the spec in the same way (`Smollet.TCP.Refinement.ArriveOpen`).
+- A proof that every step of the TCP engine refines RFC 9293's event
+  processing, with the departures smollet keeps (`Socket.refines`): the user
+  calls, a segment's arrival in every state, the timers and what is sent.
+  `Socket.refines_new` says that a new socket is where the spec starts. The
+  proof is for transmit buffers of at most 2³⁰ bytes, which `Stack.new`
+  enforces, and says that what is sent is allowed, not that it is sent.
 - A proof that every data segment the engine sends is the queued data at
   its sequence number, inside the peer's window but for zero-window probes
   and what fast retransmissions send again (for transmit buffers of at most
