@@ -192,7 +192,7 @@ def ackBelowSndNxt : Departure where
 its window is not taken. -/
 def synReceivedWindow : Departure where
   name := "SYN-RECEIVED completed without its window"
-  triage := "engine bug, to be filed"
+  triage := "engine bug, #148"
   repair c := do
     let seg ← c.arrival
     guard (c.before.state == .synReceived && SeqNum.slt seg.seq c.before.sndWl1 &&
@@ -205,7 +205,7 @@ def synReceivedWindow : Departure where
 keeps the ones held. -/
 def overlapReplaces : Departure where
   name := "overlapping text replaces the octets held"
-  triage := "the spec's reading is to be widened"
+  triage := "the spec's reading is to be widened, #149"
   repair c := do
     let seg ← c.arrival
     let held := c.tcb.held.zipIdx.map fun (x, i) =>
@@ -218,7 +218,7 @@ def overlapReplaces : Departure where
 the ACK did: its window field is not scaled, and holds at most 65,535. -/
 def synAckShrinks : Departure where
   name := "a SYN,ACK sent again offers a smaller window"
-  triage := "the spec is to allow it: the field holds no more"
+  triage := "the spec is to allow it, as the field holds no more, #150"
   repair c := do
     guard (c.tcb.rcvWnd > 65535 && c.labels.any fun l => match l.event with
       | .transmit p => p.seg.syn && p.seg.ack.isSome && p.seg.wnd == 65535
@@ -243,7 +243,7 @@ is dropped, and one half the sequence space on lies inside it and is taken.
 The window is 0: the first is to be taken, and the second dropped. -/
 def misreadPastEdge : Departure where
   name := "the window after a FIN past it is misread"
-  triage := "engine bug, to be filed"
+  triage := "engine bug, #153"
   repair c := do
     let seg ← c.arrival
     let next := c.before.rcvNxt
@@ -264,7 +264,7 @@ def misreadPastEdge : Departure where
 dropped whole, unless it starts past RCV.NXT. -/
 def secondFin : Departure where
   name := "a segment with a second FIN is dropped"
-  triage := "engine bug, to be filed; the spec is to ignore the FIN"
+  triage := "engine bug, #151; the spec is to ignore the FIN too"
   repair c := do
     let seg ← c.arrival
     let next := c.before.rcvNxt
@@ -275,7 +275,7 @@ def secondFin : Departure where
 /-- A SYN in SYN-RECEIVED is dropped, where the RFC returns to LISTEN. -/
 def synInSynReceived : Departure where
   name := "a SYN in SYN-RECEIVED is dropped"
-  triage := "engine bug, to be filed"
+  triage := "engine bug, #152"
   repair c := do
     let seg ← c.arrival
     guard (seg.syn && c.before.state == .synReceived && c.after.state == .synReceived)

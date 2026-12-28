@@ -181,15 +181,15 @@ sequence space, `prepare` with and without its segment going, and user calls.
 A step the spec rejects passes only if repairing departures the test lists
 makes the spec follow it, and each must still be found. It lists nine: #98,
 four that #94 already gives to slice 5 (the FIN just past the window, a second
-FIN, the FIN in TIME-WAIT, and the SYN in SYN-RECEIVED), and four that only
-these traces showed:
+FIN (#151), the FIN in TIME-WAIT, and the SYN in SYN-RECEIVED (#152)), and
+four that only these traces showed:
 
-- the segment that completes SYN-RECEIVED does not always give its window;
+- the segment that completes SYN-RECEIVED does not always give its window (#148);
 - text that overlaps octets held out of order replaces them, where the spec
-  keeps the ones held;
-- a SYN,ACK sent again after an ACK with a scaled window offers less;
+  keeps the ones held (#149);
+- a SYN,ACK sent again after an ACK with a scaled window offers less (#150);
 - after a FIN just past the window, and until the next ACK goes, the window
-  of 0 is taken for one with room.
+  of 0 is taken for one with room (#153).
 
 All but the SYN,ACK, which `dispatch` sends, make slice 5's theorem false of
 the engine and the spec as they stand, #98 among them: most of its ACKs are
