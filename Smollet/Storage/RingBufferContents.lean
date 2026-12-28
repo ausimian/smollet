@@ -6,9 +6,10 @@ import Smollet.Storage.RingBufferWellFormed
 
 The queued bytes (`RingBuffer.contents`) as a list, and what enqueuing and
 dequeuing do to it: enqueuing appends, dequeuing takes from the front, and
-the free space past the queue is left as it was. The refinement proofs
-(`Smollet.TCP.Refinement`) need them; the step invariants are about lengths
-alone.
+the free space past the queue is left as it was. Text that arrives out of
+order is written into that free space, and queued once nothing before it is
+missing. The refinement proofs (`Smollet.TCP.Refinement`) need these lemmas; the
+step invariants are about lengths alone.
 
 Every lemma goes through storage read as a list, byte by byte: queued byte
 `i` is at `getIdx i` (`getElem?_contents`).
@@ -299,6 +300,189 @@ theorem contents_enqueueSlice {b : RingBuffer} (h : b.wellFormed) (data : ByteAr
   simp only [enqueueSlice]
   rw [contents_enqueueMany (wellFormed_enqueueMany h _), contents_enqueueMany h, List.append_assoc,
     List.take_add, ByteArray.bytes_extract, List.take_of_length_le (i := data.size) (by simp)]
+
+/-! ## The free space
+
+`writeUnallocated` writes past the queue without queuing, and
+`enqueueUnallocated` then queues from the front of what was written. -/
+
+/-- Free byte `o` is at storage index `getIdx (len + o)`. -/
+theorem head?_getUnallocated {b : RingBuffer} {o : Nat} (ho : o < b.window) :
+    (b.getUnallocated o 1).toList.head? = b.storage.bytes[b.getIdx (b.len + o)]? := by
+  simp only [window] at ho
+  have hi := b.getIdx_lt (b.len + o) (by omega)
+  simp only [ByteArray.toList_eq_bytes, getUnallocated, unallocatedRange, window,
+    show ¬ o > b.capacity - b.len by omega, ↓reduceIte,
+    show min (min 1 (b.capacity - b.len - o)) (b.capacity - b.getIdx (b.len + o)) = 1 by omega,
+    ByteArray.bytes_extract]
+  rw [List.head?_drop, List.getElem?_take, ite_eq_left (by omega)]
+
+/-- Copying one contiguous piece of data into storage, from index `start`
+past `readAt`, writes those bytes and leaves the others. -/
+theorem getElem?_copySlice {b : RingBuffer} (h : b.wellFormed) {data : ByteArray}
+    {off start n k : Nat} (hn : start + n ≤ b.capacity) (he : b.getIdx start + n ≤ b.capacity)
+    (hd : off + n ≤ data.size) (hk : k < b.capacity) :
+    (data.copySlice off b.storage (b.getIdx start) n).bytes[b.getIdx k]? =
+      if start ≤ k ∧ k < start + n then data.bytes[off + (k - start)]?
+      else b.storage.bytes[b.getIdx k]? := by
+  have h0 : b.capacity ≠ 0 := by omega
+  have hr := ((wellFormed_iff b).mp h).2.2 h0
+  have hs := getIdx_eq h (show start ≤ b.capacity by omega) h0
+  have hki := getIdx_eq h (show k ≤ b.capacity by omega) h0
+  have hL : b.storage.bytes.length = b.capacity := by simp [capacity]
+  have hD : data.bytes.length = data.size := by simp
+  rw [ByteArray.bytes_copySlice (by simpa only [capacity] using he) hd]
+  generalize b.getIdx start = x at *
+  generalize b.getIdx k = y at *
+  simp only [List.getElem?_append, List.length_append, List.length_take, List.length_drop, hL, hD,
+    List.getElem?_take, List.getElem?_drop]
+  by_cases hc : start ≤ k ∧ k < start + n
+  · have hy : y = x + (k - start) := by split at hs <;> split at hki <;> omega
+    rw [ite_eq_left hc, ite_eq_left (by omega), ite_eq_right (by omega), ite_eq_left (by omega)]
+    congr 1; omega
+  · have hy : y < x ∨ x + n ≤ y := by split at hs <;> split at hki <;> omega
+    rw [ite_eq_right hc]
+    rcases hy with hy | hy
+    · rw [ite_eq_left (by omega), ite_eq_left (by omega), ite_eq_left (by omega)]
+    · rw [ite_eq_right (by omega)]
+      congr 1; omega
+
+theorem getIdx_writeUnallocated (b : RingBuffer) (offset : Nat) (data : ByteArray) (i : Nat) :
+    (b.writeUnallocated offset data).1.getIdx i = b.getIdx i := by
+  simp only [getIdx, capacity_writeUnallocated]
+  rfl
+
+theorem window_writeUnallocated (b : RingBuffer) (offset : Nat) (data : ByteArray) :
+    (b.writeUnallocated offset data).1.window = b.window := by
+  simp only [window, capacity_writeUnallocated, len_writeUnallocated]
+
+/-- What storage holds after `writeUnallocated`, if all of the data fits. The
+free space may wrap at the end of storage, and the data is then written in two
+pieces. -/
+theorem getElem?_writeUnallocated {b : RingBuffer} (h : b.wellFormed) {offset k : Nat}
+    {data : ByteArray} (hfit : offset + data.size ≤ b.window) (hk : k < b.capacity) :
+    (b.writeUnallocated offset data).1.storage.bytes[b.getIdx k]? =
+      if b.len + offset ≤ k ∧ k < b.len + offset + data.size then
+        data.bytes[k - (b.len + offset)]?
+      else b.storage.bytes[b.getIdx k]? := by
+  have hlen := len_le_capacity h
+  have h0 : b.capacity ≠ 0 := by omega
+  have hr := ((wellFormed_iff b).mp h).2.2 h0
+  have hw : b.window = b.capacity - b.len := rfl
+  have hx := b.getIdx_lt (b.len + offset) h0
+  -- The first piece runs to the end of the data or of storage.
+  have hr₁ : b.unallocatedRange offset data.size =
+      (b.getIdx (b.len + offset), min data.size (b.capacity - b.getIdx (b.len + offset))) := by
+    simp only [unallocatedRange, show ¬ offset > b.window by omega, ↓reduceIte]
+    congr 1; omega
+  generalize hn₁ : min data.size (b.capacity - b.getIdx (b.len + offset)) = n₁ at hr₁
+  generalize hb₁ : ({ b with
+    storage := data.copySlice 0 b.storage (b.getIdx (b.len + offset)) n₁ } : RingBuffer) = b₁
+  have hc₁ : b₁.capacity = b.capacity := by
+    subst hb₁; exact size_copy (by simp only [capacity] at hn₁ hx; omega)
+  have hl₁ : b₁.len = b.len := by subst hb₁; rfl
+  have hg₁ (i : Nat) : b₁.getIdx i = b.getIdx i := by
+    simp only [getIdx, hc₁]; subst hb₁; rfl
+  have hw₁ : b₁.wellFormed := by
+    rw [wellFormed_iff] at h ⊢
+    rw [hc₁]; subst hb₁; exact h
+  have hs₁ := getElem?_copySlice h (data := data) (off := 0) (start := b.len + offset) (n := n₁)
+    (by omega) (by omega) (by omega) hk
+  -- The second starts at the front of storage, if there is one.
+  have hr₂ : b₁.unallocatedRange (offset + n₁) (data.size - n₁) =
+      (b.getIdx (b.len + offset + n₁), data.size - n₁) := by
+    have hwin : b₁.window = b.window := by simp only [window, hc₁, hl₁]
+    simp only [unallocatedRange, hwin, hg₁, hl₁, hc₁, show ¬ offset + n₁ > b.window by omega,
+      ↓reduceIte, ← Nat.add_assoc]
+    congr 1
+    by_cases hz : data.size = n₁
+    · omega
+    · have h₁ := getIdx_eq h (show b.len + offset ≤ b.capacity by omega) h0
+      have h₂ := getIdx_eq h (show b.len + offset + n₁ ≤ b.capacity by omega) h0
+      split at h₁ <;> split at h₂ <;> omega
+  have hs₂ := getElem?_copySlice hw₁ (data := data) (off := n₁) (start := b.len + offset + n₁)
+    (n := data.size - n₁) (by omega)
+    (by
+      have := b₁.unallocatedRange_le (offset + n₁) (data.size - n₁)
+      rw [hr₂] at this
+      rwa [hg₁])
+    (by omega) (hc₁ ▸ hk)
+  have hst : (b.writeUnallocated offset data).1.storage =
+      data.copySlice n₁ b₁.storage (b₁.getIdx (b.len + offset + n₁)) (data.size - n₁) := by
+    simp only [writeUnallocated, hr₁, hb₁, hr₂, hg₁]
+    rw [← hb₁]
+  rw [hst, ← hg₁ k, hs₂, hg₁]
+  have hst₁ : b₁.storage = data.copySlice 0 b.storage (b.getIdx (b.len + offset)) n₁ := by
+    subst hb₁; rfl
+  rw [hst₁, hs₁]
+  by_cases hc : b.len + offset + n₁ ≤ k ∧ k < b.len + offset + data.size
+  · rw [ite_eq_left (by omega), ite_eq_left (by omega)]
+    congr 1; omega
+  · rw [ite_eq_right (by omega)]
+    by_cases hc' : b.len + offset ≤ k ∧ k < b.len + offset + n₁
+    · rw [ite_eq_left hc', ite_eq_left (by omega), Nat.zero_add]
+    · rw [ite_eq_right hc', ite_eq_right (by omega)]
+
+/-- `writeUnallocated` queues nothing. -/
+theorem contents_writeUnallocated {b : RingBuffer} (h : b.wellFormed) {offset : Nat}
+    {data : ByteArray} (hfit : offset + data.size ≤ b.window) :
+    (b.writeUnallocated offset data).1.contents.bytes = b.contents.bytes := by
+  have hlen := len_le_capacity h
+  apply List.ext_getElem?
+  intro i
+  rw [getElem?_contents (wellFormed_writeUnallocated h _ _), getElem?_contents h,
+    len_writeUnallocated, getIdx_writeUnallocated]
+  split
+  · rw [getElem?_writeUnallocated h hfit (by omega), ite_eq_right (by omega)]
+  · rfl
+
+/-- `writeUnallocated` puts the data at its offset in the free space, and
+leaves the rest of it. -/
+theorem getUnallocated_writeUnallocated {b : RingBuffer} (h : b.wellFormed) {offset o : Nat}
+    {data : ByteArray} (hfit : offset + data.size ≤ b.window) (ho : o < b.window) :
+    ((b.writeUnallocated offset data).1.getUnallocated o 1).toList.head? =
+      if offset ≤ o ∧ o < offset + data.size then data.bytes[o - offset]?
+      else (b.getUnallocated o 1).toList.head? := by
+  have ho' := ho
+  simp only [window] at ho'
+  rw [head?_getUnallocated (by rwa [window_writeUnallocated]), head?_getUnallocated ho,
+    len_writeUnallocated, getIdx_writeUnallocated, getElem?_writeUnallocated h hfit (by omega)]
+  by_cases hc : offset ≤ o ∧ o < offset + data.size
+  · rw [ite_eq_left (by omega), ite_eq_left hc]
+    congr 1; omega
+  · rw [ite_eq_right (by omega), ite_eq_right hc]
+
+/-- `enqueueUnallocated` queues the first bytes of the free space. -/
+theorem contents_enqueueUnallocated {b : RingBuffer} (h : b.wellFormed) {n : Nat}
+    (hn : n ≤ b.window) :
+    ∃ bs : List UInt8, (b.enqueueUnallocated n).contents.bytes = b.contents.bytes ++ bs ∧
+      bs.length = n ∧ ∀ o < n, bs[o]? = (b.getUnallocated o 1).toList.head? := by
+  have h' := wellFormed_enqueueUnallocated h n
+  have hl : (b.enqueueUnallocated n).len = b.len + n := by rw [len_enqueueUnallocated]; omega
+  have hget (i : Nat) : (b.enqueueUnallocated n).contents.bytes[i]? =
+      if i < b.len + n then b.storage.bytes[b.getIdx i]? else none := by
+    rw [getElem?_contents h', hl]; rfl
+  refine ⟨(b.enqueueUnallocated n).contents.bytes.drop b.len, ?_, ?_, fun o ho => ?_⟩
+  · apply List.ext_getElem?
+    intro i
+    rw [List.getElem?_append, length_contents h, getElem?_contents h, hget]
+    by_cases hi : i < b.len
+    · rw [ite_eq_left hi, ite_eq_left hi, ite_eq_left (by omega)]
+    · rw [ite_eq_right hi, List.getElem?_drop, hget, show b.len + (i - b.len) = i by omega]
+  · rw [List.length_drop, length_contents h', hl]; omega
+  · rw [List.getElem?_drop, hget, ite_eq_left (by omega), head?_getUnallocated (by omega)]
+
+/-- Once `n` free bytes are queued, the free space starts `n` further on. -/
+theorem getUnallocated_enqueueUnallocated {b : RingBuffer} {n o : Nat}
+    (ho : o + n < b.window) :
+    ((b.enqueueUnallocated n).getUnallocated o 1).toList.head? =
+      (b.getUnallocated (o + n) 1).toList.head? := by
+  have hl : (b.enqueueUnallocated n).len = b.len + n := by rw [len_enqueueUnallocated]; omega
+  have hw : (b.enqueueUnallocated n).window = b.window - n := by
+    simp only [window, capacity_enqueueUnallocated, hl]; omega
+  rw [head?_getUnallocated (by omega), head?_getUnallocated ho, hl,
+    show b.len + n + o = b.len + (o + n) by omega]
+  rfl
 
 end RingBuffer
 
