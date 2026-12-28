@@ -205,6 +205,13 @@ theorem sub_one (a : SeqNum) : a.sub 1 = a.add (2 ^ 32 - 1) := by
   simp only [UInt32.toNat_sub, UInt32.toNat_add, UInt32.toNat_ofNat']
   omega
 
+theorem sub_eq (a : SeqNum) {n : Nat} (h : n ≤ 2 ^ 32) : a.sub n = a.add (2 ^ 32 - n) := by
+  cases a
+  simp only [sub, add, mk.injEq]
+  apply UInt32.toNat_inj.mp
+  simp only [UInt32.toNat_sub, UInt32.toNat_add, UInt32.toNat_ofNat']
+  omega
+
 theorem add_zero (a : SeqNum) : a.add 0 = a := by
   cases a; simp [add]
 

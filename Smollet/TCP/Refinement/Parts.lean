@@ -24,8 +24,10 @@ namespace Smollet.TCP.Socket
 
 open Smollet.Storage
 
-/-- `Socket.related`, each part a proposition. -/
-structure RelatedParts (s : Socket) (t : Spec.Tcb) : Prop where
+/-- `Socket.related` but for the invariants, each part a proposition. A phase
+of `process` leaves a socket this holds of, though only a whole step is known to
+keep the invariants (`Step.invariants`). -/
+structure Linked (s : Socket) (t : Spec.Tcb) : Prop where
   state : t.state = s.state.toSpec
   closeQueued : s.state ≠ .closed →
     t.closeQueued = s.closeQueued ∧ (s.closeQueued = true → s.state = .synReceived)
@@ -65,6 +67,9 @@ structure RelatedParts (s : Socket) (t : Spec.Tcb) : Prop where
     | .close e => t.timeWaitFrom + Spec.msl * 2 ≤ e
     | _ => False
   owed : ∀ p ∈ s.abortReset, p ∈ t.owed
+
+/-- `Socket.related`, each part a proposition. -/
+structure RelatedParts (s : Socket) (t : Spec.Tcb) : Prop extends Linked s t where
   invariants : s.invariants.all (·.2) = true
 
 theorem refines_iff {s : Socket} {t : Spec.Tcb} : s.Refines t ↔ RelatedParts s t := by
@@ -76,10 +81,11 @@ theorem refines_iff {s : Socket} {t : Spec.Tcb} : s.Refines t ↔ RelatedParts s
   constructor
   · rintro ⟨⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19,
       h20, h21, h22⟩, h23⟩
+    refine { toLinked := ?_, invariants := h23 }
     constructor <;>
       simp_all [ByteArray.toList_eq_bytes, RingBuffer.isEmpty] <;> grind
-  · intro ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19,
-      h20, h21, h22, h23, h24, h25⟩
+  · intro ⟨⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19,
+      h20, h21, h22, h23, h24⟩, h25⟩
     refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩,
       h25⟩ <;> simp_all [ByteArray.toList_eq_bytes, RingBuffer.isEmpty] <;>
       first | grind | (cases hw : s.remoteWinScale <;> simp_all <;> grind)

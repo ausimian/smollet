@@ -133,6 +133,7 @@ theorem relatedParts_closed (hs : s'.state = .closed) (hst : t.state = .closed)
     (hw : t.sndWnd = none) (hr : t.received = s'.rxBuffer.contents.bytes)
     (ho : ∀ p ∈ s'.abortReset, p ∈ t.owed) (hi : s'.invariants.all (·.2) = true) :
     RelatedParts s' t := by
+  refine { toLinked := ?_, invariants := hi }
   constructor <;> simp_all [State.toSpec, synReceived]
 
 /-! ## OPEN (§3.10.1) -/
@@ -150,6 +151,7 @@ theorem refines_listen {ep : ListenEndpoint} (hcap : s.txBuffer.capacity ≤ 2 ^
   have hi := (LStep.listen (now := now) hl).invariants hcap hr.invariants
   obtain ⟨hp, rfl⟩ := listen_ok hl
   refine .of_step ?_ (Spec.step_openPassive (by rw [hr.state, hc]; rfl))
+  refine { toLinked := ?_, invariants := hi }
   constructor <;>
     simp_all [Tcb.listening, State.toSpec, Socket.reset, synAcked, synReceived, localSocket,
       origin, abortReset, heldOctets_of_empty, Assembler.clear, RingBuffer.len_clear]
@@ -190,6 +192,7 @@ theorem refines_connect {cx : Context} {remote : Endpoint} {localEp : ListenEndp
   obtain ⟨addr, rfl⟩ := connect_ok hl
   simp only [connectLabel, hu, localEndpoint, Option.map_some, Option.getD_some]
   refine .of_step ?_ (Spec.step_openActive (by rw [hr.state, hc]; rfl))
+  refine { toLinked := ?_, invariants := hi }
   constructor <;>
     simp_all [State.toSpec, Socket.reset, synAcked, synReceived, localSocket, origin, rcvNxt, rcvWnd,
       abortReset, heldOctets_of_empty, Assembler.clear, RingBuffer.len_clear, SeqNum.sle_refl,

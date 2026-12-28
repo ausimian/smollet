@@ -55,3 +55,9 @@ import Smollet.TCP.Refinement.Parts
 import Smollet.TCP.Refinement.Text
 import Smollet.TCP.Refinement.Calls
 import Smollet.TCP.Refinement.ArriveOpen
+import Smollet.TCP.Refinement.Reply
+import Smollet.TCP.Refinement.Window
+import Smollet.TCP.Refinement.Ack
+import Smollet.TCP.Refinement.Taken
+import Smollet.TCP.Refinement.Dropped
+import Smollet.TCP.Refinement.ArriveConnected
