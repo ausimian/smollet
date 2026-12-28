@@ -263,6 +263,28 @@ def scaling : TestM Unit := do
   check "scaling: none unless our SYN,ACK offered it"
     ((scaled (some 2) none 1000).any fun t => t.sndShift == 0 && t.rcvShift == 0)
 
+/-- The window field of a SYN,ACK is not scaled, so it holds at most 65,535.
+One sent again may offer that much after an ACK with a scaled window offered
+more (#150). -/
+def synAckWindow : TestM Unit := do
+  let synAck (wnd : UInt16) := l0 (sending
+    { seq := sq 5000, ack := some (sq 1001), syn := true, wnd, wscale := some 2 })
+  let ack (wnd : UInt16) := l0 (sending { seq := sq 5001, ack := some (sq 1001), wnd })
+  -- In SYN-RECEIVED, after a passive open whose SYN offers window scaling.
+  let after (sent : List Label) := walk [] {} ([l0 (.openPassive { port := 80 } (.ok ())),
+    l0 (.arrive { src := rep, dst := lep, seg := { seq := sq 1000, syn := true, wnd := 1000,
+                                                    wscale := some 0 } } (sq 5000))] ++ sent)
+  let windows (sent : List Label) (l : Label) :=
+    (after sent).map fun t => (next [] t l).map (·.rcvWnd)
+  let scaled := [synAck 65535, ack 17500]
+  checkEq "SYN,ACK window: an ACK offers 70,000" ((after scaled).map (·.rcvWnd)) (some 70000)
+  checkEq "SYN,ACK window: 65,535 is allowed after it, the edge kept"
+    (windows scaled (synAck 65535)) (some [70000])
+  checkEq "SYN,ACK window: less than 65,535 is not" (windows scaled (synAck 65534)) (some [])
+  checkEq "SYN,ACK window: an ACK may not offer so little" (windows scaled (ack 16383)) (some [])
+  checkEq "SYN,ACK window: less than the SYN,ACK before it is not allowed"
+    (windows [synAck 1000] (synAck 999)) (some [])
+
 def closing : TestM Unit := do
   let fw1 := (walk [] established [l0 (.close (.ok ()))]).getD {}
   checkEq "close: FIN-WAIT-1" fw1.state .finWait1
@@ -596,6 +618,7 @@ def suite : TestM Unit := do
   sendData
   receiveData
   scaling
+  synAckWindow
   closing
   rfc5961
   relaxations

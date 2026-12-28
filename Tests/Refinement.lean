@@ -626,6 +626,13 @@ def witnesses : List Witness := [
     actions := [connect, dispatch 0, recvSlice 0 3]
     rejects := some (2, "refuses RECEIVE, error connection illegal in SYN-SENT")
     relaxes := some .callsRefusedBeforeEstablished },
+  { name := "a SYN,ACK sent again offers 65,535 after an ACK with a scaled window offers more (#150)"
+    engine := engine 70000
+    -- The ACK's edge still stands, so the text past the SYN,ACK's is taken.
+    actions := [listen, seg 0 .syn 1000 none (wscale := some 0), dispatch 0,
+      seg 10 .none 900000 (some 10001), dispatch 1100, seg 1200 .none 1001 (some 10001),
+      seg 1200 .none 70000 (some 10001) "abc"]
+    rejects := none },
   { name := "check order: in SYN-RECEIVED, a bad ACK out of the window draws an RST (ADR 0019)"
     actions := [listen, seg 0 .syn 1000 none, dispatch 0, seg 0 .none 900000 (some 5)]
     rejects := some (3, "refuses send RST in SYN-RECEIVED, none owed")

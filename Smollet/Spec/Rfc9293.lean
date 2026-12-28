@@ -126,7 +126,10 @@ the clause. The main ones:
   sent by the receiver". A segment advertising a smaller window does not
   move the edge left; SHLD-14 allows it only when window scaling's
   granularity forces it (RFC 7323 §2.4), less than 2 ^ Rcv.Wind.Shift
-  octets short of the edge.
+  octets short of the edge. A SYN,ACK sent again is the exception. Its window
+  field "MUST NOT be scaled" (RFC 7323 §2.2), so it holds at most 65,535, and
+  an ACK sent before it may have offered more. So a SYN,ACK may always offer
+  65,535.
 - **The window scale offered.** RFC 7323 §2.1: "hence the window scale is
   fixed in each direction when a connection is opened". The peer may take
   any copy of our SYN. So a SYN sent again offers what the first did,
@@ -760,7 +763,9 @@ def emitSyn (t : Tcb) (seg : Seg) : List Tcb :=
 /-- Our SYN,ACK, `<SEQ=ISS><ACK=RCV.NXT><CTL=SYN,ACK>`, while our SYN is
 unacknowledged (§3.10.7.2, §3.10.7.3). It may carry a window-scale option
 only if the peer's SYN did (RFC 7323 §1.3), and then the same one as every
-SYN of ours before it (the module's note). Its window goes unscaled. -/
+SYN of ours before it (the module's note). Its window goes unscaled, so it
+may offer 65,535, the most the field holds, whatever was offered before.
+RCV.WND keeps the furthest edge, as in `advertise`. -/
 def emitSynAck (t : Tcb) (seg : Seg) : List Tcb :=
   let first := t.sndNxt == t.iss
   let scaleOk := if t.peerScale.isSome then first || seg.wscale.map (·.toNat) == t.ourScale
@@ -769,7 +774,8 @@ def emitSynAck (t : Tcb) (seg : Seg) : List Tcb :=
       seg.text.isEmpty && seg.wscale.all (· ≤ 14) && scaleOk then
     let t := { t with sndNxt := t.iss.add 1 }
     let t := if t.peerScale.isSome then { t with ourScale := seg.wscale.map (·.toNat) } else t
-    (t.advertise seg.wnd.toNat 1).toList
+    if seg.wnd.toNat == 65535 then [{ t with rcvWnd := max t.rcvWnd 65535 }]
+    else (t.advertise seg.wnd.toNat 1).toList
   else []
 
 /-- Any other segment: it acknowledges RCV.NXT, carries no SYN and no MSS
