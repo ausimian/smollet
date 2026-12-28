@@ -404,13 +404,19 @@ def transition (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr)
       timer := Timer.setForIdle cx.now s.keepAlive }
   -- A close queued in SYN-RECEIVED is carried out once our SYN is
   -- acknowledged (#35).
+  --
+  -- RFC 9293 (3.10.7.4) takes the window of the segment that acknowledges our
+  -- SYN with no test of SND.WL1 and SND.WL2, even if it starts before the
+  -- peer's SYN (#148). They are set here so that `windowFresh` allows it, as
+  -- its ACK is ISS + 1 (`checkAck`), and `takeAck` then takes all three.
   | .synReceived, .none =>
     pure { s with state := if s.closeQueued then .finWait1 else .established,
-                  closeQueued := false }
+                  closeQueued := false, sndWl1 := repr.seqNumber, sndWl2 := s.localSeqNo }
   -- RFC 793's "SEGMENT ARRIVES" steps 7 and 8 allow a FIN here.
   | .synReceived, .fin =>
     pure { finReceived s with state := if s.closeQueued then .lastAck else .closeWait,
-                              closeQueued := false }
+                              closeQueued := false, sndWl1 := repr.seqNumber,
+                              sndWl2 := s.localSeqNo }
   -- SYN|ACK completes our open; a bare SYN is a simultaneous open.
   -- smoltcp records the peer's SYN as the last ACK sent, so that an ACK is
   -- owed (`ackToTransmit`). Our SYN's window, unscaled, runs from the byte
@@ -455,9 +461,11 @@ smoltcp takes every acceptable segment's window (#86).
 A SYN's window is always taken. In SYN-SENT that is the RFC's: RFC 1122
 §4.2.2.20 (c) sets SND.WND, SND.WL1 and SND.WL2 from a SYN|ACK, which RFC
 9293 left out, and RFC 9293 sets them from a bare SYN. In LISTEN no RFC sets
-them, and taking the SYN's window there is smoltcp's, kept. The ACK that
-completes SYN-RECEIVED comes after the peer's SYN, so it passes and sets
-all three, as RFC 9293 and RFC 1122 §4.2.2.20 (f) ask.
+them, and taking the SYN's window there is smoltcp's, kept.
+
+The window of the segment that completes SYN-RECEIVED is always taken too, as
+RFC 9293 and RFC 1122 §4.2.2.20 (f) ask: `transition` sets SND.WL1 and SND.WL2
+so that it passes, wherever it starts (#148).
 
 SND.WL2 is never above SND.UNA, so the SND.WL2 test passes whenever
 SND.UNA =< SEG.ACK does; it is kept as the RFC states it. -/

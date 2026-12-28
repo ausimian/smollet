@@ -163,10 +163,10 @@ TCB. The other 162 start from a socket a test broke, which `Refines`, as
 it includes the invariants, relates to no TCB; they are skipped, as the
 invariant check counts them. Engine traces from `Socket.new` witness the
 departures no vector shows. Eight are kept as relaxations (ADR 0019 to
-ADR 0026), and twenty are fixed (#98, #99, #100, #102, #103, #105,
+ADR 0026), and twenty-one are fixed (#98, #99, #100, #102, #103, #105,
 #106, #107, #112, #113, #115, #116, #119, #120, #128, #129, #130, #134,
-#140, #152). The rest of the departures the test lists are neither relaxations
-nor fixed until #94 settles them.
+#140, #148, #152). The rest of the departures the test lists are neither
+relaxations nor fixed until #94 settles them.
 
 The check is weaker than a proof. Of the steps followed, 242
 in each set show no label, and most runs between seeds are a step or
@@ -177,11 +177,10 @@ none. `Tests/Refinement.lean` labels the vector steps by hand, as
 same on every run, from `Socket.new` through segments near the edges of the
 sequence space, `prepare` with and without its segment going, and user calls.
 A step the spec rejects passes only if repairing departures the test lists
-makes the spec follow it, and each must still be found. It lists seven:
+makes the spec follow it, and each must still be found. It lists six:
 three that #94 already gives to slice 5 (the FIN just past the window, a second
-FIN (#151), and the FIN in TIME-WAIT), and four that only these traces showed:
+FIN (#151), and the FIN in TIME-WAIT), and three that only these traces showed:
 
-- the segment that completes SYN-RECEIVED does not always give its window (#148);
 - text that overlaps octets held out of order replaces them, where the spec
   keeps the ones held (#149);
 - a SYN,ACK sent again after an ACK with a scaled window offers less (#150);
