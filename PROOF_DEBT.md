@@ -175,6 +175,27 @@ in each set show no label, and most runs between seeds are a step or
 none. `Tests/Refinement.lean` labels the vector steps by hand, as
 `Socket.LStep` labels them, which nothing but inspection ties together.
 
+`Tests/Random.lean` follows made-up traces as well, 9600 of them and the
+same on every run, from `Socket.new` through segments near the edges of the
+sequence space, `prepare` with and without its segment going, and user calls.
+A step the spec rejects passes only if repairing departures the test lists
+makes the spec follow it, and each must still be found. It lists nine: #98,
+four that #94 already gives to slice 5 (the FIN just past the window, a second
+FIN, the FIN in TIME-WAIT, and the SYN in SYN-RECEIVED), and four that only
+these traces showed:
+
+- the segment that completes SYN-RECEIVED does not always give its window;
+- text that overlaps octets held out of order replaces them, where the spec
+  keeps the ones held;
+- a SYN,ACK sent again after an ACK with a scaled window offers less;
+- after a FIN just past the window, and until the next ACK goes, the window
+  of 0 is taken for one with room.
+
+All but the SYN,ACK, which `dispatch` sends, make slice 5's theorem false of
+the engine and the spec as they stand, #98 among them: most of its ACKs are
+replies `process` sends. They are to be settled before its proof. The traces
+carry no timestamps or SACK, use IPv4 alone and leave congestion control off.
+
 The proof will inherit `Step.lean`'s claim, made by inspection, that its
 steps are the only ways the interface and the socket API change a socket.
 

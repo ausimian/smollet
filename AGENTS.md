@@ -377,7 +377,13 @@ on an `m4` branch, merged in #126 and since deleted.
    slice 5 needs to leave SYN-RECEIVED. Slice 6 has to re-establish the
    last when our SYN goes, which `emitSyn` and `emitSynAck` allow.
 
-Next: slice 5, SEGMENT ARRIVES in the other states.
+`Tests/Random.lean` follows made-up traces through the spec, and lists each
+departure not settled yet with a repair that explains it. A fix, or a new
+relaxation, removes its entry there. Run it at length before beginning a
+proof: `SMOLLET_RANDOM=20 lake test`.
+
+Next: settle those departures, #98 among them, then slice 5, SEGMENT ARRIVES
+in the other states. Its theorem is false until they are.
 
 Update this section when a slice or milestone merges.
 
