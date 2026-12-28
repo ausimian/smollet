@@ -8,6 +8,10 @@ Accepted. Keeps a departure from RFC 9293 §3.10.7.4 for good, under ADR
 the engine now returns to LISTEN on a SYN in the window with a good ACK or
 none, so of the three cases left open below, the first is settled.
 
+Amended 2026-12-28 (#170): the other two are settled too. A segment outside
+the window with no ACK field still draws no ACK, which is kept for good. In
+TIME-WAIT, the spec now allows what the engine does (#163).
+
 ## Context
 
 `Socket.processPhases` runs `checkAck` before `trimToWindow`, as smoltcp
@@ -60,22 +64,53 @@ lists it as a relaxation rather than a bug.
 
 This ADR keeps the order for an unacceptable ACK in SYN-RECEIVED alone.
 In the synchronized states a segment out of the window with an ACK past
-SND.NXT draws an ACK either way, but the order shows in three other ways,
-which this ADR does not keep:
+SND.NXT draws an ACK either way, but the order shows in three other ways.
+This ADR first left all three open, and each is now settled:
 
 - In SYN-RECEIVED, a SYN in the window with no ACK is dropped for want
   of one (`checkAck`), where the fourth step returns the connection to
   LISTEN. The same SYN with our SYN's ACK is dropped too, by
   `transition`. Fixed since (#152).
 - A segment out of the window that has no ACK is dropped with no ACK,
-  where the first step sends one. So was one whose ACK is below SND.UNA,
-  until #99.
+  where the first step sends one. Kept (#170), for the reasons below. So
+  was one whose ACK is below SND.UNA, until #99.
 - In TIME-WAIT, the peer's FIN sent again with no ACK, with one past
   SND.NXT, or with one more than MAX.SND.WND below SND.UNA, is dropped by
   `checkAck` and does not restart the time-wait timer, where the first
-  step drops it and the spec restarts the timer.
+  step drops it and the spec restarted the timer. Settled since (#163):
+  the spec lets the timer restart or not. RFC 9293 gives "restart the 2
+  MSL timeout" no requirement ID, and TIME-WAIT lasts 2×MSL (MUST-13)
+  either way (ADR 0017).
 
-`Tests/Refinement.lean` witnesses each case, and #94 is to settle them.
+`Tests/Refinement.lean` has traces of the first and the third. It cannot
+show the second: the spec is about safety, so an ACK owed need never go.
+
+### A segment outside the window with no ACK field
+
+**Keep dropping it with no answer** (#170), in SYN-RECEIVED and in the
+synchronized states. This is about a segment that is neither a SYN nor an
+RST. An RST never draws an ACK for being outside the window.
+
+- **A conforming peer does not send one.** RFC 9293 §3.1 says of the ACK
+  field: "Once a connection is established, this is always sent." That
+  covers the synchronized states. In SYN-RECEIVED our side is not
+  established yet, so it needs its own reason. Until the peer has our SYN,
+  it has only its own SYN to send without an ACK. Once it has our SYN,
+  everything it sends acknowledges it.
+- **The RFC does not require the answer.** The "should" in §3.10.7.4's
+  first step is in lower case and has no requirement ID. Inside the window
+  the same segment draws nothing by the RFC either: "if the ACK bit is
+  off, drop the segment and return" (fifth step).
+- **smoltcp does the same.** ADR 0013 keeps its choice where the RFCs
+  leave one open.
+
+A SYN with no ACK is not dropped this way:
+
+- In the synchronized states it draws a challenge ACK, wherever it lies
+  (#147).
+- In SYN-RECEIVED, one outside the window draws a challenge ACK (#152).
+  While our SYN,ACK is still to go it draws nothing, as the SYN,ACK is
+  about to answer it.
 
 ## Consequences
 
