@@ -43,8 +43,7 @@ structure RelatedParts (s : Socket) (t : Spec.Tcb) : Prop where
     | none => s.state = .closed ∨ s.state = .listen ∨ s.synAcked = false
   maxSndWnd : s.state ≠ .closed → s.state ≠ .listen → t.maxSndWnd = s.maxSndWnd
   rcvNxt : s.state ≠ .closed → s.state ≠ .listen → t.rcvNxt = s.rcvNxt
-  rcvWnd : s.state ≠ .closed → s.state ≠ .listen → t.rcvWnd = s.rcvWnd ∧
-    (s.state = .synSent ∨ s.remoteLastAck = none ∨ SeqNum.sle s.rcvNxt s.advertisedEdge = true)
+  rcvWnd : s.state ≠ .closed → s.state ≠ .listen → t.rcvWnd = s.rcvWnd
   rcvWndListen : s.state = .listen → t.rcvWnd = 0
   received : t.received = s.rxBuffer.contents.bytes
   receivedEarly : s.state = .listen ∨ s.state = .synReceived → s.rxBuffer.len = 0

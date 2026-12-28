@@ -493,6 +493,29 @@ def ackBeforeProbe : TestM Unit := do
   check "ACK before what is outstanding: not before our SYN"
     (!ack kept { synAckSent with sndWnd := some 0 } 5000)
 
+/-- `finPastWindow` (ADR 0027): a FIN just past a window of `wnd`, which starts
+at 1001. -/
+def finPastWindow : TestM Unit := do
+  let strict := kept.erase .finPastWindow
+  -- The state, RCV.NXT and RCV.WND after a FIN that follows `text` at `seq`.
+  let fin (rs : List Relaxation) (wnd seq : Nat) (text : String) :=
+    ((next rs { established with rcvWnd := wnd } (l0 (arriving
+      { seq := sq seq, ack := some (sq 5001), wnd := 2000, fin := true, text := bytes text }))).map
+        fun t => (t.state, t.rcvNxt, t.rcvWnd)).eraseDups
+  let est (rcvNxt wnd : Nat) := (State.established, sq rcvNxt, wnd)
+  let taken (rcvNxt : Nat) := (State.closeWait, sq rcvNxt, 0)
+  checkEq "FIN past the window: after text that fills it, strict" (fin strict 2 1001 "ab") [est 1003 0]
+  checkEq "FIN past the window: after text that fills it" (fin kept 2 1001 "ab") [taken 1004]
+  checkEq "FIN past the window: after old text too, strict" (fin strict 2 999 "yzab") [est 1001 2]
+  checkEq "FIN past the window: after old text too" (fin kept 2 999 "yzab") [est 1001 2, taken 1004]
+  checkEq "FIN past the window: alone, the window 0, strict" (fin strict 0 1001 "") [est 1001 0]
+  checkEq "FIN past the window: alone, the window 0" (fin kept 0 1001 "") [est 1001 0, taken 1002]
+  -- What the relaxation leaves alone.
+  checkEq "FIN past the window: after old text, the window 0" (fin kept 0 1000 "z") [est 1001 0]
+  checkEq "FIN two past the window" (fin kept 2 1001 "abc") [est 1003 0]
+  checkEq "FIN past the window: alone, before its text" (fin kept 2 1003 "") [est 1001 2]
+  checkEq "FIN past the window: after a gap" (fin kept 2 1002 "b") [est 1001 2]
+
 /-- The relaxations of the user calls (ADR 0022 to ADR 0025), each strict
 and relaxed, and the reading that lets an RST keep the unread octets. -/
 def callRelaxations : TestM Unit := do
@@ -577,6 +600,7 @@ def suite : TestM Unit := do
   rfc5961
   relaxations
   ackBeforeProbe
+  finPastWindow
   callRelaxations
   ofRepr
 

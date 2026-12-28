@@ -157,16 +157,14 @@ connection's sockets do. One case is ADR 0025's: that nothing is received before
 step, labelled as `Socket.LStep` labels it, is followed in the spec from a
 TCB related to the socket before it (`Socket.Refines`, `Spec.seed`) to one
 related to the socket after it. In each set 835 steps start from a socket
-that keeps the invariants: 833 are followed, one is a departure the test
-lists, and one follows a departure that leaves the socket related to no
-TCB. The other 162 start from a socket a test broke, which `Refines`, as
-it includes the invariants, relates to no TCB; they are skipped, as the
-invariant check counts them. Engine traces from `Socket.new` witness the
-departures no vector shows. Eight are kept as relaxations (ADR 0019 to
-ADR 0026), and twenty-three are fixed (#98, #99, #100, #102, #103, #105,
+that keeps the invariants, and all of them are followed. The other 162
+start from a socket a test broke, which `Refines`, as it includes the
+invariants, relates to no TCB; they are skipped, as the invariant check
+counts them. Engine traces from `Socket.new` witness the
+departures no vector shows. Nine are kept as relaxations (ADR 0019 to
+ADR 0027), and twenty-three are fixed (#98, #99, #100, #102, #103, #105,
 #106, #107, #112, #113, #115, #116, #119, #120, #128, #129, #130, #134,
-#140, #148, #151, #152, #153). The rest of the departures the test lists are
-neither relaxations nor fixed until #94 settles them.
+#140, #148, #151, #152, #153).
 
 The check is weaker than a proof. Of the steps followed, 242
 in each set show no label, and most runs between seeds are a step or
@@ -177,16 +175,11 @@ none. `Tests/Refinement.lean` labels the vector steps by hand, as
 same on every run, from `Socket.new` through segments near the edges of the
 sequence space, `prepare` with and without its segment going, and user calls.
 A step the spec rejects passes only if repairing departures the test lists
-makes the spec follow it, and each must still be found. It lists two:
-
-- a FIN just past the window is taken, which #94 already gives to slice 5;
-- a SYN,ACK sent again after an ACK with a scaled window offers less (#150),
-  which only these traces showed.
-
-The first makes slice 5's theorem false of the engine and the spec as they
-stand, and is to be settled before its proof. The second is `dispatch`'s, and
-so slice 6's. The traces carry no timestamps or SACK, use IPv4 alone and leave
-congestion control off.
+makes the spec follow it, and each must still be found. It lists one: a
+SYN,ACK sent again after an ACK with a scaled window offers less (#150). Only
+these traces showed it. `dispatch` sends that segment, so it makes slice 6's
+theorem false and not slice 5's. The traces carry no timestamps or SACK, use
+IPv4 alone and leave congestion control off.
 
 The proof will inherit `Step.lean`'s claim, made by inspection, that its
 steps are the only ways the interface and the socket API change a socket.

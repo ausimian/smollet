@@ -32,9 +32,9 @@ The map, by the field comments of `Socket`:
   received and not yet read; the octets held out of order are the
   assembler's, in the receive buffer's free space;
 - RCV.NXT + RCV.WND is `advertisedEdge`, the furthest edge advertised, once
-  an ACK has gone; in SYN-SENT
-  RCV.WND is the window our SYN advertised, and before any ACK, LISTEN
-  included, it is 0;
+  an ACK has gone. If a FIN just past that edge was taken (ADR 0027), RCV.NXT
+  is one past it and RCV.WND is 0. In SYN-SENT RCV.WND is the window our SYN
+  advertised, and before any ACK, LISTEN included, it is 0;
 - the octets queued to send are the transmit buffer's;
 - the send MSS is at most the spec's, and once synchronized the window
   scales are the spec's. Before then the scales offered agree: ours once
@@ -94,10 +94,11 @@ which `listen` sets and `connect` clears. -/
 def origin (s : Socket) : Spec.Origin :=
   if s.listenEndpoint.port != 0 then .passive s.listenEndpoint.toSpec else .active
 
-/-- RCV.WND, as the engine records it. -/
+/-- RCV.WND, as the engine records it: the length of `receiveWindow` once an ACK
+has gone. -/
 def rcvWnd (s : Socket) : Nat :=
   if s.state == .synSent then s.remoteLastWin.toNat
-  else if s.remoteLastAck.isSome then s.rcvNxt.dist s.advertisedEdge
+  else if s.remoteLastAck.isSome then s.rcvNxt.dist (s.rcvNxt.max s.advertisedEdge)
   else 0
 
 /-- The RST an aborted socket owes, as the spec owes it (`Spec.Tcb.oweReset`):
@@ -141,8 +142,7 @@ def related (s : Socket) (t : Spec.Tcb) : List (String × Bool) :=
    ("RCV.NXT", !conn || s.state == .listen || t.rcvNxt == s.rcvNxt),
    ("RCV.WND",
      !conn || if s.state == .listen then t.rcvWnd == 0 else
-       t.rcvWnd == s.rcvWnd &&
-         (s.state == .synSent || s.remoteLastAck.isNone || SeqNum.sle s.rcvNxt s.advertisedEdge)),
+       t.rcvWnd == s.rcvWnd),
    ("received", t.received == s.rxBuffer.contents.toList),
    ("nothing received before ESTABLISHED",
      !(s.state == .listen || s.state == .synReceived) || s.rxBuffer.isEmpty),

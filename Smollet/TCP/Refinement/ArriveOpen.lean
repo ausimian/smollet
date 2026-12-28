@@ -266,8 +266,7 @@ theorem refines_process_listen (hcap : s.txBuffer.capacity ≤ 2 ^ 30) (h : s.Re
       sndWnd := .inr (.inr (by simp [synAcked, hst]))
       maxSndWnd := fun _ _ => by rw [f9]; exact (Nat.zero_max _).symm
       rcvNxt := fun _ _ => hnxt.symm
-      rcvWnd := fun _ _ =>
-        ⟨by simp [Tcb.synInListen, rcvWnd, hst, f3, hp.rcvWndListen hs], .inr (.inl f3)⟩
+      rcvWnd := fun _ _ => by simp [Tcb.synInListen, rcvWnd, hst, f3, hp.rcvWndListen hs]
       rcvWndListen := fun hx => by simp [hst] at hx
       received := by rw [hrx]; exact hp.received
       receivedEarly := fun _ => by rw [hrx]; exact hlen
@@ -476,7 +475,7 @@ theorem refines_synSent_syn (h : RelatedParts s t) (hs : s.state = .synSent)
     simp [rcvNxt, f5, hrx, hlen, SeqNum.add_zero]
   have hw16 := s.remoteLastWin.toNat_lt
   have hwnd : t.rcvWnd = s.remoteLastWin.toNat := by
-    rw [(h.rcvWnd hc' hl).1]; simp [rcvWnd, hs]
+    rw [h.rcvWnd hc' hl]; simp [rcvWnd, hs]
   have hcl : r.state ≠ .closed := by rw [hst]; split <;> simp
   have hns : r.state ≠ .synSent := by rw [hst]; split <;> simp
   have hack : r.synAcked = repr.ackNumber.isSome := by
@@ -535,11 +534,11 @@ theorem refines_synSent_syn (h : RelatedParts s t) (hs : s.state = .synSent)
     maxSndWnd := fun _ _ => by rw [f9, ← h.maxSndWnd hc' hl]; rfl
     rcvNxt := fun _ _ => hnxt.symm
     rcvWnd := fun _ _ => by
-      refine ⟨?_, .inr (.inr ?_)⟩
-      · simp only [Tcb.takeWindow, Tcb.synInSynSent, hwnd, rcvWnd, beq_iff_eq, hns, ite_false, f3,
-          Option.isSome_some, ite_true, hnxt, f4]
-        exact (SeqNum.dist_add _ (by omega)).symm
-      · rw [hnxt, f4]; exact SeqNum.sle_add _ (by omega)
+      simp only [Tcb.takeWindow, Tcb.synInSynSent, hwnd, rcvWnd, beq_iff_eq, hns, ite_false, f3,
+        Option.isSome_some, ite_true, hnxt, f4]
+      rw [max_edge (repr.seqNumber.add 1) (by rw [SeqNum.dist_add _ (by omega)]; omega)
+        (by simp [SeqNum.dist_self])]
+      exact (SeqNum.dist_add _ (by omega)).symm
     rcvWndListen := fun hx => by rw [hst] at hx; split at hx <;> simp at hx
     received := by rw [hrx]; exact h.received
     receivedEarly := fun _ => by rw [hrx]; exact hlen

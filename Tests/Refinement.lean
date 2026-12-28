@@ -277,11 +277,7 @@ structure Expected where
   /-- What it is. -/
   triage : String
 
-def expected : List Expected := [
-  { cause := "SEGMENT ARRIVES FIN,ACK in ESTABLISHED: not related by state, RCV.NXT, RCV.WND"
-    steps := ["test_zero_window_fin#0 step 4 (input)"]
-    triage := "departure: a FIN just past a zero window is taken, to be kept as a relaxation \
-      (#94, slice 5)" }]
+def expected : List Expected := []
 
 /-- Check one feature set's vectors, reporting what the spec rejects. -/
 def checkSet (set : FeatureSet) : TestM Unit := do
@@ -302,13 +298,12 @@ def checkSet (set : FeatureSet) : TestM Unit := do
   for x in expected do
     check s!"{label}: still rejected: {x.cause}" (t.rejected.any (·.1 == x.cause))
   let rejected := (t.rejected.map (·.2.size)).sum
-  -- After the FIN just past a zero window, RCV.NXT is past the edge.
   checkEq s!"{label}: steps from a socket no TCB is related to, after a rejection"
-    t.unrelated 1
+    t.unrelated 0
   -- As PROOF_DEBT.md counts them, the same in both sets.
   checkEq s!"{label}: steps from sockets that keep the invariants" t.checked 835
   checkEq s!"{label}: steps skipped, from sockets a test broke" skipped 162
-  checkEq s!"{label}: steps rejected" rejected 1
+  checkEq s!"{label}: steps rejected" rejected 0
   check s!"{label}: {t.checked + skipped} steps: {t.checked - rejected - t.unrelated} \
     followed, {rejected} rejected, {t.unrelated} from a socket no TCB is related to after \
     a rejection, {skipped} skipped ({why})" (t.failed.isEmpty && t.badSeeds.isEmpty)
@@ -818,10 +813,22 @@ def witnesses : List Witness := [
     actions := accepted ++ [seg 0 .psh 1001 (some 10001) ("".pushn 'a' 64), dispatch 20,
       seg 20 .fin 1063 (some 10001) "aa"]
     rejects := none },
-  { name := "a FIN just past a full window, none of its text cut, is taken"
-    actions := accepted ++ [seg 0 .fin 1001 (some 10001) ("".pushn 'a' 64)]
-    rejects := some (4, "SEGMENT ARRIVES FIN,ACK+text in ESTABLISHED: not related by state, RCV.NXT, \
-      RCV.WND") },
+  -- A FIN just past the window, in each of the segments that carry it.
+  { name := "a FIN after text that fills the window is taken (ADR 0027)"
+    actions := accepted ++ [seg 0 .fin 1001 (some 10001) ("".pushn 'a' 64), dispatch 20]
+    rejects := some (4, "SEGMENT ARRIVES FIN,ACK+text in ESTABLISHED: not related by state, RCV.NXT")
+    relaxes := some .finPastWindow },
+  { name := "a FIN after old text and text that fills the window is taken (ADR 0027)"
+    actions := accepted ++ [seg 0 .psh 1001 (some 10001) "ab",
+      seg 0 .fin 1001 (some 10001) ("".pushn 'a' 64), dispatch 20]
+    rejects := some (5, "SEGMENT ARRIVES FIN,ACK+text in ESTABLISHED: not related by state, RCV.NXT")
+    relaxes := some .finPastWindow },
+  { name := "a FIN alone at a zero window is taken, and the next ACK's window (ADR 0027, #153)"
+    actions := accepted ++ [seg 0 .psh 1001 (some 10001) ("".pushn 'a' 64), dispatch 20,
+      seg 20 .fin 1065 (some 10001), seg 20 .none 1066 (some 10001) (wnd := 77),
+      seg 20 .none (1066 + 2 ^ 31 - 1) (some 10001) (wnd := 88), dispatch 40]
+    rejects := some (6, "SEGMENT ARRIVES FIN,ACK in ESTABLISHED: not related by state, RCV.NXT")
+    relaxes := some .finPastWindow },
   { name := "an RST before RCV.NXT, its text in the window, is dropped (#128)"
     actions := accepted ++ [seg 0 .rst 999 none "abcd"]
     rejects := none },

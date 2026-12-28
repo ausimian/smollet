@@ -628,7 +628,7 @@ RCV.NXT. RFC 9293 takes a FIN only once all the text before it is received
 
 The rest of the segment is processed, and the peer sends the FIN again. One
 just past the window's edge, with none of its text cut, is taken, as
-smoltcp takes it.
+smoltcp takes it (ADR 0027).
 
 Once the peer's FIN has been taken, its stream has ended, and a second FIN is
 ignored. The rest of its segment is still processed. smoltcp drops the whole
