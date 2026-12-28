@@ -1,5 +1,6 @@
 import Smollet.Spec.Arrive
 import Smollet.TCP.Refinement.Calls
+import Smollet.TCP.Refinement.Text
 
 /-!
 # SEGMENT ARRIVES in LISTEN and SYN-SENT refines the spec
@@ -294,44 +295,6 @@ theorem refines_process_listen (hcap : s.txBuffer.capacity ≤ 2 ^ 30) (h : s.Re
       (by simp [Spec.Packet.ofRepr, Spec.Seg.ofRepr, hsyn]))
 
 /-! ## SYN-SENT (§3.10.7.3) -/
-
-/-- Nothing held is at RCV.NXT: the assembler keeps a hole before every
-range. -/
-theorem contiguous_heldOctets (h : s.assembler.wellFormed = true) :
-    Spec.Tcb.contiguous s.heldOctets = ([], s.heldOctets) := by
-  have h0 : s.heldOctets.head?.join = none := by
-    simp only [heldOctets]
-    generalize hz : (s.assembler.ranges.getLast?.map (·.2)).getD 0 = z
-    cases z with
-    | zero => simp
-    | succ n =>
-      rw [List.range_succ_eq_map]
-      simp only [List.map_cons, List.head?_cons, Option.join_some]
-      rw [ite_eq_right]
-      intro hx
-      obtain ⟨r, hr, hro⟩ := List.any_eq_true.mp hx
-      simp only [Bool.and_eq_true, decide_eq_true_eq] at hro
-      have : ∀ (cs : List Contig) (pos : Nat), cs.all (fun c => c.data > 0 && c.hole > 0) = true →
-          ∀ r ∈ Assembler.ranges.go pos cs, 0 < r.1 := by
-        intro cs
-        induction cs with
-        | nil => simp [Assembler.ranges.go]
-        | cons c rest ih =>
-          intro pos hc r hr
-          simp only [List.all_cons, Bool.and_eq_true, decide_eq_true_eq] at hc
-          simp only [Assembler.ranges.go, List.mem_cons] at hr
-          rcases hr with rfl | hr
-          · simp only; omega
-          · exact ih _ hc.2 r hr
-      simp only [Assembler.wellFormed, Bool.and_eq_true] at h
-      have := this _ _ h.2 r hr
-      omega
-  cases hh : s.heldOctets with
-  | nil => rfl
-  | cons a rest =>
-    simp only [hh, List.head?_cons, Option.join_some] at h0
-    subst h0
-    rfl
 
 /-- `checkAck`'s test of an ACK in SYN-SENT is the spec's, though it asks for
 ISS + 1 itself, where §3.10.7.3 gives bounds: SND.NXT is the ISS or the one
