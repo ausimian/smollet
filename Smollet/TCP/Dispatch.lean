@@ -77,6 +77,13 @@ def windowToUpdate (s : Socket) : Bool :=
     | none => false
   | _ => false
 
+/-- Whether the peer is owed an ACK or a window update, delayed or not. A
+zero-window probe or a keep-alive that is due then waits for a plain ACK to
+go first (`prepare`). Either would carry the same ACK and window, but the peer
+may drop it unread: a keep-alive lies before its window, and a probe finds the
+window closed (RFC 9293 §3.10.7.4). -/
+def owesAck (s : Socket) : Bool := s.ackToTransmit || s.windowToUpdate
+
 /-- When the socket next needs `dispatch`: mirrors the start of `dispatch`. -/
 def pollAt (s : Socket) (cx : Context) : PollAt :=
   if s.tuple.isNone then .ingress
@@ -191,7 +198,7 @@ def prepare (s : Socket) (cx : Context) : Socket × Option Sent := Id.run do
       let winRightEdge := s.localSeqNo.add s.remoteWinLen
       let mut winLimit :=
         if SeqNum.sge winRightEdge s.remoteLastSeq then winRightEdge.diff s.remoteLastSeq else 0
-      if winLimit == 0 && s.timer.shouldZeroWindowProbe now then
+      if winLimit == 0 && s.timer.shouldZeroWindowProbe now && !s.owesAck then
         winLimit := 1
         isZeroWindowProbe := true
       -- A zero-window probe ignores the congestion window: it goes exactly
@@ -213,7 +220,7 @@ def prepare (s : Socket) (cx : Context) : Socket × Option Sent := Id.run do
   | .finWait2 | .timeWait => pure ()
   -- A keep-alive is needed only if nothing else would draw an ACK. RFC 1122
   -- has it carry one garbage byte, from before SND.NXT.
-  let isKeepAlive := s.timer.shouldKeepAlive now && repr.isEmpty
+  let isKeepAlive := s.timer.shouldKeepAlive now && repr.isEmpty && !s.owesAck
   if isKeepAlive then
     repr := { repr with seqNumber := repr.seqNumber.sub 1, payload := ⟨#[0]⟩ }
   -- RFC 6691. smoltcp truncates the MSS to 16 bits.
@@ -232,20 +239,21 @@ def afterSend (s : Socket) (cx : Context) (sent : Sent) : Socket := Id.run do
   -- Whatever went counts towards what may be acknowledged, a zero-window
   -- probe's byte included. A keep-alive's byte is from before SND.NXT.
   s := { s with sndMax := s.sndMax.max (repr.seqNumber.add repr.segmentLen) }
-  -- Probes and keep-alives leave the rest alone: a keep-alive's sequence
-  -- number is not a real one.
-  if sent.isZeroWindowProbe then
-    return { s with timer := s.timer.rewindZeroWindowProbe now }
-  if sent.isKeepAlive then return s
   -- Before `remoteLastAck` is set, which says whether there is an earlier
   -- edge. A SYN's window goes unscaled (ADR 0010).
   if let some ack := repr.ackNumber then
     let win := if repr.control == .syn then repr.windowLen.toNat
       else repr.windowLen.toNat <<< s.remoteWinShift.toNat
     s := { s with advertisedEdge := s.edgeAfter ack win }
+  s := { s with remoteLastAck := repr.ackNumber, remoteLastWin := repr.windowLen }
+  -- Probes and keep-alives leave the rest alone: a keep-alive's sequence
+  -- number is not a real one. The window they offer is honoured as any other
+  -- (RFC 7323 §2.4). smoltcp forgets it (#116).
+  if sent.isZeroWindowProbe then
+    return { s with timer := s.timer.rewindZeroWindowProbe now }
+  if sent.isKeepAlive then return s
   -- `max`, so a fast retransmission does not rewind SND.NXT.
-  s := { s with remoteLastSeq := s.remoteLastSeq.max (repr.seqNumber.add repr.segmentLen),
-                remoteLastAck := repr.ackNumber, remoteLastWin := repr.windowLen }
+  s := { s with remoteLastSeq := s.remoteLastSeq.max (repr.seqNumber.add repr.segmentLen) }
   if repr.segmentLen > 0 then
     s := { s with rtte := s.rtte.onSend now (repr.seqNumber.add repr.segmentLen) }
     -- RFC 6298 (5.1).

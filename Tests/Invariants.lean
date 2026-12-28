@@ -990,6 +990,52 @@ def fastRetransmitInWindow : TestM Unit := do
   checkEq "fast retransmission: keeps to the window with `sndMax` behind SND.UNA"
     (sends behind 0).2 (some (.none, 10001, "ab"))
 
+/-- A zero-window probe and a keep-alive carry an ACK and a window, which are
+honoured as any other's (#116). RFC 7323 §2.4: "The receiver MUST honor, as in
+window, any segment that would have been in window for any <ACK> sent by the
+receiver." smoltcp forgets what they offered, and takes less. The peer may drop
+either segment, so an ACK or a window update that is owed goes first. -/
+def probeWindowHonoured : TestM Unit := do
+  let sent (s : TCP.Socket) (ms : Nat) := (s.dispatch (at_ ms)).map id fun p =>
+    p.map fun p => (p.segment.seqNumber.val.toNat, p.segment.ackNumber.map (·.val.toNat),
+      p.segment.windowLen, p.segment.payload.size)
+  let recv (s : TCP.Socket) (ms seq n : Nat) (wnd : UInt16) := (s.process (at_ ms) peer here
+    { seg .none seq (some 10001) (finText (seq - 1001) n) with windowLen := wnd }).1
+  let read (s : TCP.Socket) (n : Nat) := ((s.recvSlice n).toOption.map (·.1)).getD s
+  let queue (s : TCP.Socket) := ((s.sendSlice "abcd".toUTF8).toOption.map (·.1)).getD s
+  let keepAlive := finSocket.setKeepAlive (some (Duration.ofMillis 1000))
+  -- The first keep-alive goes at once.
+  let keepAlive := (sent keepAlive 0).1
+  -- The peer's window, then the sequence number and size of what goes.
+  for (what, s, wnd, seq) in
+      [("keep-alive", keepAlive, 1000, 10000), ("probe", queue (recv finSocket 0 1001 0 0), 0, 10001)] do
+    -- Eight bytes come, are acknowledged, and are read: 56 bytes of the window
+    -- are left, too close to 64 to announce.
+    let (s, p) := sent (recv s 10 1001 8 wnd) 100
+    checkEq s!"{what}: the text is acknowledged" p (some (10001, some 1009, 56, 0))
+    let s := read s 8
+    checkEq s!"{what}: no window update is owed" (sent s 200).2 none
+    let (s, p) := sent s 5000
+    checkEq s!"{what}: goes with the whole window" p (some (seq, some 1009, 64, 1))
+    let s := recv s 5010 1009 64 wnd
+    checkEq s!"{what}: the window it offered is honoured" (s.rxBuffer.len, s.broken) (64, [])
+  -- A window update is owed when the keep-alive is due.
+  let s := read (sent (recv keepAlive 10 1001 64 1000) 100).1 64
+  let (s, p) := sent s 5000
+  checkEq "keep-alive: the window update goes first" p (some (10001, some 1065, 64, 0))
+  checkEq "keep-alive: not until the interval is over again" (sent s 5999).2 none
+  checkEq "keep-alive: then it goes" (sent s 6000).2 (some (10000, some 1065, 64, 1))
+  -- An ACK is delayed when the probe is due.
+  let (s, p) := sent (recv (queue (recv finSocket 0 1001 0 0)) 995 1001 8 0) 1000
+  checkEq "probe: the delayed ACK goes first" p (some (10001, some 1009, 56, 0))
+  let (s, p) := sent s 1000
+  checkEq "probe: then the probe, at once" p (some (10001, some 1009, 56, 1))
+  checkEq "probe: and no more" (sent s 1000).2 none
+  -- So it is for our FIN alone.
+  let (s, p) := sends (recv (recv finSocket 0 1001 0 0).close 995 1001 8 0) 1000
+  checkEq "probe: the delayed ACK goes before a FIN" p (some (.none, 10001, ""))
+  checkEq "probe: then the FIN" (sends s 1000).2 (some (.fin, 10001, ""))
+
 /-- In LAST-ACK an ACK of nothing new is taken as in the other states (#113).
 RFC 9293 §3.10.7.4: "If SND.UNA =< SEG.ACK =< SND.NXT, the send window should be
 updated". smoltcp answers it with a challenge ACK and reads no more of it. The
@@ -1222,6 +1268,7 @@ def suite : TestM Unit := do
   finInWindow
   fastRetransmitInWindow
   windowUpdateInLastAck
+  probeWindowHonoured
   abortInClosed
   openInTimeWait
   resetAtSndNxt

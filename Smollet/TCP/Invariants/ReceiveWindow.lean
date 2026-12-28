@@ -722,7 +722,7 @@ theorem advertisedFits_of_none' {t : Socket} (hw : t.remoteLastWin.toNat ≤ t.r
   rw [advertisedFitsBuffer_iff, room_none ha]
   exact ⟨fun _ => hw, Nat.zero_le _⟩
 
-theorem afterSend_fits {s : Socket} {cx : Context} {sent : Sent} (hadv : s.advertisedFitsBuffer)
+theorem afterSend_fits {s : Socket} {cx : Context} {sent : Sent}
     (hack : sent.packet.segment.ackNumber = none ∨
       sent.packet.segment.ackNumber = some s.rcvNxt)
     (hwin : WindowFits s sent.packet.segment) :
@@ -735,8 +735,6 @@ theorem afterSend_fits {s : Socket} {cx : Context} {sent : Sent} (hadv : s.adver
     all_goals simp only [hk]
     all_goals (repeat' split)
     all_goals first
-      | exact advertisedFits_congr hadv (Or.inr ⟨rfl, rfl⟩) (by with_reducible rfl)
-          (by with_reducible rfl) (by with_reducible rfl) (by with_reducible rfl)
       | exact advertisedFits_of_none' hwin.1 (by with_reducible rfl)
       | exact advertisedFits_of_ack hwin.1 (by with_reducible rfl) rfl rfl hwin.1
       | exact advertisedFits_of_ack hwin.1 (by with_reducible rfl) rfl rfl
@@ -759,7 +757,7 @@ theorem dispatch_fits {s : Socket} {cx : Context} (hadv : s.advertisedFitsBuffer
     cases o with
     | none => exact hp
     | some sent =>
-      have ha := afterSend_fits (cx := cx) hp.1 (hsent sent rfl).2 (hwin sent rfl)
+      have ha := afterSend_fits (cx := cx) (hsent sent rfl).2 (hwin sent rfl)
       exact ⟨ha.1, fun h => ha.2 (hp.2 h)⟩
 
 /-! ## Calls -/

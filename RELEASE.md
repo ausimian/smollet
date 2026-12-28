@@ -239,6 +239,12 @@
   reordered, the peer had to send the data again. An ACK older by more
   than the largest window the peer has offered is refused, and answered
   with an ACK (RFC 5961).
+- The window offered by a zero-window probe or a keep-alive is honoured, as
+  RFC 7323 requires. smoltcp 0.14.0 forgets it, so when the application had
+  read data since the last ACK, it refuses the end of what the peer then
+  sends. When an ACK or a window update is owed as either falls due, it now
+  goes first, on its own: the probe follows at once, and the keep-alive
+  after another interval. smoltcp sends it second.
 - Data that an earlier ACK allowed is accepted, as RFC 7323 requires, when
   a later ACK's window ends a few bytes sooner. A scaled window is rounded
   down, so with a receive buffer of 64 KiB or more smoltcp 0.14.0 can
