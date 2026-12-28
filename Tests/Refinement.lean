@@ -485,6 +485,14 @@ def witnesses : List Witness := [
       [sendText 0 "a", dispatch 0, seg 0 .none 1001 (some 10001) (wnd := 0),
        dispatch 2000, seg 2000 .none 5000 (some 10001)]
     rejects := some (8, "refuses send ACK in ESTABLISHED") },
+  -- The probe's octet is sent, but `remoteLastSeq` stays before it. A peer
+  -- whose zero window refused the octet accepts only this number, so #98 may
+  -- keep it as a departure.
+  { name := "an ACK after a zero-window probe goes at SND.UNA, not SND.NXT (#98)"
+    actions := accepted ++
+      [seg 0 .none 1001 (some 10001) (wnd := 0), sendText 0 "abcd", dispatch 0, dispatch 5000,
+       seg 5010 .none 1001 (some 10001) "x" (wnd := 0), dispatch 5100]
+    rejects := some (9, "refuses send ACK in ESTABLISHED") },
   { name := "a retransmission timeout at a zero window starts probes, not keep-alives (#129)"
     actions := accepted ++
       [call 0 "set_keep_alive" [("interval", (1000000 : Nat))], sendText 0 "abc", dispatch 0,
