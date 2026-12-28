@@ -1097,6 +1097,61 @@ def refusedTextAcked : TestM Unit := do
   let (s, r) := full.process (at_ 10) peer here (seg .fin 1011 (some 10001) "x".toUTF8)
   checkEq "refused text: a FIN after it is not taken" (s.state, reply r) (.established, ack)
 
+/-- A FIN with no text, past a gap in the text before it, is ignored, and
+answered at once with a duplicate ACK (#169). RFC 5681 §3.2: "A TCP receiver
+SHOULD send an immediate duplicate ACK when an out-of-order segment arrives."
+smoltcp ignores such a FIN without an answer. -/
+def finAfterGapAcked : TestM Unit := do
+  let take (s : TCP.Socket) (control : Wire.Control) (seq : Nat) (text : String) (ms := 10) :=
+    s.process (at_ ms) peer here (seg control seq (some 10001) text.toUTF8)
+  let reply (r : Option TCP.Packet) := r.map fun p =>
+    (p.segment.control, p.segment.seqNumber.val.toNat, p.segment.ackNumber.map (·.val.toNat),
+      p.segment.windowLen)
+  let ack (n : Nat) (wnd : UInt16) := some (Wire.Control.none, 10001, some n, wnd)
+  for (what, s) in [(", delaying ACKs", finSocket),
+      (", not delaying ACKs", finSocket.setAckDelay none)] do
+    -- The four octets before the FIN are lost.
+    let (one, r) := take s .fin 1005 ""
+    checkEq s!"FIN past a gap: is answered{what}" (reply r) (ack 1001 64)
+    checkEq s!"FIN past a gap: is not taken{what}" (finHolds one) (finHolds s)
+    checkEq s!"FIN past a gap: is answered once{what}" (sends one 30).2 none
+    -- The peer counts each ACK, so none is held back to one a second.
+    checkEq s!"FIN past a gap: is answered again at once{what}" (reply (take one .fin 1005 "").2)
+      (ack 1001 64)
+    -- The text comes, and the FIN again.
+    let (all, _) := take one .psh 1001 "abcd"
+    let (all, _) := take all .fin 1005 ""
+    checkEq s!"FIN past a gap: is taken once the text is there{what}"
+      (all.state, all.rcvNxt.val.toNat) (.closeWait, 1006)
+  -- With text of its own, the answer is the one the text draws, as before.
+  let (s, r) := take finSocket .fin 1005 "ef"
+  checkEq "FIN past a gap: with text, is answered" (reply r) (ack 1001 64)
+  checkEq "FIN past a gap: with text, is answered once" (sends s 30).2 none
+  -- In SYN-RECEIVED it completes the handshake too.
+  let (s, _) := ((Socket.new 64 64).listen { port := 80 }).toOption.getD finSocket
+    |>.process cx0 peer here (seg .syn 1000 none .empty)
+  let (s, _) := s.dispatch cx0
+  let (s, r) := take s .fin 1005 ""
+  checkEq "FIN past a gap: in SYN-RECEIVED" (s.state, s.rcvNxt.val.toNat, reply r)
+    (.established, 1001, ack 1001 64)
+  -- In FIN-WAIT-1 and FIN-WAIT-2.
+  let (wait1, _) := sends finSocket.close 0
+  for (what, s, a) in [("FIN-WAIT-1", wait1, 10001), ("FIN-WAIT-2", wait1, 10002)] do
+    let (s, r) := s.process (at_ 10) peer here (seg .fin 1005 (some a) .empty)
+    checkEq s!"FIN past a gap: in {what}" (toString (repr s.state), (reply r).map (·.2.2))
+      (toString (repr (if a == 10001 then TCP.State.finWait1 else .finWait2)), some (some 1001, 64))
+  -- After the peer's FIN there is no gap for another to follow (#151).
+  let (closeWait, _) := take finSocket .fin 1001 ""
+  let (s, r) := take closeWait .fin 1006 ""
+  checkEq "FIN past a gap: a second one is not answered" (finHolds s, reply r)
+    (finHolds closeWait, none)
+  -- In LAST-ACK the challenge ACK is the only answer, one a second.
+  let (lastAck, _) := sends closeWait.close 0
+  let (s, r) := take lastAck .fin 1006 ""
+  checkEq "FIN past a gap: one challenge ACK in LAST-ACK" (r.map (·.segment.ackNumber))
+    (some (some ⟨1002⟩))
+  checkEq "FIN past a gap: and no other within the second" (reply (take s .fin 1006 "").2) none
+
 /-- Our FIN goes for the first time only inside the peer's window, or alone as
 the zero-window probe (#130). RFC 9293 §3.4 counts it in the segment's length,
 and RFC 7323 §2.4 has it that "The initial transmission MUST be within the
@@ -1628,6 +1683,7 @@ def suite : TestM Unit := do
   finNoDuplicate
   duplicatesInterrupted
   refusedTextAcked
+  finAfterGapAcked
   finInWindow
   fastRetransmitInWindow
   windowUpdateInLastAck

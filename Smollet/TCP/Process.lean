@@ -629,8 +629,10 @@ RCV.NXT. RFC 9293 takes a FIN only once all the text before it is received
 - if text past it was held already, which no peer that keeps to the RFC
   sends.
 
-The rest of the segment is processed, and the peer sends the FIN again. One
-just past the window's edge, with none of its text cut, is taken, as
+The rest of the segment is processed, and the peer sends the FIN again. If the
+segment has no text, a duplicate ACK answers it (`finAfterGap`).
+
+A FIN just past the window's edge, with none of its text cut, is taken, as
 smoltcp takes it (ADR 0027).
 
 Once the peer's FIN has been taken, its stream has ended, and a second FIN is
@@ -654,6 +656,23 @@ zero-window probe although the peer has opened its window (#113). -/
 def challengedInLastAck (s : Socket) (acked : Acked) : Bool :=
   s.state == .lastAck && acked.len == 0 && !acked.ofFin
 
+/-- Whether the segment is a FIN with no text, past a gap in the text before it.
+`payload` is the text that `trimToWindow` keeps.
+
+The FIN is ignored (`finInOrder`), and `receive` has no text to answer. RFC 5681
+§3.2 asks for an answer all the same: "A TCP receiver SHOULD send an immediate
+duplicate ACK when an out-of-order segment arrives." smoltcp sends nothing
+(#169).
+
+There are two cases where this is false:
+
+- The segment has text to receive. `receive` answers that text.
+- The peer's FIN is already received. Another FIN is then no sign of a gap
+  (#151). -/
+def finAfterGap (s : Socket) (repr : TcpRepr) (payload : ByteArray) (offset : Nat) : Bool :=
+  repr.control == .fin && !s.rxFinReceived && payload.size == 0 &&
+    !s.finInOrder repr payload offset
+
 /-- The phases of `process` in order. A phase that ends processing early
 throws its outcome. -/
 def processPhases (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr) :
@@ -667,10 +686,14 @@ def processPhases (s : Socket) (cx : Context) (src dst : IPAddr) (repr : TcpRepr
   let control := if control == .fin && !s.finInOrder repr payload offset then .none
     else control
   let challenged := s.challengedInLastAck acked
+  let afterGap := s.finAfterGap repr payload offset
   let s ← s.transition cx src dst repr control acked.ofFin
   let s := (s.takeAck cx repr acked.len).updateTimers cx repr acked.len acked.all
   -- After the peer's FIN there is no text to receive.
   if challenged then return s.challengeAckReply cx src dst repr
+  -- With no text, `receive` would send nothing. So one segment never draws two
+  -- ACKs, which RFC 5681 (4.2) forbids.
+  if afterGap then return s.ackReply cx src dst repr
   return s.receive cx src dst repr payload offset
 
 /-- Process a segment from `src` to `dst` that the socket `accepts`,

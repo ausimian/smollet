@@ -366,6 +366,11 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
     RFC 5681 §4.2 asks, where smoltcp sends nothing. The refinement check
     cannot see this: the spec is about safety, so an ACK owed need never go.
     No vector step changes.
+41. Merged: #169. A FIN with no text, ignored because text before it is
+    missing, is answered at once with a duplicate ACK (`finAfterGap`), as RFC
+    5681 §3.2 asks, where smoltcp sends nothing. A FIN after the peer's own is
+    not answered this way (#151), and one with text is answered by `receive`.
+    The refinement check cannot see this either. No vector step changes.
 
 M4 (refinement against RFC 9293, ADR 0017, #94) is under way, in six
 slices, each its own PR into `main`. Fixes M4 finds in the engine have an

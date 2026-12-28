@@ -561,14 +561,17 @@ theorem process_sendBound {s : Socket} {cx : Context} {src dst : IPAddr} {repr :
         all_goals
           rename_i htr
           have hk := key _ _ (by intro hr; simp [hr, Control.quashPsh]) htr
-          -- The challenge ACK in LAST-ACK, or on to `receive`.
+          -- The challenge ACK in LAST-ACK, the ACK of a FIN after a gap, or on to
+          -- `receive`.
           try split at heq
+          all_goals try split at heq
           all_goals cases heq
       all_goals simp only [TransSend] at hk
       all_goals first
         | exact hk
         | exact receive_sendBound (updateTimers_sendBound hk)
         | exact challengeAckReply_sendBound (updateTimers_sendBound hk)
+        | exact ackReply_sendBound (updateTimers_sendBound hk)
 
 /-! ## Sending -/
 

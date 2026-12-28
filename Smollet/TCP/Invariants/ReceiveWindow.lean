@@ -559,6 +559,10 @@ theorem challengeAckReply_keeps {s t : Socket} {cx : Context} {src dst : IPAddr}
   ⟨challengeAckReply_advertisedFits h.1, challengeAckReply_rx.1.trans h.2.1,
     challengeAckReply_rx.2.trans h.2.2⟩
 
+theorem ackReply_keeps {s t : Socket} {cx : Context} {src dst : IPAddr}
+    {repr : TcpRepr} (h : RxKeeps s t) : RxKeeps s (t.ackReply cx src dst repr).1 :=
+  ⟨ackReply_advertisedFits .., h.2.1, h.2.2⟩
+
 theorem process_fits {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpRepr}
     (hr : repr.received) (hw : s.remoteWinShift ≤ 14) (hf : s.finMatchesState)
     (h : s.receiveSequence) (hadv : s.advertisedFitsBuffer) :
@@ -612,13 +616,16 @@ theorem process_fits {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpR
         all_goals
           rename_i htr
           obtain ⟨hk, hk', hk''⟩ := key _ _ htr
-          -- The challenge ACK in LAST-ACK, or on to `receive`.
+          -- The challenge ACK in LAST-ACK, the ACK of a FIN after a gap, or on to
+          -- `receive`.
           try split at heq
+          all_goals try split at heq
           all_goals cases heq
       all_goals simp only [TransitionKeeps, OkShift, TransFits] at hk hk' hk''
       all_goals first
         | exact hs _ hk''
         | with_reducible exact hs _ (challengeAckReply_keeps (takeAck_updateTimers_keeps _ _ _ hk''))
+        | with_reducible exact hs _ (ackReply_keeps (takeAck_updateTimers_keeps _ _ _ hk''))
         | skip
       all_goals
         obtain ⟨hka, hkb, hkc⟩ := hk''
