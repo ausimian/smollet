@@ -7,6 +7,7 @@ import Smollet.Storage.RingBuffer
 import Smollet.Storage.RingBufferWellFormed
 import Smollet.Storage.RingBufferContents
 import Smollet.Storage.AssemblerWellFormed
+import Smollet.Storage.AssemblerCovers
 import Smollet.TCP.Congestion
 import Smollet.TCP.Rtt
 import Smollet.TCP.Timer
