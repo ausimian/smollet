@@ -146,6 +146,23 @@ say that a segment owed is sent. One was not, the reset an unacceptable ACK
 with PSH or FIN draws in SYN-SENT (#123), and only reading the proof showed
 it.
 
+**Proved: the text of a segment** (§3.10.7.4, seventh step).
+`Smollet.TCP.Refinement.Text` has `receive_mem_processText`: the spec's
+`processText` allows what `Socket.receive` does with the text that
+`trimToWindow` keeps. It covers `receive` alone, and the proof for the states
+that take text is to use it. `finInOrder_eq` says that the engine tests the
+peer's FIN against RCV.NXT moved over the octets `receive` queues, as
+`processFin` does.
+
+It assumes that the assembler has room for at least one range
+(`0 < assembler.capacity`). With room for none, the assembler refuses even the
+text at RCV.NXT, which the spec does not allow. No invariant says so, as
+`Assembler.wellFormed` allows a capacity of 0 with nothing held. It is true of
+every socket the engine makes: `Socket.new` gives the assembler room for 4
+ranges (`assemblerContigs`), and no code changes that. To discharge the
+assumption, the proof for the states needs a theorem that no step changes the
+capacity, like `Step.txBuffer_capacity`.
+
 **Not yet proved: segments in the other states, and the timers**, that is
 the rest of `process`, `prepare` and `dispatch`, and so `Socket.refines`
 itself. The theorems above start from a socket that refines a TCB, and

@@ -50,5 +50,6 @@ import Smollet.Spec.Arrive
 import Smollet.TCP.LStep
 import Smollet.TCP.Refinement
 import Smollet.TCP.Refinement.Parts
+import Smollet.TCP.Refinement.Text
 import Smollet.TCP.Refinement.Calls
 import Smollet.TCP.Refinement.ArriveOpen
