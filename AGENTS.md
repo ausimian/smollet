@@ -448,7 +448,8 @@ the old one.
   departures, and state the wire-visible change in RELEASE.md. It needs
   no ADR unless it keeps a departure from an RFC for good, makes a choice
   the RFCs leave open, or changes the socket API or what a proved
-  invariant states. Don't report upstream without asking.
+  invariant states, other than only to strengthen it as the issue asks.
+  Don't report upstream without asking.
 - Where smoltcp panics (`assert!`), the engine stays total, by clamping
   for example, and says so.
 - The TCP core is neutral to the address family (ADR 0012): it takes

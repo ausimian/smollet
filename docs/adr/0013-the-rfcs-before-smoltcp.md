@@ -8,6 +8,9 @@ right. Amends ADR 0003's refinement. ADR 0002 stands for the oracle, the
 staged baseline and pristine sources. ADRs 0010 and 0011 were the first
 two departures; this ADR makes them the rule, not the exception.
 
+Amended 2026-12-28 (#140): a change that only strengthens a proved property,
+as its issue asks, needs no ADR.
+
 ## Context
 
 ADR 0002 made smoltcp 0.14.0 the behavioural reference: smollet keeps its
@@ -68,6 +71,9 @@ wire-visible change in RELEASE.md. An ADR is still needed for:
 - keeping a departure from an RFC for good, not only until it is fixed;
 - a choice the RFCs leave open where smoltcp's will not do;
 - a change to the socket API, or to what a proved invariant states.
+
+A change that only strengthens a proved property, and which its issue asks
+for, needs no ADR.
 
 Whether to report a bug upstream is decided for each, as before.
 
