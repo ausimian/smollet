@@ -223,6 +223,12 @@
   ACK, with the acknowledgement and window it carried. After a zero-window
   probe it still goes before the probe's byte, since a peer that refused the
   byte accepts nothing else (ADR 0026).
+- A SYN that arrives on an established or closing connection is answered with
+  an ACK, at most one a second, as RFC 9293 requires. A peer that restarted
+  and connects again from the same port resets the old connection with its
+  answer, and its next SYN can then connect. smoltcp 0.14.0 drops a SYN
+  with no ACK without an answer, so the peer could not connect until the old
+  connection ended.
 - Our FIN is sent again after three duplicate ACKs when nothing else is in
   flight, as data is. smoltcp 0.14.0 sends nothing then and turns its
   retransmission timer off, so if the FIN was lost, the socket stayed in
