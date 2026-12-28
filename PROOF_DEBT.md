@@ -163,7 +163,8 @@ TCB. The other 162 start from a socket a test broke, which `Refines`, as
 it includes the invariants, relates to no TCB; they are skipped, as the
 invariant check counts them. Engine traces from `Socket.new` witness the
 departures no vector shows. Seven are kept as relaxations (ADR 0019 to
-ADR 0025), one is an engine bug filed (#98), and eighteen are
+ADR 0025), one is an engine bug filed (#98: an ACK sent after a
+retransmission timeout or a zero-window probe), and eighteen are
 fixed (#99, #100, #102, #103, #105, #106, #107, #112, #113, #115,
 #116, #119, #120, #128, #129, #130, #134, #140). The rest of the
 departures the test lists are neither relaxations nor fixed until #94
