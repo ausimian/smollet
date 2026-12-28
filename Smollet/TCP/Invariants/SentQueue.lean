@@ -472,10 +472,10 @@ theorem prepare_endsAtAck (s : Socket) (cx : Context) :
     | exact Or.inr (Or.inl (SeqNum.add_zero _))
     | exact Or.inr (Or.inl (add_pred_succ _))
 
-private theorem keepAlive_end {k o b : Bool} {c : Control} {q a : SeqNum} {n : Nat}
+private theorem keepAlive_end {k o e b : Bool} {c : Control} {q a : SeqNum} {n : Nat}
     [Decidable ((b && (c == .none || c == .psh)) = true)]
     (h : (c == .none || c == .psh) = false ∨ n = 1) :
-    (k && (b && (c == .none || c == .psh)) && o) = false ∨
+    (k && (b && (c == .none || c == .psh)) && o && e) = false ∨
       ((if (b && (c == .none || c == .psh)) = true then a else q).sub 1).add n = a := by
   by_cases hc : (b && (c == .none || c == .psh)) = true
   · rw [ite_eq_left hc]

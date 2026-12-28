@@ -559,7 +559,11 @@ def takeAck (s : Socket) (cx : Context) (repr : TcpRepr) (ackLen : Nat) : Socket
       let dups := if a == s.localSeqNo then s.localRxDupAcks else 0
       s := { s with localRxDupAcks := dups, localRxLastAck := some a,
                     rtte := s.rtte.onAck cx.now a, congestion := s.congestion.onAck ackLen }
-    s := { s with localSeqNo := a }
+    -- A fast retransmission still to go has nothing to send once everything sent
+    -- is acknowledged. After an ACK of less it still goes, as the retransmission
+    -- timer may be idle and nothing else would send the rest (#177).
+    s := { s with localSeqNo := a
+                  pendingFastRetransmit := s.pendingFastRetransmit && a != s.sndMax }
     -- A retransmission can be overtaken by an ACK of later data, which is
     -- gone from the buffer: never send it again.
     if SeqNum.slt s.remoteLastSeq s.localSeqNo then

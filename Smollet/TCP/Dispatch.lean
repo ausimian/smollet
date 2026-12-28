@@ -190,7 +190,6 @@ def prepare (s : Socket) (cx : Context) : Socket × Option Sent := Id.run do
       -- does not look at the window (#140).
       let size := min (min effectiveMss s.txBuffer.len) (max s.sentLen s.remoteWinLen)
       repr := { repr with seqNumber := s.localSeqNo, payload := s.txBuffer.getAllocated 0 size }
-      s := { s with pendingFastRetransmit := false }
       isFastRetransmit := true
     else
       -- What the peer's window allows. It can have shrunk below what was
@@ -222,7 +221,11 @@ def prepare (s : Socket) (cx : Context) : Socket × Option Sent := Id.run do
   repr := { repr with seqNumber := if repr.isEmpty then s.ackSeq else repr.seqNumber }
   -- A keep-alive is needed only if nothing else would draw an ACK. RFC 1122
   -- has it carry one garbage byte, from before SND.NXT.
-  let isKeepAlive := s.timer.shouldKeepAlive now && repr.isEmpty && !s.owesAck
+  --
+  -- RFC 9293 (3.8.4) has one go only "when no sent data is outstanding"
+  -- (MUST-26). smoltcp does not check (#177).
+  let isKeepAlive := s.timer.shouldKeepAlive now && repr.isEmpty && !s.owesAck &&
+    s.sndMax == s.localSeqNo
   if isKeepAlive then
     repr := { repr with seqNumber := repr.seqNumber.sub 1, payload := ⟨#[0]⟩ }
   -- RFC 6691. smoltcp truncates the MSS to 16 bits.
@@ -237,7 +240,12 @@ def prepare (s : Socket) (cx : Context) : Socket × Option Sent := Id.run do
 def afterSend (s : Socket) (cx : Context) (sent : Sent) : Socket := Id.run do
   let now := cx.now
   let repr := sent.packet.segment
-  let mut s := { s with timer := s.timer.rewindKeepAlive now s.keepAlive, ackDelayTimer := .idle }
+  -- A fast retransmission is done once it has gone. `prepare` leaves it to go,
+  -- as what it builds may not be sent. smoltcp forgets it there, and as the
+  -- retransmission timer is idle by then, never sends the data again (#177).
+  let mut s := { s with
+    timer := s.timer.rewindKeepAlive now s.keepAlive, ackDelayTimer := .idle
+    pendingFastRetransmit := s.pendingFastRetransmit && !sent.isFastRetransmit }
   -- Whatever went counts towards what may be acknowledged, a zero-window
   -- probe's byte included. A keep-alive's byte is from before SND.NXT.
   s := { s with sndMax := s.sndMax.max (repr.seqNumber.add repr.segmentLen) }

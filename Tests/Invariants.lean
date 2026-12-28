@@ -1010,6 +1010,49 @@ def resendsFinAfterDuplicateAcks : TestM Unit := do
     checkEq s!"FIN: again when the timer expires, {repr state}" (sends s 60000).2
       (some (.fin, ack, ""))
 
+/-- A fast retransmission that `prepare` builds goes later if it was not sent
+(#177), as when `Interface.egress` has run out of budget. smoltcp forgets it,
+and leaves the retransmission timer off, so nothing sends the data again.
+
+RFC 9293 §3.8.4 has a keep-alive go only "when no sent data is outstanding"
+(MUST-26). smoltcp sends one here. -/
+def keepsUnsentFastRetransmission : TestM Unit := do
+  let ack (s : TCP.Socket) (n : Nat) := (s.process (at_ 10) peer here (seg .none 1001 (some n) .empty)).1
+  let unsent (s : TCP.Socket) := (s.prepare (at_ 20)).1
+  let waits (s : TCP.Socket) := (s.pendingFastRetransmit, s.timer.isRetransmit)
+  for interval in [none, some (Duration.ofMillis 1000)] do
+    let name := if interval.isSome then "keep-alives on" else "keep-alives off"
+    let start := finSocket.setKeepAlive interval
+    let .ok (queued, _) := start.sendSlice "abcdef".toUTF8 | check "unsent: send" false
+    for (what, s, control, text, last) in [("data", queued, Wire.Control.psh, "abcdef", 10007),
+        ("FIN", start.close, .fin, "", 10002), ("data and FIN", queued.close, .fin, "abcdef", 10008)] do
+      let (s, p) := sends s 0
+      checkEq s!"unsent {what}, {name}: sent once" p (some (control, 10001, text))
+      let s := unsent (ack (ack (ack (ack s 10001) 10001) 10001) 10001)
+      checkEq s!"unsent {what}, {name}: is still to go" (waits s) (true, false)
+      checkEq s!"unsent {what}, {name}: is due at once" (s.pollAt (at_ 20)) .now
+      checkEq s!"unsent {what}, {name}: is kept however often it is not sent"
+        (waits (unsent (unsent s))) (true, false)
+      for t in [20, 1500] do
+        let (s, p) := sends s t
+        checkEq s!"unsent {what}, {name}: goes at {t} ms" p (some (control, 10001, text))
+        checkEq s!"unsent {what}, {name}: the timer is set behind it at {t} ms" (waits s) (false, true)
+        checkEq s!"unsent {what}, {name}: goes once at {t} ms" (sends s (t + 1)).2 none
+      -- Everything is acknowledged first, so there is nothing to send again.
+      let (s, p) := sends (ack s last) 20
+      checkEq s!"unsent {what}, {name}: does not go once acknowledged" p none
+      checkEq s!"unsent {what}, {name}: is forgotten once acknowledged" (waits s) (false, false)
+    -- Some is acknowledged first. The rest still goes, as nothing else would
+    -- send it.
+    let s := unsent (ack (ack (ack (ack (sends queued 0).1 10001) 10001) 10001) 10001)
+    checkEq s!"unsent, {name}: the rest goes after a partial ACK" (sends (ack s 10003) 20).2
+      (some (.psh, 10003, "cdef"))
+  -- No step leaves data outstanding with the timer idle, so this socket is made
+  -- up. Its keep-alive is due, and an ACK goes at SND.NXT in its place.
+  let .ok (s, _) := finSocket.sendSlice "abc".toUTF8 | check "keep-alive: send" false
+  let s := { (sends s 0).1 with keepAlive := some (Duration.ofMillis 1000), timer := .idle (some ⟨0⟩) }
+  checkEq "keep-alive: not with data outstanding" (sends s 2000).2 (some (.none, 10004, ""))
+
 /-- The peer's FIN is no duplicate ACK (#139): RFC 5681 §2 (c) asks that "the
 SYN and FIN bits are both off". Nor does it break a run of them: §3.2 takes
 three for a loss "without any intervening ACKs which move SND.UNA". smoltcp
@@ -1719,6 +1762,7 @@ def suite : TestM Unit := do
   probesAfterTimeout
   resendsAfterPartialAck
   resendsFinAfterDuplicateAcks
+  keepsUnsentFastRetransmission
   finNoDuplicate
   duplicatesInterrupted
   refusedTextAcked

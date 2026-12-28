@@ -272,6 +272,12 @@
   timer it shares with other replies, so a peer whose first ACK was lost could
   have to wait for another timeout. Keep-alives and other empty segments are
   still answered at most once a second.
+- A fast retransmission that is due but cannot be sent yet is sent later. This
+  happens when `Interface.egress` is called with a limit on packets and reaches
+  it. smoltcp 0.14.0 forgets the retransmission, so the lost data or FIN was
+  never sent again. With keep-alives on, it then sent them with data
+  outstanding, which RFC 9293 forbids. A `Stack` sets no such limit, so its
+  connections were not affected.
 - A fast retransmission sends no new data past the peer's window, as RFC
   7323 requires. smoltcp 0.14.0 sends up to an MSS of whatever is queued, so
   when less than that was in flight, three duplicate ACKs sent data the peer
