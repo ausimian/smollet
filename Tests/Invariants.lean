@@ -948,6 +948,30 @@ def finNoDuplicate : TestM Unit := do
   let (moved, _) := two.process (at_ 10) peer here (seg .fin 1001 (some 10002) .empty)
   checkEq "peer's FIN: with an ACK of new data" (count moved) (.closeWait, 0, false)
 
+/-- Only an ACK of new data starts the count of duplicate ACKs again (#161). RFC
+5681 §3.2 takes three for a loss "without any intervening ACKs which move
+SND.UNA". smoltcp starts it again on text and on a window update too. -/
+def duplicatesInterrupted : TestM Unit := do
+  let .ok (s, _) := finSocket.sendSlice "abc".toUTF8 | check "duplicates: send" false
+  let (s, _) := sends s 0
+  let from_ (s : TCP.Socket) (seq ack : Nat) (text : String := "") (wnd : UInt16 := 1000) :=
+    (s.process (at_ 10) peer here
+      { seg .none seq (some ack) text.toUTF8 with windowLen := wnd }).1
+  let count (s : TCP.Socket) := (s.localRxDupAcks, s.timer == .fastRetransmit)
+  let two := from_ (from_ s 1001 10001) 1001 10001
+  for (what, between, seq, wnd) in [
+      ("text", from_ two 1001 10001 "xy", 1003, 1000),
+      ("text out of order", from_ two 1005 10001 "xy", 1001, 1000),
+      ("a window update", from_ two 1001 10001 "" 2000, 1001, 2000)] do
+    checkEq s!"duplicates: {what} is not counted" (count between) (2, false)
+    let lost := from_ between seq 10001 "" wnd
+    checkEq s!"duplicates: the third after {what}" (count lost) (3, true)
+    checkEq s!"duplicates: the data goes again after {what}" (sends lost 20).2
+      (some (.psh, 10001, "abc"))
+  -- With text or without, an ACK of new data starts the count again.
+  checkEq "duplicates: an ACK of new data" (count (from_ two 1001 10002)) (0, false)
+  checkEq "duplicates: text with an ACK of new data" (count (from_ two 1001 10002 "xy")) (0, false)
+
 /-- Our FIN goes for the first time only inside the peer's window, or alone as
 the zero-window probe (#130). RFC 9293 §3.4 counts it in the segment's length,
 and RFC 7323 §2.4 has it that "The initial transmission MUST be within the
@@ -1475,6 +1499,7 @@ def suite : TestM Unit := do
   resendsAfterPartialAck
   resendsFinAfterDuplicateAcks
   finNoDuplicate
+  duplicatesInterrupted
   finInWindow
   fastRetransmitInWindow
   windowUpdateInLastAck

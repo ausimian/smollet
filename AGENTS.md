@@ -342,6 +342,11 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
     no text. The refinement check cannot see this: a retransmission is always
     allowed, and congestion control is outside the spec. No vector step
     changes.
+37. Merged: #161. Only an ACK that moves SND.UNA starts the count of duplicate
+    ACKs again (`takeAck`), as RFC 5681 §3.2 asks, where smoltcp starts it
+    again on text and on a window update too, on purpose. The refinement
+    check cannot see this either. `Tests/Departures.lean` lists the steps of
+    three fast retransmission tests in each set.
 
 M4 (refinement against RFC 9293, ADR 0017, #94) is under way, in six
 slices, each its own PR into `main`. Fixes M4 finds in the engine have an
