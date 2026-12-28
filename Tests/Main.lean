@@ -12,6 +12,7 @@ import Tests.Stack
 import Tests.Socket
 import Tests.Spec
 import Tests.Refinement
+import Tests.Random
 
 open Smollet.Tests in
 def main : IO UInt32 :=
@@ -26,4 +27,4 @@ def main : IO UInt32 :=
     ("invariants", Invariants.suite), ("interface", Interface.suite),
     ("interface over ipv6", InterfaceIPv6.suite),
     ("stack", Stack.suite), ("socket api", Socket.suite), ("rfc 9293 spec", Spec.suite),
-    ("refinement", Refinement.suite)]
+    ("refinement", Refinement.suite), ("random traces", Random.suite)]
