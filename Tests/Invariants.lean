@@ -515,7 +515,8 @@ def closeInSynReceived : TestM Unit := do
   checkEq "close in SYN-RECEIVED: the ACK of our FIN gives FIN-WAIT-2"
     (acked.state, acked.broken) (.finWait2, [])
   -- The peer's FIN comes with its ACK of our SYN: LAST-ACK, and our FIN.
-  let (lastAck, _) := s.process cx0 peer here (seg .fin 1001 (some 10001) .empty)
+  let (lastAck, r) := s.process cx0 peer here (seg .fin 1001 (some 10001) .empty)
+  check "close in SYN-RECEIVED: the peer's FIN draws no reply of its own" r.isNone
   let (lastAck, fin) := lastAck.dispatch cx0
   checkEq "close in SYN-RECEIVED: the peer's FIN gives LAST-ACK and our FIN"
     (lastAck.state, sentSeg fin, lastAck.broken) (.lastAck, some (.fin, 10001, some 1002), [])
@@ -855,9 +856,11 @@ def resendsFinAfterDuplicateAcks : TestM Unit := do
   checkEq "FIN: sent with data" p (some (.fin, 10001, "abc"))
   -- The peer's FIN crosses ours, and is acknowledged.
   let (closing, _) := sends (peerSends bare 5 .fin 1001 10001 1000) 5
+  -- The peer's FIN came first (#113).
+  let (last, _) := sends (finSend finSocket .fin 1001 0).1.close 0
   -- The peer's sequence number, and the ACK that leaves our FIN alone in flight.
   for (s, state, seq, ack) in [(bare, .finWait1, 1001, 10001), (data, .finWait1, 1001, 10004),
-      (closing, TCP.State.closing, 1002, 10001)] do
+      (closing, TCP.State.closing, 1002, 10001), (last, .lastAck, 1002, 10001)] do
     -- The first changes the window, so it is no duplicate, and the count
     -- starts from it.
     let dup (s : TCP.Socket) := peerSends s 10 .none seq ack 2000
@@ -873,12 +876,6 @@ def resendsFinAfterDuplicateAcks : TestM Unit := do
     checkEq s!"FIN: only once, {repr state}" p none
     checkEq s!"FIN: again when the timer expires, {repr state}" (sends s 60000).2
       (some (.fin, ack, ""))
-  -- In LAST-ACK duplicate ACKs do not count (#113): the timer sends it again.
-  let (last, _) := sends (finSend finSocket .fin 1001 0).1.close 0
-  let s := (List.range 4).foldl (fun s _ => peerSends s 10 .none 1002 10001 2000) last
-  checkEq "FIN: not after duplicates in LAST-ACK" (s.state, (sends s 20).2) (.lastAck, none)
-  checkEq "FIN: again when the timer expires, in LAST-ACK" (sends s 60000).2
-    (some (.fin, 10001, ""))
 
 /-- Our FIN goes for the first time only inside the peer's window, or alone as
 the zero-window probe (#130). RFC 9293 §3.4 counts it in the segment's length,
@@ -992,6 +989,39 @@ def fastRetransmitInWindow : TestM Unit := do
   let behind := { established with sndMax := ⟨10000⟩, timer := Timer.setForFastRetransmit }
   checkEq "fast retransmission: keeps to the window with `sndMax` behind SND.UNA"
     (sends behind 0).2 (some (.none, 10001, "ab"))
+
+/-- In LAST-ACK an ACK of nothing new is taken as in the other states (#113).
+RFC 9293 §3.10.7.4: "If SND.UNA =< SEG.ACK =< SND.NXT, the send window should be
+updated". smoltcp answers it with a challenge ACK and reads no more of it. The
+challenge ACK is kept. -/
+def windowUpdateInLastAck : TestM Unit := do
+  let ack (s : TCP.Socket) (ms ack : Nat) (wnd : UInt16) : TCP.Socket × Option Packet :=
+    s.process (at_ ms) peer here { seg .none 1002 (some ack) .empty with windowLen := wnd }
+  let replied (r : Option Packet) := r.map fun p =>
+    (p.segment.control, p.segment.ackNumber.map (·.val.toNat))
+  let queue (s : TCP.Socket) (text : String) : TCP.Socket :=
+    ((s.sendSlice text.toUTF8).toOption.map (·.1)).getD s
+  let closeWait := (finSend finSocket .fin 1001 0).1
+  -- The window is zero: the peer's FIN is acknowledged, and the data waits.
+  let (s, p) := sends (queue (ack closeWait 0 10001 0).1 "abcd").close 10
+  checkEq "LAST-ACK: the data waits for the window" (s.state, p) (.lastAck, some (.none, 10001, ""))
+  let (o, r) := ack s 20 10001 1000
+  checkEq "LAST-ACK: a window update is taken, and answered with an ACK"
+    (o.state, o.remoteWinLen, replied r) (.lastAck, 1000, some (.none, some 1002))
+  checkEq "LAST-ACK: the data and our FIN go at once" (sends o 20).2 (some (.fin, 10001, "abcd"))
+  -- One such ACK a second, but every window is taken.
+  let (o, r) := ack o 30 10001 500
+  checkEq "LAST-ACK: the next update is taken, with no reply" (o.remoteWinLen, r.isNone) (500, true)
+  -- A window that shrinks before the data goes.
+  let s := (ack (queue closeWait "abcd").close 10 10001 2).1
+  checkEq "LAST-ACK: a smaller window is kept to" (sends s 20).2 (some (.none, 10001, "ab"))
+  -- An ACK below SND.UNA is answered, and nothing of it taken (#99).
+  let (s, _) := sends (queue closeWait "abc") 0
+  let s := (ack s 5 10004 1000).1.close
+  let (t, r) := ack s 10 10001 5
+  checkEq "LAST-ACK: an old ACK's window is ignored"
+    (t.remoteWinLen, t.localSeqNo.val, t.localRxDupAcks, replied r)
+    (1000, 10004, s.localRxDupAcks, some (.none, some 1002))
 
 /-- ABORT in CLOSED answers an error and changes nothing (#105). RFC
 9293 §3.10.5, CLOSED STATE: "Otherwise, return "error: connection does not
@@ -1191,6 +1221,7 @@ def suite : TestM Unit := do
   resendsFinAfterDuplicateAcks
   finInWindow
   fastRetransmitInWindow
+  windowUpdateInLastAck
   abortInClosed
   openInTimeWait
   resetAtSndNxt

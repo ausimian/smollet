@@ -456,9 +456,9 @@ theorem takeMss_receiveSide : (s.takeMss repr).remoteSeqNo = s.remoteSeqNo ∧
 end
 
 theorem transition_fits {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpRepr}
-    {control : Control} {ackLen : Nat} {ackOfFin : Bool} (h : s.receiveSequence)
+    {control : Control} {ackOfFin : Bool} (h : s.receiveSequence)
     (hadv : s.advertisedFitsBuffer) :
-    TransFits s (s.transition cx src dst repr control ackLen ackOfFin) := by
+    TransFits s (s.transition cx src dst repr control ackOfFin) := by
   unfold transition
   split
   all_goals simp only [pure, Except.pure, throw, throwThe, MonadExceptOf.throw]
@@ -469,9 +469,6 @@ theorem transition_fits {s : Socket} {cx : Context} {src dst : IPAddr} {repr : T
     | exact True.intro
     | with_reducible rfl
     | with_reducible exact hadv
-    | with_reducible exact challengeAckReply_advertisedFits hadv
-    | with_reducible exact challengeAckReply_rx.1
-    | with_reducible exact challengeAckReply_rx.2
     | exact advertisedFits_congr hadv (Or.inl (by simp)) (by with_reducible rfl)
         (by with_reducible rfl) (by with_reducible rfl) (by with_reducible rfl)
     | exact advertisedFits_fin h hadv (by simp) (by with_reducible rfl) (by with_reducible rfl)
@@ -532,7 +529,18 @@ theorem takeAck_updateTimers_advertisedFits {n : Nat} {all : Bool}
     (Or.inr ⟨by simp, by rw [updateTimers_remoteLastWin, takeAck_remoteLastWin]⟩)
     (by simp) (by rw [h₂.2.2, h₁.2.2]) (by rw [h₂.1, h₁.1]) (by rw [h₂.2.1, h₁.2.1])
 
+theorem takeAck_updateTimers_keeps {t : Socket} {n : Nat} {all : Bool} (h : RxKeeps s t) :
+    RxKeeps s ((t.takeAck cx repr n).updateTimers cx repr n all) :=
+  ⟨takeAck_updateTimers_advertisedFits _ _ _ h.1,
+    by rw [updateTimers_rxBuffer, takeAck_rxBuffer]; exact h.2.1,
+    by rw [updateTimers_assembler, takeAck_assembler]; exact h.2.2⟩
+
 end
+
+theorem challengeAckReply_keeps {s t : Socket} {cx : Context} {src dst : IPAddr}
+    {repr : TcpRepr} (h : RxKeeps s t) : RxKeeps s (t.challengeAckReply cx src dst repr).1 :=
+  ⟨challengeAckReply_advertisedFits h.1, challengeAckReply_rx.1.trans h.2.1,
+    challengeAckReply_rx.2.trans h.2.2⟩
 
 theorem process_fits {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpRepr}
     (hr : repr.received) (hw : s.remoteWinShift ≤ 14) (hf : s.finMatchesState)
@@ -564,12 +572,11 @@ theorem process_fits {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpR
       clear hs' hfit
       obtain ⟨h', hf', hw', hfit, hadv', hrx, hasm⟩ := hkeep
       rw [← hrx] at hbytes
-      have key : ∀ c T, s'.transition cx src dst repr c (s'.ackedBy repr).len
-          (s'.ackedBy repr).ofFin = T →
+      have key : ∀ c T, s'.transition cx src dst repr c (s'.ackedBy repr).ofFin = T →
           TransitionKeeps off p.size T ∧ OkShift T ∧ TransFits s' T := by
         intro c T hT
         subst hT
-        exact ⟨transition_receiveSequence hw' h' hf' hfit, transition_remoteWinShift hw',
+        exact ⟨transition_receiveSequence h' hf' hfit, transition_remoteWinShift hw',
           transition_fits h' hadv'⟩
       have hs : ∀ t, RxKeeps s' t → t.advertisedFitsBuffer ∧
           (s.assemblerFitsWindow → t.assemblerFitsWindow) := by
@@ -586,10 +593,13 @@ theorem process_fits {s : Socket} {cx : Context} {src dst : IPAddr} {repr : TcpR
         all_goals
           rename_i htr
           obtain ⟨hk, hk', hk''⟩ := key _ _ htr
-          cases heq
+          -- The challenge ACK in LAST-ACK, or on to `receive`.
+          try split at heq
+          all_goals cases heq
       all_goals simp only [TransitionKeeps, OkShift, TransFits] at hk hk' hk''
       all_goals first
         | exact hs _ hk''
+        | with_reducible exact hs _ (challengeAckReply_keeps (takeAck_updateTimers_keeps _ _ _ hk''))
         | skip
       all_goals
         obtain ⟨hka, hkb, hkc⟩ := hk''

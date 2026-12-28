@@ -532,6 +532,15 @@ def witnesses : List Witness := [
       dispatch 0] ++ List.replicate 3 (seg 10 .none 1001 (some 10001) (wnd := 4)) ++
       [dispatch 20, seg 30 .none 1001 (some 10005), dispatch 30]
     rejects := none },
+  { name := "a window update in LAST-ACK lets the data and our FIN go (#113)"
+    actions := accepted ++ [seg 0 .fin 1001 (some 10001) (wnd := 0), sendText 0 "abcd",
+      call 0 "close", dispatch 10, seg 20 .none 1002 (some 10001), dispatch 20,
+      seg 30 .none 1002 (some 10006)]
+    rejects := none },
+  { name := "our FIN goes again after three duplicate ACKs in LAST-ACK (#113)"
+    actions := lastAck ++ [dispatch 0] ++ List.replicate 4 (seg 10 .none 1002 (some 10001)) ++
+      [dispatch 20, seg 30 .none 1002 (some 10002)]
+    rejects := none },
   { name := "a SYN and a SYN,ACK sent again offer the same window scale"
     engine := engine 131072 64
     actions := [connect, dispatch 0, dispatch 2000, call 0 "reset", listen,

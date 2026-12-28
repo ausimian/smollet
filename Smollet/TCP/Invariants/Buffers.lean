@@ -33,8 +33,9 @@ theorem process_rxBuffer_capacity (s : Socket) (cx : Context) (src dst : IPAddr)
     (s.process cx src dst repr).1.rxBuffer.capacity = s.rxBuffer.capacity := by
   apply process_of_wp (fun o => o.1.rxBuffer.capacity = s.rxBuffer.capacity)
   vcgen [processPhases, checkAck, trimToWindow, transition]
-  all_goals simp_all +zetaDelta [ackReply, challengeAckReply, takeMss, takeSynOptions]
-  all_goals (repeat' split) <;> simp_all
+  all_goals simp +zetaDelta only [rxBuffer_ite, ite_self, challengeAckReply_fst, ackReply_fst,
+    takeMss_rxBuffer, takeSynOptions, receive_rxBuffer_capacity, updateTimers_rxBuffer,
+    takeAck_rxBuffer]
 
 theorem prepare_rxBuffer_capacity (s : Socket) (cx : Context) :
     (s.prepare cx).1.rxBuffer.capacity = s.rxBuffer.capacity := by
@@ -74,8 +75,9 @@ theorem process_txBuffer_capacity (s : Socket) (cx : Context) (src dst : IPAddr)
     (s.process cx src dst repr).1.txBuffer.capacity = s.txBuffer.capacity := by
   apply process_of_wp (fun o => o.1.txBuffer.capacity = s.txBuffer.capacity)
   vcgen [processPhases, checkAck, trimToWindow, transition]
-  all_goals simp_all +zetaDelta [ackReply, challengeAckReply, takeMss, takeSynOptions]
-  all_goals (repeat' split) <;> simp_all
+  all_goals simp +zetaDelta only [txBuffer_ite, ite_self, challengeAckReply_fst, ackReply_fst,
+    takeMss_txBuffer, takeSynOptions, receive_txBuffer, updateTimers_txBuffer, takeAck_txBuffer,
+    apply_ite RingBuffer.capacity, RingBuffer.capacity_dequeueAllocated]
 
 theorem prepare_txBuffer_capacity (s : Socket) (cx : Context) :
     (s.prepare cx).1.txBuffer.capacity = s.txBuffer.capacity := by

@@ -295,6 +295,12 @@ The smoltcp bugs ADR 0013 lets smollet fix, each its own PR:
     window (`prepare`), where smoltcp sends up to an MSS of what is queued.
     `sendsQueuedData` holds fast retransmissions to this, where it
     exempted them. No vector step changes.
+30. Merged: #113. In LAST-ACK an ACK of nothing new is taken as in the
+    other states: its window, and its count as a duplicate. smoltcp only
+    answers it with a challenge ACK, a reply kept here, after the ACK is
+    taken (`challengedInLastAck`), though RFC 9293 does not ask for it.
+    One field changes at step 3 of `test_last_ack_ack_not_of_fin` and of
+    `test_last_ack_duplicate_ack_challenge_ack` in each set.
 
 M4 (refinement against RFC 9293, ADR 0017, #94) is under way, in six
 slices, each its own PR into `main`. Fixes M4 finds in the engine have an
